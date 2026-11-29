@@ -212,5 +212,3 @@ func matchRule(root string, rule ignoreRule, path string) bool {
 
 	return false
 }
-EOF
-go build ./internal/intelligence/repomap/ 2>&1 | head
