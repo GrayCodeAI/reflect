@@ -106,3 +106,22 @@ func TestGitignoreRules_CommentsAndEmptyLines(t *testing.T) {
 		t.Error("nil GitignoreRules should not ignore anything")
 	}
 }
+
+func TestLoadGitignoreRules_NestedBelowRoot(t *testing.T) {
+	root := t.TempDir()
+	nested := filepath.Join(root, "nested")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, ".gitignore"), []byte("*.tmp\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	gr := LoadGitignoreRules(root)
+	if gr == nil {
+		t.Fatal("expected non-nil GitignoreRules")
+	}
+	if !gr.ShouldIgnore(filepath.Join("nested", "cache.tmp")) {
+		t.Error("expected nested cache.tmp to be ignored (nested .gitignore below root)")
+	}
+}

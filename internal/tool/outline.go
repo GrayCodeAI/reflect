@@ -107,7 +107,11 @@ func outlineOne(filePath string) (string, error) {
 	pattern, ok := outlinePatterns[ext]
 	if !ok {
 		// Unknown language — return first 20 and last 20 lines.
-		return outlineHeadTail(filePath)
+		data, err := os.ReadFile(filePath) // #nosec G304
+		if err != nil {
+			return fmt.Sprintf("error: %v", err), nil
+		}
+		return outlineHeadTailBytes(data), nil
 	}
 
 	f, err := os.Open(filePath) // #nosec G304 -- path provided by caller via tool/task parameters, inherent to this dev CLI's file operations
