@@ -78,8 +78,12 @@ func (FileWriteTool) Execute(ctx context.Context, input json.RawMessage) (string
 	if cred := DetectCredentials(p.Content); cred != "" {
 		return "", fmt.Errorf("content contains a credential (%s) — refusing to write", cred)
 	}
-	// Backup existing file before overwriting
-	if _, statErr := os.Stat(path); statErr == nil {
+	// Preserve the existing file's mode when overwriting; new files use 0o644.
+	mode := os.FileMode(0o644)
+	if info, statErr := os.Stat(path); statErr == nil {
+		if info.Mode().Perm() != 0 {
+			mode = info.Mode().Perm()
+		}
 		if _, backupErr := BackupFile(path); backupErr != nil {
 			// Log the backup failure so the user knows the original may
 			// be lost on a bad write. Previously this was silently dropped.
@@ -111,7 +115,7 @@ func (FileWriteTool) Execute(ctx context.Context, input json.RawMessage) (string
 	if err := tmp.Close(); err != nil {
 		return "", fmt.Errorf("close temp: %w", err)
 	}
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
+	if err := os.Chmod(tmpPath, mode); err != nil {
 		return "", fmt.Errorf("chmod temp: %w", err)
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
