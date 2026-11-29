@@ -2,6 +2,7 @@ package tool
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -179,5 +180,5 @@ func outlineHeadTail(filePath string) (string, error) {
 		}
 	}
 
-	return strings.Join(head, "\n"), nil
+	return strings.Join(head, "\n")
 }
