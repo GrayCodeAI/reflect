@@ -11,6 +11,7 @@ type Task struct {
 	ID          string
 	Number      string
 	Description string
+	Completed   bool
 	Phase       string
 	Files       []string
 	DependsOn   []string
@@ -45,9 +46,6 @@ func ParseTasks(content string) []Task {
 		}
 		if m := reTaskCheckbox.FindStringSubmatch(trimmed); m != nil {
 			done := strings.ToLower(m[1]) == "x"
-			if done {
-				continue
-			}
 			desc := m[2]
 			task := Task{
 				ID:          extractTaskID(desc),
@@ -57,6 +55,7 @@ func ParseTasks(content string) []Task {
 				Files:       extractFileRefs(desc),
 				ReqIDs:      extractReqRefs(desc),
 				LineNumber:  i + 1,
+				Completed:   done,
 			}
 			if deps := reTaskDependsOn.FindStringSubmatch(desc); deps != nil {
 				task.DependsOn = parseDependsList(deps[1])
