@@ -131,6 +131,9 @@ func (JobsTool) Execute(ctx context.Context, input json.RawMessage) (string, err
 		if strings.TrimSpace(p.Command) == "" {
 			return "", fmt.Errorf("command is required for run")
 		}
+		if err := validateShellCommand(ctx, p.Command); err != nil {
+			return "", err
+		}
 		label := p.Label
 		if label == "" {
 			label = p.Command
