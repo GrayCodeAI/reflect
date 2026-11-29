@@ -95,11 +95,28 @@ func guardedAbs(path string) (string, error) {
 	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
 		return resolved, nil
 	}
-	dir, base := filepath.Dir(abs), filepath.Base(abs)
-	if resolvedDir, err := filepath.EvalSymlinks(dir); err == nil {
-		return filepath.Join(resolvedDir, base), nil
+	tail := []string{}
+	cur := abs
+	for {
+		if _, err := os.Lstat(cur); err == nil {
+			break
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs, nil
+		}
+		cur = parent
 	}
-	return abs, nil
+	resolved, err := filepath.EvalSymlinks(cur)
+	if err != nil {
+		return abs, nil
+	}
+	if len(tail) > 0 {
+		parts := append([]string{resolved}, tail...)
+		resolved = filepath.Join(parts...)
+	}
+	return resolved, nil
 }
 
 // guardedRootPath opens the canonical parent directory of a path and returns

@@ -69,6 +69,16 @@ func (OutlineTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 		return "", fmt.Errorf("too many files: %d (max %d)", len(paths), outlineMaxFiles)
 	}
 
+	for _, pp := range paths {
+		rp := resolveToolPath(ctx, pp)
+		if err := validatePathAllowed(ctx, rp); err != nil {
+			return "", err
+		}
+		if reason := IsSensitivePath(rp); reason != "" {
+			return "", fmt.Errorf("blocked: %s", reason)
+		}
+	}
+
 	if len(paths) == 1 {
 		return outlineOne(paths[0])
 	}

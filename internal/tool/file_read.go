@@ -74,6 +74,9 @@ func (FileReadTool) Execute(ctx context.Context, input json.RawMessage) (string,
 	// real target (M13): a symlink to ~/.ssh/id_rsa must be caught here,
 	// not silently followed during the read.
 	path = resolveToolPath(ctx, path)
+	if canonical, err := guardedAbs(path); err == nil {
+		path = canonical
+	}
 	if err := validatePathAllowed(ctx, path); err != nil {
 		return "", err
 	}
