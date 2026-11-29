@@ -6,6 +6,7 @@ package repomap
 
 import (
 	"bufio"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,10 +38,11 @@ func LoadGitignoreRules(dir string) *GitignoreRules {
 	}
 
 	// Collect ancestor directories from root to dir (so deeper overrides later)
-	absDir, err := filepath.Abs(dir)
+	tmpAbs, err := filepath.Abs(dir)
 	if err != nil {
-		absDir = dir
+		tmpAbs = dir
 	}
+	absDir = tmpAbs
 
 	var ancestors []string
 	current := absDir
@@ -58,6 +60,29 @@ func LoadGitignoreRules(dir string) *GitignoreRules {
 		gitignorePath := filepath.Join(ancestor, ".gitignore")
 		gr.rules = append(gr.rules, parseGitignore(gitignorePath, ancestor)...)
 	}
+
+	// Recursively load .gitignore files in directories nested below the
+	// target directory so that ignore rules defined in subdirectories take
+	// effect. Deeper directories are loaded later so their rules win.
+	_ = filepath.WalkDir(absDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		if path == absDir {
+			return nil // already handled above
+		}
+		base := d.Name()
+		if base == ".git" || base == "node_modules" || base == "vendor" ||
+			base == "__pycache__" || base == ".venv" || base == "venv" {
+			return filepath.SkipDir
+		}
+		gitignorePath := filepath.Join(path, ".gitignore")
+		gr.rules = append(gr.rules, parseGitignore(gitignorePath, path)...)
+		return nil
+	})
 
 	return gr
 }
