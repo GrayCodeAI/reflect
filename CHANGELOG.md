@@ -18,6 +18,8 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ## [Unreleased]
 
+## [1.0.0] — 2026-12-01
+
 ### Added
 - Plan → Build → Review chat controls, `/plan` with a saved per-conversation plan, and an optional advanced `/spec` workflow.
 - A compact Reflect wordmark with a fading water reflection in the original terminal layout.
@@ -26,7 +28,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ### Changed
 - Reflect and Relay are documented as independent projects with separately pinned builds and releases.
-- Reflect pins a Relay revision with Reflection AI provider and reasoning support.
+- Reflect pins Relay v1.0.0, the first stable release of the provider runtime.
 - The module, CLI, environment variables, state paths, integrations and packaging now use Reflect, backed by the renamed Relay module; Go 1.27.2 is required.
 - The project version resets to the value in `VERSION`. Runtime defaults embed it, and package/API metadata is generated from it with CI drift checks. Historical hawk tags remain intact; explicit tags are required for the reset series.
 - **Release workflow can publish**: it installs syft for the SBOMs, signs `checksums.txt` inside GoReleaser with cosign keyless signing (`checksums.txt.sigstore.json`), re-verifies the published signature, takes the release notes from this file, builds with `GOWORK=off` and `-trimpath`, and drops the unused `packages: write` permission and sibling checkout.
