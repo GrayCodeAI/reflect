@@ -13,13 +13,13 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
-type auditErrStreamClient struct{}
+type errorStreamClient struct{}
 
-func (auditErrStreamClient) Chat(ctx context.Context, messages []types.RelayMessage, opts types.ChatOptions) (*types.RelayResponse, error) {
+func (errorStreamClient) Chat(ctx context.Context, messages []types.RelayMessage, opts types.ChatOptions) (*types.RelayResponse, error) {
 	return &types.RelayResponse{Content: "mock", FinishReason: "end_turn"}, nil
 }
 
-func (auditErrStreamClient) StreamChatContinue(ctx context.Context, messages []types.RelayMessage, opts types.ChatOptions, cfg types.ContinuationConfig) (*types.StreamResult, error) {
+func (errorStreamClient) StreamChatContinue(ctx context.Context, messages []types.RelayMessage, opts types.ChatOptions, cfg types.ContinuationConfig) (*types.StreamResult, error) {
 	ch := make(chan types.RelayStreamEvent, 2)
 	ch <- types.RelayStreamEvent{Type: "content", Content: "partial"}
 	ch <- types.RelayStreamEvent{Type: "error", Error: "boom: generation failed"}
@@ -31,7 +31,7 @@ func TestRegressionChatErrorReportedAsFailureJSON(t *testing.T) {
 	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
 	factory := func(req ChatRequest) (*engine.Session, error) {
 		sess := engine.NewSessionWithClient(
-			auditErrStreamClient{},
+			errorStreamClient{},
 			"test-provider",
 			"test-model",
 			"test system prompt",
@@ -70,7 +70,7 @@ func TestRegressionChatErrorReportedAsFailureSSE(t *testing.T) {
 	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
 	factory := func(req ChatRequest) (*engine.Session, error) {
 		sess := engine.NewSessionWithClient(
-			auditErrStreamClient{},
+			errorStreamClient{},
 			"test-provider",
 			"test-model",
 			"test system prompt",
