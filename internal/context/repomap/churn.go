@@ -9,6 +9,7 @@
 package repomap
 
 import (
+	"context"
 	"math"
 	"os/exec"
 	"path/filepath"
@@ -38,7 +39,7 @@ func GitChurn(root string, commitLimit int) map[string]int {
 	if !ok {
 		return nil
 	}
-	cmd := exec.Command("git", "log", "--name-only", "--pretty=format:", "-n", strconv.Itoa(commitLimit)) // #nosec G204 -- fixed git binary and flags; commitLimit is a locally derived int rendered via strconv
+	cmd := exec.CommandContext(context.Background(), "git", "log", "--name-only", "--pretty=format:", "-n", strconv.Itoa(commitLimit)) // #nosec G204 -- fixed git binary and flags; commitLimit is a locally derived int rendered via strconv
 	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {
@@ -53,7 +54,7 @@ func GitChurn(root string, commitLimit int) map[string]int {
 // output can be re-keyed to the scanner's root-relative paths. ok is false
 // when root is outside any git repo.
 func gitScanPrefix(root string) (prefix string, ok bool) {
-	cmd := exec.Command("git", "rev-parse", "--show-toplevel") // #nosec G204 -- fixed git binary and flags
+	cmd := exec.CommandContext(context.Background(), "git", "rev-parse", "--show-toplevel") // #nosec G204 -- fixed git binary and flags
 	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {

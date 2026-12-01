@@ -130,12 +130,19 @@ func findTestFilesForTrace(root string) []string {
 func buildTraceMatrix(reqs []spec.ReqID, codeFiles map[string][]string, testFiles []string) TraceMatrix {
 	matrix := TraceMatrix{}
 
+	implByReq := make(map[string][]string)
+	for file, ids := range codeFiles {
+		for _, id := range ids {
+			implByReq[id] = append(implByReq[id], file)
+		}
+	}
+
 	for _, req := range reqs {
 		link := TraceLink{
 			ReqID: req.Raw,
 		}
 
-		if files, ok := codeFiles[req.Raw]; ok {
+		if files, ok := implByReq[req.Raw]; ok {
 			link.ImplFiles = files
 		}
 
@@ -166,7 +173,13 @@ func buildTraceMatrix(reqs []spec.ReqID, codeFiles map[string][]string, testFile
 		matrix.Links = append(matrix.Links, link)
 	}
 
-	for id := range codeFiles {
+	codeIDs := make(map[string]bool)
+	for _, ids := range codeFiles {
+		for _, id := range ids {
+			codeIDs[id] = true
+		}
+	}
+	for id := range codeIDs {
 		if !reqExistsTrace(reqs, id) {
 			matrix.Orphans++
 		}

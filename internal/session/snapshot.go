@@ -30,6 +30,7 @@ type SnapshotStore struct {
 	dir       string
 	maxSnaps  int
 	err       error
+	loaded    bool // snapshots index has been read from disk
 }
 
 // NewSnapshotStore creates a new snapshot store for the given session.
@@ -52,6 +53,7 @@ func (ss *SnapshotStore) Take(action string, sess *Session) error {
 	if ss.err != nil {
 		return ss.err
 	}
+	ss.loadIndexLocked()
 	if err := os.MkdirAll(ss.dir, 0o750); err != nil {
 		return fmt.Errorf("create snapshot dir: %w", err)
 	}
@@ -89,6 +91,7 @@ func (ss *SnapshotStore) Take(action string, sess *Session) error {
 func (ss *SnapshotStore) List() []Snapshot {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
+	ss.loadIndexLocked()
 	out := make([]Snapshot, len(ss.snapshots))
 	copy(out, ss.snapshots)
 	return out
@@ -176,6 +179,7 @@ func (ss *SnapshotStore) cleanupLocked() {
 	if ss.err != nil {
 		return
 	}
+	ss.loadIndexLocked()
 	if len(ss.snapshots) <= ss.maxSnaps {
 		return
 	}
@@ -196,6 +200,25 @@ func (ss *SnapshotStore) cleanupLocked() {
 
 	// Update index
 	_ = ss.saveIndexLocked()
+}
+
+// loadIndexLocked reads the snapshot index from disk once. Without it a fresh
+// SnapshotStore starts with an empty in-memory list, so Cleanup believes there
+// is nothing to prune and Take reuses IDs that already exist on disk.
+func (ss *SnapshotStore) loadIndexLocked() {
+	if ss.loaded {
+		return
+	}
+	ss.loaded = true
+	data, err := os.ReadFile(filepath.Join(ss.dir, "snapshots.json"))
+	if err != nil {
+		return
+	}
+	var snaps []Snapshot
+	if err := json.Unmarshal(data, &snaps); err != nil {
+		return
+	}
+	ss.snapshots = snaps
 }
 
 // saveIndexLocked writes the snapshot index to disk; the caller must hold ss.mu.

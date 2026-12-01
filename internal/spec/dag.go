@@ -2,6 +2,8 @@ package spec
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/GrayCodeAI/reflect/internal/fsutil"
@@ -258,7 +260,19 @@ func (g *Graph) resolveOutput(pattern string) string {
 	if g.changeDir == "" {
 		return pattern
 	}
-	return g.changeDir + "/" + pattern
+	cleaned := filepath.Clean(pattern)
+	cleaned = strings.TrimLeft(cleaned, string(os.PathSeparator))
+	parts := []string{}
+	for _, part := range strings.Split(cleaned, string(os.PathSeparator)) {
+		if part == "" || part == "." || part == ".." {
+			continue
+		}
+		parts = append(parts, part)
+	}
+	if len(parts) == 0 {
+		parts = []string{"artifact"}
+	}
+	return filepath.Join(append([]string{g.changeDir}, parts...)...)
 }
 
 func fileExists(path string) bool {

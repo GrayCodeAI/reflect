@@ -138,7 +138,8 @@ func reorderTestFirst(tasks []spec.Task, framework string) []spec.Task {
 				Files:       t.Files,
 				ReqIDs:      t.ReqIDs,
 			})
-			impls = append(impls, t)
+			implTask := t
+			impls = append(impls, implTask)
 		} else {
 			others = append(others, t)
 		}
@@ -170,18 +171,26 @@ func needsTest(t spec.Task, framework string) bool {
 func rebuildTasksContent(original string, ordered []spec.Task) string {
 	lines := strings.Split(original, "\n")
 
-	reTask := regexp.MustCompile(`^(\s*-\s+\[)\s(\]\s+)(.*)$`)
+	reTask := regexp.MustCompile(`^(\s*-\s+\[)[ xX](\]\s+)(.*)$`)
 
 	taskIndex := 0
 	for i, line := range lines {
 		if reTask.MatchString(line) && taskIndex < len(ordered) {
-			lines[i] = fmt.Sprintf("- [ ] %s", ordered[taskIndex].Description)
+			check := " "
+			if ordered[taskIndex].Completed {
+				check = "x"
+			}
+			lines[i] = fmt.Sprintf("- [%s] %s", check, ordered[taskIndex].Description)
 			taskIndex++
 		}
 	}
 
 	for taskIndex < len(ordered) {
-		lines = append(lines, fmt.Sprintf("- [ ] %s", ordered[taskIndex].Description))
+		check := " "
+		if ordered[taskIndex].Completed {
+			check = "x"
+		}
+		lines = append(lines, fmt.Sprintf("- [%s] %s", check, ordered[taskIndex].Description))
 		taskIndex++
 	}
 

@@ -176,6 +176,9 @@ func (p *PatchParser) Patches() []FilePatch {
 
 // Apply applies a single FilePatch to disk.
 func Apply(patch *FilePatch) error {
+	if reason := IsSensitivePath(patch.Path); reason != "" {
+		return fmt.Errorf("blocked: %s", reason)
+	}
 	if patch.IsDelete {
 		if _, err := os.Stat(patch.Path); os.IsNotExist(err) {
 			return fmt.Errorf("cannot delete non-existent file: %s", patch.Path)
@@ -249,6 +252,9 @@ func (p *PatchParser) ApplyAll(ctx context.Context) ([]string, error) {
 		p.patches[i].Path = resolveToolPath(ctx, p.patches[i].Path)
 		if err := validatePathAllowed(ctx, p.patches[i].Path); err != nil {
 			return modified, err
+		}
+		if reason := IsSensitivePath(p.patches[i].Path); reason != "" {
+			return modified, fmt.Errorf("blocked: %s", reason)
 		}
 		if err := Apply(&p.patches[i]); err != nil {
 			return modified, fmt.Errorf("failed to apply patch for %s: %w", p.patches[i].Path, err)
@@ -361,11 +367,13 @@ func findHunkLocation(lines []string, hunk Hunk) (startLine, endLine int, err er
 
 // levenshteinDistance calculates the Levenshtein edit distance between two strings.
 func levenshteinDistance(a, b string) int {
-	if a == b {
+	ra := []rune(a)
+	rb := []rune(b)
+	if string(ra) == string(rb) {
 		return 0
 	}
-	la := len(a)
-	lb := len(b)
+	la := len(ra)
+	lb := len(rb)
 	if la == 0 {
 		return lb
 	}
@@ -385,7 +393,7 @@ func levenshteinDistance(a, b string) int {
 		curr[0] = i
 		for j := 1; j <= lb; j++ {
 			cost := 1
-			if a[i-1] == b[j-1] {
+			if ra[i-1] == rb[j-1] {
 				cost = 0
 			}
 			ins := curr[j-1] + 1
@@ -459,6 +467,9 @@ func (PatchTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 	for _, fp := range parser.Patches() {
 		if vErr := validatePathAllowed(ctx, fp.Path); vErr != nil {
 			return "", vErr
+		}
+		if reason := IsSensitivePath(fp.Path); reason != "" {
+			return "", fmt.Errorf("blocked: %s", reason)
 		}
 	}
 

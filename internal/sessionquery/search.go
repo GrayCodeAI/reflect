@@ -127,12 +127,19 @@ func (d *DB) Search(ctx context.Context, params SearchParams) (*SearchResponse, 
 	}
 
 	if params.Workspace != "" {
-		whereClauses = append(whereClauses, "(m.workspace = ? OR m.workspace LIKE ?)")
-		args = append(args, params.Workspace, params.Workspace+"/%")
+		// A caller-supplied workspace filter must not escape the caller's
+		// authorization boundary.
+		if params.CallerWorkspace != "" && !isWorkspaceAuthorized(params.CallerWorkspace, params.Workspace) {
+			return nil, ErrUnauthorized
+		}
+		escaped := escapeLike(params.Workspace)
+		whereClauses = append(whereClauses, `(m.workspace = ? OR m.workspace LIKE ? ESCAPE '\')`)
+		args = append(args, params.Workspace, escaped+"/%")
 	} else if params.CallerWorkspace != "" && params.SessionID == "" {
 		// Restrict to caller's workspace
-		whereClauses = append(whereClauses, "(m.workspace = ? OR m.workspace LIKE ?)")
-		args = append(args, params.CallerWorkspace, params.CallerWorkspace+"/%")
+		escaped := escapeLike(params.CallerWorkspace)
+		whereClauses = append(whereClauses, `(m.workspace = ? OR m.workspace LIKE ? ESCAPE '\')`)
+		args = append(args, params.CallerWorkspace, escaped+"/%")
 	}
 
 	if len(params.Roles) > 0 {
@@ -164,7 +171,7 @@ WHERE %s
 	// #nosec G201 -- SQL where clauses use fixed parameterized placeholders with bind arguments
 	selectSQL := fmt.Sprintf(`
 SELECT f.session_id, m.workspace, m.model, m.provider, f.role, f.msg_index, f.content,
-       snippet(messages_fts, 3, '<b>', '</b>', '...', 24) AS match_snippet
+       snippet(messages_fts, 3, '', '', '...', 24) AS match_snippet
 FROM messages_fts f
 JOIN sessions_meta m ON f.session_id = m.session_id
 WHERE %s
@@ -229,6 +236,15 @@ LIMIT ? OFFSET ?
 	}, nil
 }
 
+// escapeLike escapes SQL LIKE metacharacters so a workspace path is matched
+// literally rather than as a wildcard pattern.
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, "%", `\%`)
+	s = strings.ReplaceAll(s, "_", `\_`)
+	return s
+}
+
 func isWorkspaceAuthorized(callerWorkspace, sessionWorkspace string) bool {
 	if callerWorkspace == "" || callerWorkspace == "." {
 		return true
@@ -249,7 +265,7 @@ func isWorkspaceAuthorized(callerWorkspace, sessionWorkspace string) bool {
 // sanitizeFTS5Query cleans raw query text into safe FTS5 terms with prefix support.
 func sanitizeFTS5Query(raw string) string {
 	terms := strings.FieldsFunc(raw, func(r rune) bool {
-		return unicode.IsSpace(r) || r == '"' || r == '\'' || r == '(' || r == ')' || r == '*' || r == ':'
+		return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r)
 	})
 
 	if len(terms) == 0 {

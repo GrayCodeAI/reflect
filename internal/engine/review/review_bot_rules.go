@@ -708,7 +708,22 @@ func ruleTestFileWithoutTests() ReviewRule {
 					break
 				}
 			}
-			if !hasTest && len(diff) > 0 {
+			// A hunk in the middle of an existing test file may not include the
+			// func Test... line. Only flag when the diff is a pure addition
+			// (i.e. the file is being created wholesale), otherwise this rule
+			// fires on ordinary edits to test files.
+			added, context, removed := 0, 0, 0
+			for _, d := range diff {
+				switch d.Type {
+				case "add":
+					added++
+				case "context":
+					context++
+				case "remove":
+					removed++
+				}
+			}
+			if !hasTest && added > 0 && context == 0 && removed == 0 {
 				return []ReviewComment{{
 					File:       file,
 					Line:       1,

@@ -34,8 +34,14 @@ func NewIndexer(db *DB, sessionsDir string) *Indexer {
 
 // IndexSession indexes or updates a single session if modified.
 func (idx *Indexer) IndexSession(ctx context.Context, sessionID string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 
 	conn := idx.db.Conn()
 	if conn == nil {
@@ -159,6 +165,9 @@ func (idx *Indexer) SyncAll(ctx context.Context) (int, error) {
 	indexedCount := 0
 
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return indexedCount, err
+		}
 		if entry.IsDir() {
 			continue
 		}

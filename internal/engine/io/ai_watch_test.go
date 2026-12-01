@@ -596,6 +596,7 @@ func TestStartFsnotify_InitialAndNewComments(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- w.StartFsnotify(ctx) }()
+	waitWatcherReady(t, errCh)
 
 	// Wait for the initial scan to deliver the existing directive.
 	waitFor(t, func() bool {
@@ -651,9 +652,7 @@ func TestStartFsnotify_OnChangeFiresPerBurst(t *testing.T) {
 	defer cancel()
 	errCh := make(chan error, 1)
 	go func() { errCh <- w.StartFsnotify(ctx) }()
-
-	// Give the initial scan/watch setup a moment.
-	time.Sleep(100 * time.Millisecond)
+	waitWatcherReady(t, errCh)
 
 	// Write a file with no ai: comment at all — OnComment would not fire, but
 	// OnChange must, since the file tree changed.
@@ -672,6 +671,21 @@ func TestStartFsnotify_OnChangeFiresPerBurst(t *testing.T) {
 	case <-errCh:
 	case <-time.After(2 * time.Second):
 		t.Fatal("StartFsnotify did not return after Stop")
+	}
+}
+
+// waitWatcherReady waits briefly for StartFsnotify to fail (for example when
+// the host has exhausted its inotify instances) and skips the test instead of
+// failing spuriously on an environment limitation.
+func waitWatcherReady(t *testing.T, errCh <-chan error) {
+	t.Helper()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Skipf("fsnotify unavailable: %v", err)
+		}
+		t.Fatal("watcher stopped unexpectedly")
+	case <-time.After(150 * time.Millisecond):
 	}
 }
 

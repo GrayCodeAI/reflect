@@ -16,14 +16,11 @@ func (GlobTool) RiskLevel() string   { return "low" }
 func (GlobTool) Aliases() []string   { return []string{"glob"} }
 func (GlobTool) Description() string { return "Find files matching a glob pattern." }
 
-// GlobInput is the typed input for GlobTool.
 type GlobInput struct {
 	Pattern string `json:"pattern"`
 	Path    string `json:"path"`
 }
 
-// Schema returns the typed input schema. Parameters() delegates to it so the
-// two cannot diverge.
 func (GlobTool) Schema() ToolSchema {
 	return ToolSchema{
 		Type: "object",
@@ -39,7 +36,6 @@ func (GlobTool) Parameters() map[string]interface{} {
 	return globSchema.ToJSONSchema()
 }
 
-// globSchema is the single source of truth for Glob's input schema.
 var globSchema = GlobTool{}.Schema()
 
 func (GlobTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
@@ -55,15 +51,36 @@ func (GlobTool) Execute(ctx context.Context, input json.RawMessage) (string, err
 	if err := validatePathAllowed(ctx, root); err != nil {
 		return "", err
 	}
+	rootAbs, _ := guardedAbs(root)
+	if rootAbs == "" {
+		rootAbs = root
+	}
+
 	var matches []string
 	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == "dist") {
-			return filepath.SkipDir
+		if d.IsDir() {
+			if d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == "dist" {
+				return filepath.SkipDir
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				return filepath.SkipDir
+			}
+			return nil
 		}
-		matched, _ := filepath.Match(p.Pattern, filepath.Base(path))
+		if resolved, rerr := guardedAbs(path); rerr == nil {
+			if !sameOrWithin(resolved, rootAbs) {
+				return nil
+			}
+		}
+		rel, rerr := filepath.Rel(root, path)
+		if rerr != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		matched := matchGlobPattern(p.Pattern, rel) || matchGlobPattern(p.Pattern, filepath.Base(path))
 		if matched {
 			matches = append(matches, path)
 		}
@@ -76,4 +93,37 @@ func (GlobTool) Execute(ctx context.Context, input json.RawMessage) (string, err
 		return "No files found", nil
 	}
 	return fmt.Sprintf("%d files:\n%s", len(matches), strings.Join(matches, "\n")), nil
+}
+
+func matchGlobPattern(pattern, name string) bool {
+	pattern = filepath.ToSlash(strings.TrimSpace(pattern))
+	name = filepath.ToSlash(strings.TrimSpace(name))
+	if pattern == "" {
+		return name == ""
+	}
+	pSegs := strings.Split(pattern, "/")
+	nSegs := strings.Split(name, "/")
+	return matchGlobSegments(pSegs, nSegs)
+}
+
+func matchGlobSegments(p, n []string) bool {
+	if len(p) == 0 {
+		return len(n) == 0
+	}
+	if p[0] == "**" {
+		for i := 0; i <= len(n); i++ {
+			if matchGlobSegments(p[1:], n[i:]) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(n) == 0 {
+		return false
+	}
+	ok, err := filepath.Match(p[0], n[0])
+	if err != nil || !ok {
+		return false
+	}
+	return matchGlobSegments(p[1:], n[1:])
 }

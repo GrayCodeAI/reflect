@@ -535,7 +535,20 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		AvailableTools:      available,
 		Registry:            s.registry,
 		AutoCommit:          s.AutoCommit(),
-		TaskExecutor:        s.deps.taskExec,
+		PermissionCheck: func(pctx context.Context, name string, args map[string]interface{}) (bool, string) {
+			if s.deps.permissions == nil {
+				return false, "permission service is unavailable"
+			}
+			d := s.deps.permissions.EvaluateTool(pctx, safety.ToolCallInfo{Name: name, ID: "", Args: args})
+			if d.Outcome == safety.DecisionAllow {
+				return true, ""
+			}
+			if d.Message != "" {
+				return false, d.Message
+			}
+			return false, "permission denied"
+		},
+		TaskExecutor: s.deps.taskExec,
 		// Semantic code search backed by the local TF-IDF index. The index is
 		// built lazily from the working directory and cached on the service.
 		CodeSearchFn: func(cctx context.Context, query string, limit int) ([]tool.CodeSearchResult, error) {

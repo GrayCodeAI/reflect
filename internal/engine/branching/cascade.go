@@ -63,10 +63,12 @@ func (cr *CascadeRouter) SelectModel(prompt string, currentModel string, userOve
 	cr.mu.Lock()
 	enabled := cr.Enabled
 	frugal := cr.FrugalMode
+	roles := cr.Roles
+	defaultModel := cr.DefaultModel
 	cr.mu.Unlock()
 
 	if !enabled {
-		return cr.pick(currentModel)
+		return pickModel(currentModel, defaultModel)
 	}
 
 	// User-explicit override always wins.
@@ -76,9 +78,9 @@ func (cr *CascadeRouter) SelectModel(prompt string, currentModel string, userOve
 	}
 
 	taskType := classifyPrompt(prompt)
-	selected := cr.modelForTask(taskType, frugal)
+	selected := modelForTask(taskType, frugal, roles, defaultModel)
 	if strings.TrimSpace(selected) == "" {
-		selected = cr.pick(currentModel)
+		selected = pickModel(currentModel, defaultModel)
 	}
 
 	// When frugal mode is off, never downgrade from what was already set --
@@ -88,7 +90,7 @@ func (cr *CascadeRouter) SelectModel(prompt string, currentModel string, userOve
 		selected = currentModel
 	}
 	if strings.TrimSpace(selected) == "" {
-		selected = cr.pick(currentModel)
+		selected = pickModel(currentModel, defaultModel)
 	}
 
 	reason := fmt.Sprintf("classified as %q", taskType)
@@ -210,69 +212,84 @@ func classifyPrompt(prompt string) string {
 	return "chat"
 }
 
+// SetRoles atomically replaces the role models used by the router.
+func (cr *CascadeRouter) SetRoles(roles routing.ModelRoles) {
+	cr.mu.Lock()
+	cr.Roles = roles
+	cr.mu.Unlock()
+}
+
+// SetDefaultModel atomically replaces the fallback model.
+func (cr *CascadeRouter) SetDefaultModel(model string) {
+	cr.mu.Lock()
+	cr.DefaultModel = model
+	cr.mu.Unlock()
+}
+
 // modelForTask maps a task type to the appropriate model using configured roles
-// and relay catalog tier defaults.
-func (cr *CascadeRouter) modelForTask(taskType string, frugal bool) string {
+// and relay catalog tier defaults. Roles/default are passed in so the decision
+// is made against one coherent snapshot rather than racing a concurrent update.
+func modelForTask(taskType string, frugal bool, roles routing.ModelRoles, defaultModel string) string {
 	tier := routing.SuggestTierForTask(taskType)
 
 	switch tier {
 	case routing.TierHaiku:
-		if m := cr.Roles.Commit; m != "" {
+		if m := roles.Commit; m != "" {
 			return m
 		}
-		return cr.defaultFor(TierCheap)
+		return defaultFor(TierCheap, defaultModel)
 	case routing.TierSonnet:
 		if frugal {
 			if taskType == "chat" || taskType == "review" {
-				if m := cr.Roles.Commit; m != "" {
+				if m := roles.Commit; m != "" {
 					return m
 				}
-				return cr.defaultFor(TierCheap)
+				return defaultFor(TierCheap, defaultModel)
 			}
 		}
-		if m := cr.Roles.Reviewer; m != "" {
+		if m := roles.Reviewer; m != "" {
 			return m
 		}
-		return cr.defaultFor(TierMid)
+		return defaultFor(TierMid, defaultModel)
 	case routing.TierOpus:
 		if frugal {
-			if m := cr.Roles.Coder; m != "" {
+			if m := roles.Coder; m != "" {
 				return m
 			}
-			return cr.defaultFor(TierMid)
+			return defaultFor(TierMid, defaultModel)
 		}
-		if m := cr.Roles.Planner; m != "" {
+		if m := roles.Planner; m != "" {
 			return m
 		}
-		return cr.defaultFor(TierExpensive)
+		return defaultFor(TierExpensive, defaultModel)
 	default:
-		return cr.pick("")
+		return pickModel("", defaultModel)
 	}
 }
 
 // defaultFor returns the best model for a given cost tier via relay catalog tier defaults.
-func (cr *CascadeRouter) defaultFor(tier ModelTier) string {
+func defaultFor(tier ModelTier, defaultModel string) string {
 	provider := ""
-	if info, ok := routing.Find(cr.DefaultModel); ok {
+	if info, ok := routing.Find(defaultModel); ok {
 		provider = info.Provider
 	}
 	switch tier {
 	case TierCheap:
-		return routing.CheapestForProvider(provider, cr.pick(""))
+		return routing.CheapestForProvider(provider, pickModel("", defaultModel))
 	case TierExpensive:
-		return routing.MostExpensiveForProvider(provider, cr.pick(""))
+		return routing.MostExpensiveForProvider(provider, pickModel("", defaultModel))
 	default:
-		return routing.PreferredModelForTier(provider, routing.TierSonnet, cr.pick(""))
+		return routing.PreferredModelForTier(provider, routing.TierSonnet, pickModel("", defaultModel))
 	}
 }
 
-// pick returns m if non-empty, otherwise the router's DefaultModel.
-func (cr *CascadeRouter) pick(m string) string {
+// pickModel returns m if non-empty, otherwise defaultModel.
+func pickModel(m, defaultModel string) string {
 	if strings.TrimSpace(m) != "" {
 		return m
 	}
-	if strings.TrimSpace(cr.DefaultModel) != "" {
-		return cr.DefaultModel
+	if strings.TrimSpace(defaultModel) != "" {
+		return defaultModel
 	}
 	return ""
 }

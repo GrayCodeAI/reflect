@@ -91,7 +91,7 @@ func (SpecProgressTool) Execute(ctx context.Context, input json.RawMessage) (str
 	updated := make([]string, len(lines))
 	copy(updated, lines)
 
-	reTaskLine := regexp.MustCompile(`^(\s*-\s+\[)(\s| x| X)(\]\s+.*)`)
+	reTaskLine := regexp.MustCompile(`^(\s*-\s+\[)([ xX])(\]\s+.*)`)
 	type taskProgress struct {
 		line     string
 		reqIDs   []string
@@ -193,7 +193,7 @@ func allReqsCited(taskReqs []string, citedReqs, specReqs map[string]bool) bool {
 		return false
 	}
 	for _, req := range taskReqs {
-		if !citedReqs[req] && specReqs[req] {
+		if !citedReqs[req] {
 			return false
 		}
 	}

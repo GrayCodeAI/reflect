@@ -930,6 +930,7 @@ func streamSSE(s *Server, w http.ResponseWriter, r *http.Request, events <-chan 
 	flusher, _ := w.(http.Flusher)
 	rc := http.NewResponseController(w)
 	var totalIn, totalOut, turns int
+	var streamErr string
 
 	for {
 		select {
@@ -946,6 +947,13 @@ func streamSSE(s *Server, w http.ResponseWriter, r *http.Request, events <-chan 
 					return
 				}
 				s.trackSession(sessionID, req, saved, start, turns)
+				if streamErr != "" {
+					slog.Error("chat generation failed", "err", streamErr, "session_id", sessionID)
+					if writeSSE(w, rc, "event: error\ndata: %s\n\n", streamErr) {
+						flushSSE(flusher)
+					}
+					return
+				}
 				doneData, _ := json.Marshal(map[string]interface{}{
 					"session_id":  sessionID,
 					"tokens_in":   totalIn,
@@ -974,6 +982,12 @@ func streamSSE(s *Server, w http.ResponseWriter, r *http.Request, events <-chan 
 					totalIn += ev.Usage.PromptTokens
 					totalOut += ev.Usage.CompletionTokens
 					turns++
+				}
+			case "error":
+				if streamErr == "" {
+					streamErr = ev.Content
+				} else if ev.Content != "" {
+					streamErr += "\n" + ev.Content
 				}
 			}
 			flushSSE(flusher)
@@ -1018,6 +1032,7 @@ func (s *Server) abortStreamedSession(sessionID string) {
 func writeJSONResponse(s *Server, w http.ResponseWriter, events <-chan engine.StreamEvent, sessionID string, req ChatRequest, sess *engine.Session, saved *reflectsession.Session, start time.Time) {
 	var response strings.Builder
 	var totalIn, totalOut, turns int
+	var streamErr string
 
 	for ev := range events {
 		switch ev.Type {
@@ -1029,6 +1044,12 @@ func writeJSONResponse(s *Server, w http.ResponseWriter, events <-chan engine.St
 				totalOut += ev.Usage.CompletionTokens
 				turns++
 			}
+		case "error":
+			if streamErr == "" {
+				streamErr = ev.Content
+			} else if ev.Content != "" {
+				streamErr += "\n" + ev.Content
+			}
 		}
 	}
 
@@ -1039,6 +1060,12 @@ func writeJSONResponse(s *Server, w http.ResponseWriter, events <-chan engine.St
 	}
 	s.trackSession(sessionID, req, saved, start, turns)
 	w.Header().Set("X-Reflect-Session-ID", sessionID)
+
+	if streamErr != "" {
+		slog.Error("chat generation failed", "err", streamErr, "session_id", sessionID)
+		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: streamErr})
+		return
+	}
 
 	writeJSON(w, http.StatusOK, ChatResponse{
 		SessionID:  sessionID,

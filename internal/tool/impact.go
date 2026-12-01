@@ -533,20 +533,34 @@ func parseImports(src string, ext string) []string {
 func resolveImport(imp, ext, dir, root string) string {
 	switch ext {
 	case ".go":
-		// Internal package import
+		// Module-qualified imports map onto the local module tree, not onto a
+		// filesystem path that repeats the module prefix under root.
+		if mod := detectGoModulePath(root); mod != "" {
+			if rel, ok := strings.CutPrefix(imp, mod+"/"); ok {
+				candidate := filepath.Join(root, filepath.FromSlash(rel))
+				if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+					if f := firstGoFile(candidate); f != "" {
+						relPath, _ := filepath.Rel(root, f)
+						return relPath
+					}
+				}
+			}
+			if imp == mod {
+				if f := firstGoFile(root); f != "" {
+					relPath, _ := filepath.Rel(root, f)
+					return relPath
+				}
+			}
+		}
+		// Fallback: treat the import as a path relative to the module root.
 		if strings.Contains(imp, "/") {
-			// Try to find the package directory
 			parts := strings.Split(imp, "/")
 			pkgName := parts[len(parts)-1]
 			candidate := filepath.Join(root, filepath.Join(parts...))
 			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
-				// Find a .go file in the package
-				entries, _ := os.ReadDir(candidate)
-				for _, e := range entries {
-					if !e.IsDir() && strings.HasSuffix(e.Name(), ".go") {
-						rel, _ := filepath.Rel(root, filepath.Join(candidate, e.Name()))
-						return rel
-					}
+				if f := firstGoFile(candidate); f != "" {
+					rel, _ := filepath.Rel(root, f)
+					return rel
 				}
 			}
 			_ = pkgName
@@ -728,4 +742,41 @@ func minInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// detectGoModulePath reads the module path from go.mod at root.
+func detectGoModulePath(root string) string {
+	data, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(line, "module "); ok {
+			return strings.TrimSpace(rest)
+		}
+	}
+	return ""
+}
+
+// firstGoFile returns the first non-test .go file in dir, or any .go file.
+func firstGoFile(dir string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	var fallback string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+			continue
+		}
+		full := filepath.Join(dir, e.Name())
+		if !strings.HasSuffix(e.Name(), "_test.go") {
+			return full
+		}
+		if fallback == "" {
+			fallback = full
+		}
+	}
+	return fallback
 }

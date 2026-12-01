@@ -6,6 +6,7 @@ package repomap
 
 import (
 	"bufio"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 // GitignoreRules holds composed gitignore patterns from multiple levels.
 type GitignoreRules struct {
+	root  string // absolute path of the directory this rule set is rooted at
 	rules []ignoreRule
 }
 
@@ -24,10 +26,16 @@ type ignoreRule struct {
 }
 
 // LoadGitignoreRules walks from dir up to the filesystem root, loading all
-// .gitignore files. Rules from deeper directories take precedence (are appended
-// last). Also loads the global gitignore (~/.config/git/ignore) if it exists.
+// .gitignore files, and then recursively loads .gitignore files in nested
+// directories below dir. Rules from deeper directories take precedence (are
+// appended last). Also loads the global gitignore (~/.config/git/ignore) if
+// it exists.
 func LoadGitignoreRules(dir string) *GitignoreRules {
-	gr := &GitignoreRules{}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		absDir = dir
+	}
+	gr := &GitignoreRules{root: absDir}
 
 	// Load global gitignore first (lowest priority)
 	home, err := os.UserHomeDir()
@@ -37,11 +45,6 @@ func LoadGitignoreRules(dir string) *GitignoreRules {
 	}
 
 	// Collect ancestor directories from root to dir (so deeper overrides later)
-	absDir, err := filepath.Abs(dir)
-	if err != nil {
-		absDir = dir
-	}
-
 	var ancestors []string
 	current := absDir
 	for {
@@ -59,6 +62,29 @@ func LoadGitignoreRules(dir string) *GitignoreRules {
 		gr.rules = append(gr.rules, parseGitignore(gitignorePath, ancestor)...)
 	}
 
+	// Recursively load .gitignore files in directories nested below the
+	// target directory so that ignore rules defined in subdirectories take
+	// effect. Deeper directories are loaded later so their rules win.
+	_ = filepath.WalkDir(absDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		if path == absDir {
+			return nil // already handled above
+		}
+		base := d.Name()
+		if base == ".git" || base == "node_modules" || base == "vendor" ||
+			base == "__pycache__" || base == ".venv" || base == "venv" {
+			return filepath.SkipDir
+		}
+		gitignorePath := filepath.Join(path, ".gitignore")
+		gr.rules = append(gr.rules, parseGitignore(gitignorePath, path)...)
+		return nil
+	})
+
 	return gr
 }
 
@@ -71,7 +97,7 @@ func (gr *GitignoreRules) ShouldIgnore(path string) bool {
 
 	ignored := false
 	for _, rule := range gr.rules {
-		if matchRule(rule, path) {
+		if matchRule(gr.root, rule, path) {
 			ignored = !rule.negate
 		}
 	}
@@ -107,6 +133,13 @@ func parseGitignore(path, baseDir string) []ignoreRule {
 			line = line[1:]
 		}
 
+		// A leading slash anchors the pattern to the directory containing
+		// the .gitignore file; strip it so matching works against the
+		// (already baseDir-relative) path.
+		if strings.HasPrefix(line, "/") {
+			line = strings.TrimPrefix(line, "/")
+		}
+
 		// Handle directory-only patterns (trailing /)
 		if strings.HasSuffix(line, "/") {
 			rule.dirOnly = true
@@ -121,14 +154,23 @@ func parseGitignore(path, baseDir string) []ignoreRule {
 }
 
 // matchRule checks if a path matches a single gitignore rule.
-func matchRule(rule ignoreRule, path string) bool {
+func matchRule(root string, rule ignoreRule, path string) bool {
 	pattern := rule.pattern
+	if pattern == "" {
+		return false
+	}
 
-	// If the pattern contains a slash (not just trailing), it's anchored to baseDir
+	// If the pattern contains a slash, it's anchored to baseDir.
 	if strings.Contains(pattern, "/") {
-		// Make path relative to the rule's baseDir
 		if rule.baseDir != "" {
-			relPath, err := filepath.Rel(rule.baseDir, path)
+			fullPath := path
+			if !filepath.IsAbs(fullPath) {
+				if root == "" {
+					root = rule.baseDir
+				}
+				fullPath = filepath.Join(root, fullPath)
+			}
+			relPath, err := filepath.Rel(rule.baseDir, fullPath)
 			if err != nil {
 				return false
 			}
@@ -136,6 +178,25 @@ func matchRule(rule ignoreRule, path string) bool {
 		}
 		matched, _ := filepath.Match(pattern, path)
 		return matched
+	}
+
+	// For non-anchored patterns, only apply when the path lives within the
+	// directory where the rule was defined (or below it).
+	if rule.baseDir != "" {
+		fullPath := path
+		if !filepath.IsAbs(fullPath) {
+			if root == "" {
+				root = rule.baseDir
+			}
+			fullPath = filepath.Join(root, fullPath)
+		}
+		relPath, err := filepath.Rel(rule.baseDir, fullPath)
+		if err != nil {
+			return false
+		}
+		if strings.HasPrefix(relPath, "..") {
+			return false
+		}
 	}
 
 	// For non-anchored patterns, match against the basename

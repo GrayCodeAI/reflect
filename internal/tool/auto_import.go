@@ -685,14 +685,14 @@ func mergeIntoGroupedImport(code string, loc []int, stdlib, external, internal [
 
 	existingBlock := m[1]
 
-	// Parse existing imports into groups.
+	// Collect already-imported paths.
 	existingPaths := make(map[string]bool)
 	pathRe := regexp.MustCompile(`"([^"]+)"`)
 	for _, pm := range pathRe.FindAllStringSubmatch(existingBlock, -1) {
 		existingPaths[pm[1]] = true
 	}
 
-	// Build new import entries (only those not already present).
+	// Filter new imports to those not already present.
 	var newStdlib, newExternal, newInternal []string
 	for _, p := range stdlib {
 		if !existingPaths[p] {
@@ -710,7 +710,7 @@ func mergeIntoGroupedImport(code string, loc []int, stdlib, external, internal [
 		}
 	}
 
-	// Append new imports before the closing paren.
+	// Build additions with a single blank line between groups.
 	var additions strings.Builder
 	if len(newStdlib) > 0 {
 		for _, p := range newStdlib {
@@ -718,16 +718,36 @@ func mergeIntoGroupedImport(code string, loc []int, stdlib, external, internal [
 		}
 	}
 	if len(newExternal) > 0 {
-		if additions.Len() > 0 || hasNonStdlibImport(existingBlock) {
-			// Only add blank line if mixing groups.
+		if additions.Len() > 0 || hasStdlibImport(existingBlock) {
+			if additions.Len() > 0 {
+				if !strings.HasSuffix(additions.String(), "\n\n") {
+					if strings.HasSuffix(additions.String(), "\n") {
+						additions.WriteString("\n")
+					}
+				}
+			} else {
+				additions.WriteString("\n")
+			}
 		}
 		for _, p := range newExternal {
-			additions.WriteString(fmt.Sprintf("\n\t%q\n", p))
+			additions.WriteString(fmt.Sprintf("\t%q\n", p))
 		}
 	}
 	if len(newInternal) > 0 {
+		needSep := additions.Len() > 0 || hasStdlibImport(existingBlock) || hasNonStdlibImport(existingBlock)
+		if needSep {
+			if additions.Len() > 0 {
+				if !strings.HasSuffix(additions.String(), "\n\n") {
+					if strings.HasSuffix(additions.String(), "\n") {
+						additions.WriteString("\n")
+					}
+				}
+			} else {
+				additions.WriteString("\n")
+			}
+		}
 		for _, p := range newInternal {
-			additions.WriteString(fmt.Sprintf("\n\t%q\n", p))
+			additions.WriteString(fmt.Sprintf("\t%q\n", p))
 		}
 	}
 
@@ -735,17 +755,34 @@ func mergeIntoGroupedImport(code string, loc []int, stdlib, external, internal [
 		return code
 	}
 
-	// Insert before the closing paren.
-	insertPoint := loc[1] - 2 // Before ")\n"
-	for insertPoint > 0 && code[insertPoint] != '\n' {
-		insertPoint--
+	// Locate the closing paren of the import block and insert before it.
+	grpLoc := groupedRe.FindStringIndex(code)
+	if grpLoc == nil {
+		return code
 	}
-	if insertPoint > 0 {
-		insertPoint++ // After the newline
+	closeRel := strings.Index(code[grpLoc[0]:], ")")
+	if closeRel < 0 {
+		return code
+	}
+	insertPoint := grpLoc[0] + closeRel
+	// Collapse extra trailing blank lines before the closing paren.
+	for insertPoint > grpLoc[0]+1 && insertPoint-2 >= 0 && code[insertPoint-1] == '\n' && code[insertPoint-2] == '\n' {
+		insertPoint--
 	}
 
 	result := code[:insertPoint] + additions.String() + code[insertPoint:]
 	return result
+}
+
+// hasStdlibImport checks if a block contains stdlib imports.
+func hasStdlibImport(block string) bool {
+	pathRe := regexp.MustCompile(`"([^"]+)"`)
+	for _, m := range pathRe.FindAllStringSubmatch(block, -1) {
+		if isGoStdlib(m[1]) {
+			return true
+		}
+	}
+	return false
 }
 
 // hasNonStdlibImport checks if a block contains non-stdlib imports.

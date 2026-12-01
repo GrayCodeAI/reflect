@@ -92,10 +92,10 @@ func (p *BackgroundAgentPool) releaseCancel(id string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.cancels != nil {
-		if c, ok := p.cancels[id]; ok {
-			c()
-			delete(p.cancels, id)
-		}
+		// Drop the entry without calling cancel(): the task already finished,
+		// and cancelling its context here would make the registry observe a
+		// cancellation after a successful run and mislabel it as killed.
+		delete(p.cancels, id)
 	}
 }
 

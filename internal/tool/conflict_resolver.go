@@ -258,10 +258,13 @@ func isImportBlock(content string) bool {
 		if trimmed == "" {
 			continue
 		}
+		if strings.Contains(trimmed, ":") {
+			continue
+		}
 		if strings.HasPrefix(trimmed, "import ") ||
-			strings.HasPrefix(trimmed, "\"") ||
 			strings.HasPrefix(trimmed, "from ") ||
 			strings.HasPrefix(trimmed, "require(") ||
+			strings.Contains(trimmed, "require(") ||
 			(strings.HasPrefix(trimmed, "\"") && strings.HasSuffix(trimmed, "\"")) ||
 			strings.Contains(trimmed, "import") {
 			importCount++

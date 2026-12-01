@@ -150,8 +150,21 @@ func bashTokenize(s string) []bashTok {
 					}
 					j++
 				}
-				inner := s[innerStart : j-1]
-				toks = append(toks, bashTok{kind: tokProcessSub, text: s[i:j], value: inner, pos: i})
+				if j > len(s) {
+					j = len(s)
+				}
+				if j < innerStart {
+					j = innerStart
+				}
+				innerEnd := j - 1
+				if innerEnd < innerStart {
+					innerEnd = innerStart
+				}
+				if innerEnd > len(s) {
+					innerEnd = len(s)
+				}
+				inner := s[innerStart:innerEnd]
+				toks = append(toks, bashTok{kind: tokProcessSub, text: s[i:min(j, len(s))], value: inner, pos: i})
 				i = j
 			} else {
 				toks = append(toks, bashTok{kind: tokOp, text: "(", value: "(", pos: i})
@@ -223,7 +236,6 @@ func bashTokenize(s string) []bashTok {
 					case ')':
 						depth--
 					case '"', '\'':
-						// Skip past quoted region so parens inside don't count.
 						q := s[j]
 						j++
 						for j < len(s) && s[j] != q {
@@ -234,10 +246,26 @@ func bashTokenize(s string) []bashTok {
 							}
 						}
 					}
+					if j >= len(s) {
+						break
+					}
 					j++
 				}
-				inner := s[innerStart : j-1]
-				toks = append(toks, bashTok{kind: tokCommandSub, text: s[i:j], value: inner, pos: i})
+				if j > len(s) {
+					j = len(s)
+				}
+				if j < innerStart {
+					j = innerStart
+				}
+				innerEnd := j - 1
+				if innerEnd < innerStart {
+					innerEnd = innerStart
+				}
+				if innerEnd > len(s) {
+					innerEnd = len(s)
+				}
+				inner := s[innerStart:innerEnd]
+				toks = append(toks, bashTok{kind: tokCommandSub, text: s[i:min(j, len(s))], value: inner, pos: i})
 				i = j
 			} else if i+1 < len(s) && s[i+1] == '{' {
 				// ${VAR} or ${VAR:-default} — find matching close brace.
@@ -374,8 +402,21 @@ func bashTokenize(s string) []bashTok {
 					}
 					j++
 				}
-				inner := s[innerStart : j-1]
-				toks = append(toks, bashTok{kind: tokProcessSub, text: s[i:j], value: inner, pos: i})
+				if j > len(s) {
+					j = len(s)
+				}
+				if j < innerStart {
+					j = innerStart
+				}
+				innerEnd := j - 1
+				if innerEnd < innerStart {
+					innerEnd = innerStart
+				}
+				if innerEnd > len(s) {
+					innerEnd = len(s)
+				}
+				inner := s[innerStart:innerEnd]
+				toks = append(toks, bashTok{kind: tokProcessSub, text: s[i:min(j, len(s))], value: inner, pos: i})
 				i = j
 			} else {
 				// Plain < (redirect or just less-than)
@@ -399,8 +440,21 @@ func bashTokenize(s string) []bashTok {
 					}
 					j++
 				}
-				inner := s[innerStart : j-1]
-				toks = append(toks, bashTok{kind: tokProcessSub, text: s[i:j], value: inner, pos: i})
+				if j > len(s) {
+					j = len(s)
+				}
+				if j < innerStart {
+					j = innerStart
+				}
+				innerEnd := j - 1
+				if innerEnd < innerStart {
+					innerEnd = innerStart
+				}
+				if innerEnd > len(s) {
+					innerEnd = len(s)
+				}
+				inner := s[innerStart:innerEnd]
+				toks = append(toks, bashTok{kind: tokProcessSub, text: s[i:min(j, len(s))], value: inner, pos: i})
 				i = j
 				continue
 			}

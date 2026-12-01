@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -38,7 +39,7 @@ func BackupFile(path string) (string, error) {
 	// Write origin mapping so UndoLatest can find the original directory
 	_ = os.WriteFile(filepath.Join(backupDir, ".origin"), []byte(filepath.Dir(absPath)), 0o600)
 
-	ts := time.Now().Format("20060102-150405")
+	ts := time.Now().Format("20060102-150405.000000000")
 	backupName := filepath.Base(path) + "." + ts + ".bak"
 	backupPath := filepath.Join(backupDir, backupName)
 
@@ -66,7 +67,7 @@ func RestoreFromBackup(path string) error {
 
 	for _, e := range entries {
 		name := e.Name()
-		if len(name) > len(baseName)+1 && name[:len(baseName)] == baseName {
+		if len(name) > len(baseName)+1 && strings.HasPrefix(name, baseName+".") {
 			info, infoErr := e.Info()
 			if infoErr != nil {
 				continue
@@ -100,7 +101,7 @@ func ListBackups(path string) []string {
 	baseName := filepath.Base(path)
 	var backups []string
 	for _, e := range entries {
-		if len(e.Name()) > len(baseName) && e.Name()[:len(baseName)] == baseName {
+		if len(e.Name()) > len(baseName) && strings.HasPrefix(e.Name(), baseName+".") {
 			backups = append(backups, filepath.Join(backupDir, e.Name()))
 		}
 	}
@@ -115,6 +116,7 @@ func UndoLatest() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("no file changes to undo")
 	}
+	cwd, _ := os.Getwd()
 	var bestFile string
 	var bestTime time.Time
 	var bestDir string
@@ -123,6 +125,16 @@ func UndoLatest() (string, error) {
 			continue
 		}
 		subDir := filepath.Join(backupsRoot, d.Name())
+		// Cross-project scoping: only consider backups originating from the
+		// current project directory.
+		originData, oErr := os.ReadFile(filepath.Join(subDir, ".origin"))
+		if oErr != nil {
+			continue
+		}
+		origDir := strings.TrimSpace(string(originData))
+		if cwd != "" && !isWithinProject(origDir, cwd) {
+			continue
+		}
 		entries, readErr := os.ReadDir(subDir)
 		if readErr != nil {
 			continue
@@ -135,7 +147,7 @@ func UndoLatest() (string, error) {
 			if infoErr != nil {
 				continue
 			}
-			if info.ModTime().After(bestTime) {
+			if bestFile == "" || info.ModTime().After(bestTime) || (info.ModTime().Equal(bestTime) && e.Name() > bestFile) {
 				bestTime = info.ModTime()
 				bestFile = e.Name()
 				bestDir = subDir
@@ -155,7 +167,12 @@ func UndoLatest() (string, error) {
 	baseName := bestFile
 	if strings.HasSuffix(baseName, ".bak") {
 		baseName = baseName[:len(baseName)-4]
-		if dot := strings.LastIndex(baseName, "."); dot > 0 {
+		// Timestamp may contain dots (nanoseconds), so strip the trailing
+		// timestamp component by matching the date prefix rather than the
+		// last dot.
+		if m := regexp.MustCompile(`^(.+)\.\d{8}-.+$`).FindStringSubmatch(baseName); m != nil {
+			baseName = m[1]
+		} else if dot := strings.LastIndex(baseName, "."); dot > 0 {
 			baseName = baseName[:dot]
 		}
 	}
@@ -185,6 +202,26 @@ func simpleHash(s string) string {
 	return fmt.Sprintf("%08x", h)
 }
 
+// isWithinProject reports whether origin lies inside cwd (or is cwd itself).
+func isWithinProject(origin, cwd string) bool {
+	if origin == "" || cwd == "" {
+		return true
+	}
+	absOrigin, _ := filepath.Abs(origin)
+	absCwd, _ := filepath.Abs(cwd)
+	rel, err := filepath.Rel(absCwd, absOrigin)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return true
+}
+
 func cleanOldBackups(dir, baseName string, keep int) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -193,7 +230,7 @@ func cleanOldBackups(dir, baseName string, keep int) {
 
 	var matching []os.DirEntry
 	for _, e := range entries {
-		if len(e.Name()) > len(baseName) && e.Name()[:len(baseName)] == baseName {
+		if len(e.Name()) > len(baseName) && strings.HasPrefix(e.Name(), baseName+".") {
 			matching = append(matching, e)
 		}
 	}

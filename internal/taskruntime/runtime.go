@@ -102,9 +102,12 @@ func (r *Registry) SpawnAgent(parent context.Context, id string, req agentcontra
 		defer r.mu.Unlock()
 		delete(r.running, id)
 		task.DoneAt = time.Now()
-		if ctx.Err() == context.Canceled && err == nil && res.Output == "" {
+		if ctx.Err() == context.Canceled {
+			// Cancellation wins even when a partial tool call produced output;
+			// otherwise a killed agent is misreported as completed.
 			task.Status = StatusKilled
 			task.Error = "killed"
+			task.Output = res.Output
 		} else if err != nil {
 			task.Status = StatusFailed
 			task.Error = err.Error()

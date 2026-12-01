@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -84,8 +85,11 @@ func runGoDiagnostics(ctx context.Context, path, scope string) (string, error) {
 		cmd = exec.CommandContext(ctx, "go", "vet", "./...")
 		cmd.Dir = dir
 	} else {
+		// Vet the file's package when it belongs to a module (Go cannot
+		// type-check a single file in isolation). Standalone files outside a
+		// module are vetted by name.
 		dir := filepath.Dir(path)
-		cmd = exec.CommandContext(ctx, "go", "vet", "./...")
+		cmd = exec.CommandContext(ctx, "go", "vet", goDiagnosticsTarget(path, dir)) // #nosec G204 -- target is "." or a base file name, never a shell string
 		cmd.Dir = dir
 	}
 	output, err := cmd.CombinedOutput()
@@ -97,8 +101,11 @@ func runGoDiagnostics(ctx context.Context, path, scope string) (string, error) {
 		buildCmd = exec.CommandContext(ctx, "go", "build", "./...")
 		buildCmd.Dir = path
 	} else {
-		buildCmd = exec.CommandContext(ctx, "go", "build", path) // #nosec G204 -- fixed compiler and separate package path argument
-		buildCmd.Dir = filepath.Dir(path)
+		dir := filepath.Dir(path)
+		// Discard the binary; diagnostics must not leave build artifacts in
+		// the user's working tree.
+		buildCmd = exec.CommandContext(ctx, "go", "build", "-o", os.DevNull, goDiagnosticsTarget(path, dir)) // #nosec G204 -- target is "." or a base file name
+		buildCmd.Dir = dir
 	}
 	buildOutput, buildErr := buildCmd.CombinedOutput()
 	buildResult := strings.TrimSpace(string(buildOutput))
@@ -157,4 +164,27 @@ func runJSTSDiagnostics(ctx context.Context, path, ext string) (string, error) {
 		return "No issues found.", nil
 	}
 	return result, nil
+}
+
+// goDiagnosticsTarget returns the package/file argument for go vet/build.
+// Inside a module we vet the containing package; a standalone file outside a
+// module must be passed by name because "." has no module context.
+func goDiagnosticsTarget(path, dir string) string {
+	if hasGoModule(dir) {
+		return "."
+	}
+	return filepath.Base(path)
+}
+
+func hasGoModule(dir string) bool {
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
 }

@@ -151,7 +151,22 @@ func listAdrs(dir string) (string, error) {
 	var b strings.Builder
 	b.WriteString("## Architecture Decision Records\n\n")
 	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".md") {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+			continue
+		}
+		title := ""
+		if data, err := os.ReadFile(filepath.Join(adrDir, e.Name())); err == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				line = strings.TrimSpace(line)
+				if strings.HasPrefix(line, "# ") {
+					title = strings.TrimSpace(strings.TrimPrefix(line, "#"))
+					break
+				}
+			}
+		}
+		if title != "" {
+			fmt.Fprintf(&b, "- `%s`: %s\n", e.Name(), title)
+		} else {
 			fmt.Fprintf(&b, "- `%s`\n", e.Name())
 		}
 	}

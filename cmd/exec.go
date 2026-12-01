@@ -504,7 +504,7 @@ func pumpExecSteering(sess *engine.Session, path string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	pumpSteerReader(sq, f)
 	return nil
 }
@@ -605,8 +605,16 @@ func detectGitHubActions(getenv func(string) string, readFile func(string) ([]by
 		ctx.Mode = GHAModeAutomation
 		ctx.Prompt = strings.TrimSpace(commentBody)
 		return ctx
+	case "workflow_dispatch", "workflow_call":
+		ctx.Mode = GHAModeAutomation
+		if p := ghWorkflowDispatchPrompt(payload); p != "" {
+			ctx.Prompt = p
+		} else {
+			ctx.Prompt = ghIssueBody(payload)
+		}
+		return ctx
 	default:
-		// issues, pull_request, schedule, workflow_dispatch, etc.
+		// issues, pull_request, schedule, etc.
 		ctx.Mode = GHAModeAutomation
 		ctx.Prompt = ghIssueBody(payload)
 		return ctx
@@ -671,6 +679,28 @@ func ghIssueBody(payload map[string]interface{}) string {
 		}
 	}
 	return strings.TrimSpace(ghCommentBody(payload))
+}
+
+// ghWorkflowDispatchPrompt extracts a prompt from a workflow_dispatch (or
+// workflow_call) event payload. GitHub delivers the caller-provided inputs
+// under the `inputs` key; the conventional field is `prompt`, but we also
+// accept `message` for workflows that use that name.
+func ghWorkflowDispatchPrompt(payload map[string]interface{}) string {
+	if payload == nil {
+		return ""
+	}
+	inputs, ok := payload["inputs"].(map[string]interface{})
+	if !ok || inputs == nil {
+		return ""
+	}
+	for _, key := range []string{"prompt", "message", "task"} {
+		if v, ok := inputs[key].(string); ok {
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
 }
 
 // ghStripMention removes the leading @reflect mention from a comment so the
