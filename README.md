@@ -65,7 +65,7 @@ Install v1.0.0 on linux or macOS (amd64/arm64):
 curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/main/install.sh | sh
 
 # Pin a version or choose the install prefix (see: sh install.sh --help)
-curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/main/install.sh | sh -s -- --version "$(cat VERSION)" --prefix "$HOME/.reflect"
+curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/main/install.sh | sh -s -- --version 1.0.0 --prefix "$HOME/.reflect"
 
 # Go toolchain (Go 1.27.2+): build the tagged module from source
 go install github.com/GrayCodeAI/reflect/cmd/reflect@v1.0.0
