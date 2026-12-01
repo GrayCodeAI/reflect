@@ -10,8 +10,7 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write   # create the GitHub release and upload its assets
-  id-token: write   # cosign keyless signing (GitHub OIDC -> Sigstore Fulcio)
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -20,6 +19,9 @@ concurrency:
 jobs:
   goreleaser:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create the GitHub release and upload its assets
+      id-token: write   # cosign keyless signing (GitHub OIDC -> Sigstore Fulcio)
     env:
       GOPROXY: "https://proxy.golang.org,direct"
       # Release builds resolve every dependency (including relay) from
@@ -43,7 +45,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
         with:
-          go-version: "1.27.2"
+          go-version: "1.27.4"
           cache: true
 
       - name: Refuse local replace directives
