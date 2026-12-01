@@ -1,10 +1,13 @@
 name: CodeQL
 
-# Static analysis for Go. Runs on every push to main (so Scorecard's SAST
-# check sees analyses for default-branch commits) and weekly to pick up new
-# CodeQL queries without waiting for a code change.
+# Static analysis for Go. Runs on pull requests and every push to main, so
+# findings are caught before merge and Scorecard's SAST check sees analyses
+# for both PR head commits and default-branch commits. Runs weekly to pick up
+# new CodeQL queries without waiting for a code change.
 on:
   push:
+    branches: [main]
+  pull_request:
     branches: [main]
   schedule:
     - cron: "30 4 * * 1"
