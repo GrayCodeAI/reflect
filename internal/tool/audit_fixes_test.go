@@ -3,13 +3,12 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"net/http"
-	"net/http/httptest"
 )
 
 func TestReflectFix_BackupSameSecond(t *testing.T) {

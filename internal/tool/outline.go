@@ -127,6 +127,7 @@ func outlineOne(filePath string) (string, error) {
 
 	var lines []string
 	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	lineNum := 0
 	for scanner.Scan() {
 		lineNum++
@@ -145,8 +146,9 @@ func outlineOne(filePath string) (string, error) {
 
 	// Cap at 100 lines to keep output compact.
 	if len(lines) > 100 {
+		remaining := len(lines) - 100
 		lines = lines[:100]
-		lines = append(lines, fmt.Sprintf("... (%d more declarations)", len(lines)-100))
+		lines = append(lines, fmt.Sprintf("... (%d more declarations)", remaining))
 	}
 
 	return strings.Join(lines, "\n"), nil
@@ -162,6 +164,7 @@ func outlineHeadTail(filePath string) (string, error) {
 	var head []string
 	var all []string
 	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
 		all = append(all, scanner.Text())
 	}
