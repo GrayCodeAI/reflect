@@ -71,8 +71,12 @@ const (
 	defaultMaxTotalTasks = 50
 	defaultMaxReplans    = 2
 	defaultPollInterval  = 200 * time.Millisecond
-	defaultConcurrency   = 1
-	defaultBackoffCap    = 30 * time.Second
+	// Task groups are planned in parallel when they are independent, but the
+	// executor defaults to one at a time: tasks can still touch overlapping
+	// paths without declaring dependencies. Callers opt into parallelism with
+	// TaskRunnerOptions.Concurrency.
+	defaultConcurrency = 1
+	defaultBackoffCap  = 30 * time.Second
 )
 
 // TaskRunner is a background executor that drives a TaskStore: it repeatedly
