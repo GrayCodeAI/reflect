@@ -44,20 +44,18 @@ is a separate, independently released model runtime used through its public API.
 
 ## Status
 
-**Reflect is in active development.** Contributor source builds are the primary path today while we keep hardening the product in the open. Tagged releases and install assets may exist for validation, but they are not the recommended first path yet.
+**Reflect 1.0.0 is released.** Prebuilt archives are on the
+[releases page](https://github.com/GrayCodeAI/reflect/releases), and the install
+script below fetches, verifies and installs them. The project keeps hardening in
+the open: 1.x releases preserve the documented CLI, JSON/JSONL and integration
+contracts, and breaking changes bump the major version.
 
-Follow [GrayCode](https://github.com/GrayCodeAI) for progress. When Reflect is ready to try, we will announce it on [graycodeai.com](https://graycodeai.com/changelog).
+Follow [GrayCode](https://github.com/GrayCodeAI) for progress and release notes
+at [graycodeai.com](https://graycodeai.com/changelog).
 
 ## Install
 
-The next Reflect release uses the version in [`VERSION`](./VERSION).
-Until a release with `reflect_*` archives appears on the
-[releases page](https://github.com/GrayCodeAI/reflect/releases), build from source
-(see [Quick Start](#quick-start-contributors--from-source)). Historical
-`v0.1.0`, `v0.1.1` and `v0.2.0` tags ship `hawk_*` archives under the old module
-path and cannot be installed as `reflect`.
-
-After a Reflect release is published:
+Install v1.0.0 on linux or macOS (amd64/arm64):
 
 ```bash
 # Script: installs ~/.reflect/bin/reflect-<version> and links it as ~/.reflect/bin/reflect.
@@ -69,8 +67,8 @@ curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/main/install.sh 
 # Pin a version or choose the install prefix (see: sh install.sh --help)
 curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/main/install.sh | sh -s -- --version "$(cat VERSION)" --prefix "$HOME/.reflect"
 
-# Go toolchain (Go 1.27.2+): builds the tagged module from source
-go install github.com/GrayCodeAI/reflect/cmd/reflect@v$(cat VERSION)
+# Go toolchain (Go 1.27.2+): build the tagged module from source
+go install github.com/GrayCodeAI/reflect/cmd/reflect@v1.0.0
 ```
 
 Each release carries `reflect_<version>_<os>_<arch>` archives for
