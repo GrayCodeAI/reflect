@@ -620,8 +620,7 @@ func (s *Session) syncCascadeDefaultModel() {
 		return
 	}
 	if m := strings.TrimSpace(s.Model()); m != "" {
-		cascade := s.LifecycleSvc().Cascade()
-		cascade.DefaultModel = m
+		s.LifecycleSvc().Cascade().SetDefaultModel(m)
 	}
 }
 

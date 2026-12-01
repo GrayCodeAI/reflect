@@ -3,6 +3,8 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -50,5 +52,28 @@ func TestDiagnosticsToolUnsupportedExt(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "unsupported") {
 		t.Fatalf("expected 'unsupported' in error, got: %s", err.Error())
+	}
+}
+
+func TestGoDiagnosticsTargetUsesPackageInsideModule(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/x\n\ngo 1.22\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pkg := filepath.Join(root, "pkg")
+	if err := os.MkdirAll(pkg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(pkg, "x.go")
+	if got := goDiagnosticsTarget(file, pkg); got != "." {
+		t.Fatalf("target = %q, want .", got)
+	}
+}
+
+func TestGoDiagnosticsTargetUsesFileNameOutsideModule(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "standalone.go")
+	if got := goDiagnosticsTarget(file, dir); got != "standalone.go" {
+		t.Fatalf("target = %q, want standalone.go", got)
 	}
 }
