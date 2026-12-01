@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestZZPathSecurityRegressionSymlinkAncestor(t *testing.T) {
+func TestPathSecurityRegressionSymlinkAncestor(t *testing.T) {
 	allowed := t.TempDir()
 	outside := t.TempDir()
 	link := filepath.Join(allowed, "escape")
@@ -34,7 +34,7 @@ func TestZZPathSecurityRegressionSymlinkAncestor(t *testing.T) {
 	}
 }
 
-func TestZZPathSecurityRegressionOutlineGuard(t *testing.T) {
+func TestPathSecurityRegressionOutlineGuard(t *testing.T) {
 	allowed := t.TempDir()
 	outside := t.TempDir()
 	target := filepath.Join(outside, "secret.txt")
@@ -46,7 +46,7 @@ func TestZZPathSecurityRegressionOutlineGuard(t *testing.T) {
 	}
 }
 
-func TestZZPathSecurityRegressionGlobDoubleStar(t *testing.T) {
+func TestPathSecurityRegressionGlobDoubleStar(t *testing.T) {
 	dir := t.TempDir()
 	os.MkdirAll(filepath.Join(dir, "a", "b"), 0o700)
 	os.WriteFile(filepath.Join(dir, "root.go"), []byte("x"), 0o600)
@@ -70,7 +70,7 @@ func TestZZPathSecurityRegressionGlobDoubleStar(t *testing.T) {
 	}
 }
 
-func TestZZPathSecurityRegressionTraversal(t *testing.T) {
+func TestPathSecurityRegressionTraversal(t *testing.T) {
 	allowed := t.TempDir()
 	outside := t.TempDir()
 	base := filepath.Base(outside)
