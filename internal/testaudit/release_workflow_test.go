@@ -104,7 +104,8 @@ func TestReleaseWorkflowToolingAndPermissions(t *testing.T) {
 	var wf struct {
 		Permissions map[string]string `yaml:"permissions"`
 		Jobs        map[string]struct {
-			Steps []struct {
+			Permissions map[string]string `yaml:"permissions"`
+			Steps       []struct {
 				Name string            `yaml:"name"`
 				Uses string            `yaml:"uses"`
 				Run  string            `yaml:"run"`
@@ -116,18 +117,22 @@ func TestReleaseWorkflowToolingAndPermissions(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &wf); err != nil {
 		t.Fatalf("parse release.yml: %v", err)
 	}
-	wantPerms := map[string]string{"contents": "write", "id-token": "write"}
-	if len(wf.Permissions) != len(wantPerms) {
-		t.Errorf("release.yml permissions = %v, want exactly %v", wf.Permissions, wantPerms)
-	}
-	for k, v := range wantPerms {
-		if wf.Permissions[k] != v {
-			t.Errorf("release.yml permissions[%s] = %q, want %q", k, wf.Permissions[k], v)
-		}
+	// The token is read-only by default; write permissions live on the job.
+	if len(wf.Permissions) != 1 || wf.Permissions["contents"] != "read" {
+		t.Errorf("release.yml permissions = %v, want only contents: read", wf.Permissions)
 	}
 	job, ok := wf.Jobs["goreleaser"]
 	if !ok {
 		t.Fatal("release.yml has no goreleaser job")
+	}
+	wantPerms := map[string]string{"contents": "write", "id-token": "write"}
+	if len(job.Permissions) != len(wantPerms) {
+		t.Errorf("goreleaser permissions = %v, want exactly %v", job.Permissions, wantPerms)
+	}
+	for k, v := range wantPerms {
+		if job.Permissions[k] != v {
+			t.Errorf("goreleaser permissions[%s] = %q, want %q", k, job.Permissions[k], v)
+		}
 	}
 	index := func(pred func(i int) bool) int {
 		for i := range job.Steps {
