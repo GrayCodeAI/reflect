@@ -4,7 +4,7 @@ description: Set up Go and download the independently published module graph
 inputs:
   go-version:
     description: Go version to install
-    default: '1.27.3'
+    default: '1.27.4'
   token:
     description: Retained for compatibility; public modules need no clone token
     required: false
