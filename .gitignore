@@ -1,5 +1,7 @@
 # Binaries
 /reflect
+# Node tooling installed by CI (npm ci).
+node_modules/
 # Ignore build output in bin/, but track committed source scripts like bin/buf.
 bin/*
 !bin/buf

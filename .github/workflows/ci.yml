@@ -309,15 +309,7 @@ jobs:
       - name: gosec
         continue-on-error: true
         run: |
-          # gosec's release still pins an older Go export-data reader.
-          # Build it with Go 1.27-compatible x/tools in an isolated module.
-          tool_dir=$(mktemp -d)
-          (
-            cd "$tool_dir"
-            go mod init graycodeai.local/gosec-tool
-            go get github.com/securego/gosec/v2/cmd/gosec@v2.29.0 golang.org/x/tools@v0.52.0
-            go install github.com/securego/gosec/v2/cmd/gosec
-          )
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
           # Advisory scan. The blocking gosec gate lives in the `lint` job
           # (see .golangci.yml), which applies the repo's G301/G304
           # exclusions for intentional 0755 dirs and user-supplied file
@@ -345,10 +337,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: .github/ci-tools/package-lock.json
+      - name: Install pinned docs tools
+        working-directory: .github/ci-tools
+        run: npm ci --no-audit --no-fund
       - name: Run markdownlint-cli2
-        run: |
-          npm install -g markdownlint-cli2
-          markdownlint-cli2 '**/*.md'
+        run: .github/ci-tools/node_modules/.bin/markdownlint-cli2 '**/*.md'
 
   # -------------------------------------------------------------------------
   # 9. API reference generation — build HTML docs from the OpenAPI spec.
@@ -359,14 +357,18 @@ jobs:
     needs: [vet]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: .github/ci-tools/package-lock.json
+      - name: Install pinned docs tools
+        working-directory: .github/ci-tools
+        run: npm ci --no-audit --no-fund
       - name: Validate OpenAPI spec
-        run: |
-          npm install -g @redocly/cli
-          redocly lint api/openapi.yaml
+        run: .github/ci-tools/node_modules/.bin/redocly lint api/openapi.yaml
       - name: Generate API reference (HTML)
-        run: |
-          npm install -g redoc-cli
-          redoc-cli bundle api/openapi.yaml -o api/reference.html
+        run: .github/ci-tools/node_modules/.bin/redocly build-docs api/openapi.yaml -o api/reference.html
       - name: Upload API reference artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
