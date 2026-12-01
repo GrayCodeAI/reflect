@@ -166,7 +166,7 @@ release:
   header: |
     ## reflect v{{ .Version }}
 
-    Reflect is the terminal AI coding agent from GrayCode (pre-1.0).
+    Reflect is the terminal AI coding agent from GrayCode.
   footer: |
 
     ### Verify this release

@@ -18,7 +18,7 @@ Verified from source in this repo:
 - Terminal detect covers kitty/ghostty/wezterm/alacritty names (`internal/ui/icons/detect_test.go:56`); Kitty graphics protocol not implemented (see `docs/plans/pi-adoption-plan.md:25`).
 - Bench infra exists (`internal/features/eval/`, `make bench`) but README publishes no numbers.
 
-External star counts below are approximate web-search snapshots (2026-09-08), not repo-verified. Treat as order-of-magnitude traction, not exact rankings. reflect is pre-release (`VERSION`: `0.0.1`, `README.md:40-44` source-build primary) — it competes on architecture, not stars.
+External star counts below are approximate web-search snapshots (2026-09-08), not repo-verified. Treat as order-of-magnitude traction, not exact rankings. reflect is now at `1.0.0` with signed release archives published, but it has no star-moat — it competes on architecture, not stars.
 
 ## The 20
 
@@ -61,7 +61,7 @@ External star counts below are approximate web-search snapshots (2026-09-08), no
 
 ## Deep dimensions
 
-1. **Traction.** reflect has no star-moat (pre-release). Leaders won via day-1 provider-agnostic + one-liner install + Web/Desktop alongside TUI. reflect already ships script/brew/npm paths (`README.md:48-59`) — keep, don't add Desktop.
+1. **Traction.** reflect has no star-moat. Leaders won via day-1 provider-agnostic + one-liner install + Web/Desktop alongside TUI. reflect ships the verified install script and `go install` today (`README.md` Install) — keep, don't add Desktop.
 2. **Language/distro.** Go+MIT+zero-CGO (`Makefile:54`, `go.mod:3`) matches `gh/fzf/lazygit` enterprise-safe profile. Avoid GPL/EUPL patterns (kitty/eza). Rust wave wins on published benchmarks — reflect has `make bench` but publishes none (Gap-04).
 3. **Providers.** reflect routes only via `relay/engine` facade (`docs/SECURITY-DEVELOPER.md:51-56`; facade declared in `GrayCodeAI/graycode-eco/ecosystem.yaml`); custom OpenAI-compat supported (`internal/config/settings.go:50`). Count messaging ("28 first-class" per README) trails OpenCode 75+ / Hermes 300+ — fix by exposing catalog count dynamically, not by forking providers into CLI (ownership lives in router per AGENTS.md).
 4. **TUI/UX.** Bubble Tea v2 + vim keys + `/autonomy` + `/spec` + watch `AI!`/`AI?` + visual diff is competitive. Missing vs field: hosted share-link (ours is local `reflect://` deeplink), multi-session grid (we have `mission` worktrees + daemon — unsurfaced like herdr/cmux). Gap-02.

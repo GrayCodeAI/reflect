@@ -1,6 +1,6 @@
 # Releasing reflect
 
-Reflect is pre-1.0. Releases are cut by hand: a maintainer merges a release PR
+Reflect releases are cut by hand: a maintainer merges a release PR
 that sets `VERSION` and the `CHANGELOG.md` section, then pushes the matching
 `v<VERSION>` tag. The tag triggers
 [`.github/workflows/release.yml`](../.github/workflows/release.yml), which
