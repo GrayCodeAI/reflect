@@ -752,7 +752,7 @@ func loadPreview(path string) string {
 	defer func() { _ = f.Close() }()
 
 	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 4096), 4096) // small buffer, just need first few lines
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024) // tolerate long message lines
 	linesRead := 0
 
 	for scanner.Scan() && linesRead < 10 {
@@ -785,7 +785,7 @@ func loadModel(path string) string {
 	defer func() { _ = f.Close() }()
 
 	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 4096), 4096)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	if !scanner.Scan() {
 		return ""
 	}

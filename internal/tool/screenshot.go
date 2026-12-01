@@ -82,7 +82,7 @@ func (ScreenshotTool) Execute(ctx context.Context, input json.RawMessage) (strin
 		height = 800
 	}
 
-	buf, err := captureFullScreenshot(p.URL, p.Selector, wait, width, height)
+	buf, err := captureFullScreenshotCtx(ctx, p.URL, p.Selector, wait, width, height)
 	if err != nil {
 		return "", err
 	}

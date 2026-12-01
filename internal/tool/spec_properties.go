@@ -123,21 +123,38 @@ func verifyProperties(dir string) (string, error) {
 		return "No properties defined. Use action='define' to add properties.", nil
 	}
 
+	specContent := readFileStr(filepath.Join(dir, "spec.md"))
+	reqSet := make(map[string]bool)
+	for _, r := range spec.ExtractReqIDs(specContent) {
+		reqSet[r.Raw] = true
+	}
+
 	var b strings.Builder
 	b.WriteString("## Property Verification\n\n")
 
 	passed := 0
-	for _, prop := range properties {
+	for i := range properties {
 		status := "PASS"
-		if prop.Status == "violated" {
+		if properties[i].Status == "violated" {
+			status = "FAIL"
+		} else if properties[i].Validates != "" && len(reqSet) > 0 && !reqSet[properties[i].Validates] {
 			status = "FAIL"
 		} else {
 			passed++
 		}
-		fmt.Fprintf(&b, "- %s [%s] %s\n", prop.ID, status, prop.Statement)
-		if prop.Validates != "" {
-			fmt.Fprintf(&b, "  Validates: %s\n", prop.Validates)
+		if status == "PASS" {
+			properties[i].Status = "verified"
+		} else {
+			properties[i].Status = "violated"
 		}
+		fmt.Fprintf(&b, "- %s [%s] %s\n", properties[i].ID, status, properties[i].Statement)
+		if properties[i].Validates != "" {
+			fmt.Fprintf(&b, "  Validates: %s\n", properties[i].Validates)
+		}
+	}
+
+	if data, err := json.MarshalIndent(properties, "", "  "); err == nil {
+		_ = os.WriteFile(propsPath, data, 0o600)
 	}
 
 	fmt.Fprintf(&b, "\n**Result**: %d/%d properties passing\n", passed, len(properties))

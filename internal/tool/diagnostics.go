@@ -85,7 +85,7 @@ func runGoDiagnostics(ctx context.Context, path, scope string) (string, error) {
 		cmd.Dir = dir
 	} else {
 		dir := filepath.Dir(path)
-		cmd = exec.CommandContext(ctx, "go", "vet", "./...")
+		cmd = exec.CommandContext(ctx, "go", "vet", path) // #nosec G204 -- path is resolved and confined by the workspace path resolver
 		cmd.Dir = dir
 	}
 	output, err := cmd.CombinedOutput()

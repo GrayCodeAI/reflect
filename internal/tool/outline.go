@@ -2,7 +2,6 @@ package tool
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -151,38 +150,6 @@ func outlineOne(filePath string) (string, error) {
 	}
 
 	return strings.Join(lines, "\n"), nil
-}
-
-
-func outlineHeadTailBytes(data []byte) string {
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
-	var all []string
-	for scanner.Scan() {
-		all = append(all, scanner.Text())
-	}
-	if len(all) == 0 {
-		return "(empty file)"
-	}
-	headLines := 20
-	if len(all) < headLines {
-		headLines = len(all)
-	}
-	var head []string
-	for i := 0; i < headLines; i++ {
-		head = append(head, fmt.Sprintf("%d: %s", i+1, all[i]))
-	}
-	if len(all) > 40 {
-		head = append(head, "---")
-		tailStart := len(all) - 20
-		if tailStart < headLines {
-			tailStart = headLines
-		}
-		for i := tailStart; i < len(all); i++ {
-			head = append(head, fmt.Sprintf("%d: %s", i+1, all[i]))
-		}
-	}
-	return strings.Join(head, "\n")
 }
 
 func outlineHeadTail(filePath string) (string, error) {

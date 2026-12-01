@@ -29,8 +29,16 @@ func TestFileWatcherDetectsChange(t *testing.T) {
 		errCh <- fw.Start(ctx)
 	}()
 
-	// Give the watcher time to start.
-	time.Sleep(200 * time.Millisecond)
+	// Give the watcher time to start; skip when the OS cannot provide an
+	// inotify instance (for example a shared host at its instance limit).
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Skipf("fsnotify unavailable: %v", err)
+		}
+		t.Fatal("watcher stopped unexpectedly")
+	case <-time.After(200 * time.Millisecond):
+	}
 
 	// Write a file.
 	file := filepath.Join(dir, "test.txt")

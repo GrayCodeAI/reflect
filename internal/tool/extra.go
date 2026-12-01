@@ -65,7 +65,7 @@ func (NotebookEditTool) Execute(ctx context.Context, input json.RawMessage) (str
 		return "", fmt.Errorf("invalid notebook: %w", err)
 	}
 	cells, ok := nb["cells"].([]interface{})
-	if !ok || p.CellNumber >= len(cells) {
+	if !ok || p.CellNumber < 0 || p.CellNumber >= len(cells) {
 		return "", fmt.Errorf("cell %d not found (notebook has %d cells)", p.CellNumber, len(cells))
 	}
 	cell, ok := cells[p.CellNumber].(map[string]interface{})

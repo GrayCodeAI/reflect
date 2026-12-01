@@ -380,26 +380,28 @@ func (pr *PathResolver) relativeTo(path string) string {
 
 // levenshtein computes the Levenshtein distance between two strings.
 func levenshtein(a, b string) int {
-	if len(a) == 0 {
-		return len(b)
+	ra := []rune(a)
+	rb := []rune(b)
+	if len(ra) == 0 {
+		return len(rb)
 	}
-	if len(b) == 0 {
-		return len(a)
+	if len(rb) == 0 {
+		return len(ra)
 	}
 
 	// Use two rows to save memory
-	prev := make([]int, len(b)+1)
-	curr := make([]int, len(b)+1)
+	prev := make([]int, len(rb)+1)
+	curr := make([]int, len(rb)+1)
 
-	for j := 0; j <= len(b); j++ {
+	for j := 0; j <= len(rb); j++ {
 		prev[j] = j
 	}
 
-	for i := 1; i <= len(a); i++ {
+	for i := 1; i <= len(ra); i++ {
 		curr[0] = i
-		for j := 1; j <= len(b); j++ {
+		for j := 1; j <= len(rb); j++ {
 			cost := 1
-			if a[i-1] == b[j-1] {
+			if ra[i-1] == rb[j-1] {
 				cost = 0
 			}
 			curr[j] = min3(
@@ -411,7 +413,7 @@ func levenshtein(a, b string) int {
 		prev, curr = curr, prev
 	}
 
-	return prev[len(b)]
+	return prev[len(rb)]
 }
 
 // min3 returns the minimum of three integers.

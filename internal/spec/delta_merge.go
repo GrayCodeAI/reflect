@@ -125,14 +125,10 @@ func replaceRequirementBlock(content, reqName, newBlock string) string {
 			}
 			lines = append(lines, line)
 		} else {
-			// skip lines until next ## heading or next ### Requirement
-			if strings.HasPrefix(trimmed, "## ") {
-				inTarget = false
-				lines = append(lines, "")
-				lines = append(lines, newBlock)
-				lines = append(lines, "")
-				lines = append(lines, line)
-			} else if strings.HasPrefix(trimmed, "### ") {
+			// Skip lines until the next requirement/section heading. Scenario
+			// headings (####) are part of the requirement body and must be
+			// replaced along with it, so only levels 1-3 terminate the block.
+			if isDeltaSectionHeading(trimmed) {
 				inTarget = false
 				lines = append(lines, "")
 				lines = append(lines, newBlock)
@@ -157,6 +153,16 @@ func replaceRequirementBlock(content, reqName, newBlock string) string {
 	return strings.Join(lines, "\n")
 }
 
+// isDeltaSectionHeading reports whether line starts a new section or
+// requirement (heading level 1-3). Scenario headings (####) are body content.
+func isDeltaSectionHeading(line string) bool {
+	level := 0
+	for level < len(line) && line[level] == '#' {
+		level++
+	}
+	return level >= 1 && level <= 3
+}
+
 // removeRequirementBlock removes the full block of a named requirement.
 func removeRequirementBlock(content, reqName string) string {
 	scanner := bufio.NewScanner(strings.NewReader(content))
@@ -175,8 +181,9 @@ func removeRequirementBlock(content, reqName string) string {
 			}
 			lines = append(lines, line)
 		} else {
-			// Skip until next heading of same level or higher
-			if strings.HasPrefix(trimmed, "## ") || strings.HasPrefix(trimmed, "### ") {
+			// Skip until the next requirement/section heading; scenarios
+			// (####) belong to the requirement being removed.
+			if isDeltaSectionHeading(trimmed) {
 				inTarget = false
 				lines = append(lines, line)
 			}
@@ -201,7 +208,13 @@ func appendAfterLastMatch(content, pattern, text string) string {
 	nextLoc := nextSection.FindStringIndex(afterMatch)
 	if nextLoc != nil && nextLoc[0] > 0 {
 		insertPoint := lastLoc[1] + nextLoc[0]
-		return content[:insertPoint] + text + content[insertPoint:]
+		if !strings.HasSuffix(text, "\n") {
+			text = text + "\n"
+		}
+		return content[:insertPoint] + text + "\n" + content[insertPoint:]
+	}
+	if !strings.HasSuffix(text, "\n") {
+		text = text + "\n"
 	}
 	return content + text
 }

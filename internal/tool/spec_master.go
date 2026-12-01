@@ -106,7 +106,7 @@ func updateMaster(dir, masterPath string) (string, error) {
 		total := len(tasks)
 		complete := 0
 		for _, t := range tasks {
-			if strings.HasPrefix(strings.TrimSpace(t.Description), "- [x]") {
+			if t.Completed {
 				complete++
 			}
 		}
@@ -117,7 +117,7 @@ func updateMaster(dir, masterPath string) (string, error) {
 			fmt.Fprintf(&b, "### Completed\n\n")
 			for _, t := range tasks {
 				trimmed := strings.TrimSpace(t.Description)
-				if strings.HasPrefix(trimmed, "- [x]") {
+				if t.Completed {
 					fmt.Fprintf(&b, "- %s\n", trimmed)
 				}
 			}
@@ -126,7 +126,7 @@ func updateMaster(dir, masterPath string) (string, error) {
 			fmt.Fprintf(&b, "### Pending\n\n")
 			for _, t := range tasks {
 				trimmed := strings.TrimSpace(t.Description)
-				if strings.HasPrefix(trimmed, "- [ ]") {
+				if !t.Completed {
 					fmt.Fprintf(&b, "- %s\n", trimmed)
 				}
 			}

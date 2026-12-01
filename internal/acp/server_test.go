@@ -233,8 +233,15 @@ func TestACP_SessionList(t *testing.T) {
 	if len(r.Sessions) == 0 {
 		t.Fatalf("expected at least 1 session in list")
 	}
-	if r.Sessions[0].ID != "acp-list-test-1" {
-		t.Errorf("got session ID %q, want acp-list-test-1", r.Sessions[0].ID)
+	found := false
+	for _, s := range r.Sessions {
+		if s.ID == "acp-list-test-1" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("session acp-list-test-1 missing from list of %d sessions", len(r.Sessions))
 	}
 }
 

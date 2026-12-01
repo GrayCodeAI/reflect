@@ -113,7 +113,7 @@ func checkLinks(dir string) (string, error) {
 		sort.Strings(paths)
 		hasTest := false
 		for _, p := range paths {
-			if strings.HasSuffix(p, "_test.go") || strings.Contains(p, "test") {
+			if isTestPath(p) {
 				hasTest = true
 				break
 			}

@@ -125,3 +125,92 @@ restored tool results and incomplete calls, interactive message boundaries,
 narrow-width sanitization, detail toggling, code-copy geometry, and transcript
 trimming without loss of tool metadata. The display-only projection leaves raw
 result contents available to the runtime, persistence, and export paths.
+
+## GrayCodeAI ecosystem comparison
+
+The table above reviews presentation and execution data flow. This section
+compares the wider GrayCodeAI ecosystem — Reflect (terminal agent), Relay
+(provider runtime), and GrayCode Platform (web/BFF/Cloud) — against the same
+20-repository cohort across six dimensions. Claims about the cohort are limited
+to the pinned evidence already cited above; they are not a capability ranking.
+
+### Architecture
+
+| Dimension | Cohort pattern | GrayCodeAI | Assessment |
+| --- | --- | --- | --- |
+| Execution / presentation split | Most separate the agent loop from the renderer (Codex, Pi, Gemini CLI, Qwen, Kilo) | Reflect keeps `internal/engine` (loop, tools, permissions, persistence) separate from `internal/tui` and the session projection | At parity |
+| Provider abstraction | Usually embedded in the agent or a thin SDK | Relay is an independently versioned runtime with a stable `engine` facade, adapters, routing, retries, caching, and catalog | Differentiated |
+| Session durability | Append-only rollouts or JSON/JSONL histories (Codex, DeepSeek harness) | Reflect uses JSONL + WAL + checkpoints, plus a replayable event journal | At parity |
+| Hosted control plane | Rare in OSS agents; most are local-only | GrayCode Cloud is optional, fail-open, and separated by a Service Binding boundary | Differentiated |
+| Multi-agent orchestration | Present in OpenHands, Devika, Composio, Goose | `internal/multiagent`, `taskruntime`, background agents, branching | At parity |
+
+### Theme and presentation
+
+| Dimension | Cohort pattern | GrayCodeAI |
+| --- | --- | --- |
+| Built-in themes | Usually one dark theme or editor-provided colors | 17 built-in themes + `auto` OS detection, truecolor/256/16/mono quantization |
+| Brand system | Ad hoc | Central palette (`#0d1117`…`#c0d0e0`) with SVG/PNG/JPG exports and preview page |
+| Activity grouping | Collapsible groups (OpenHands, Cline, Qwen, Codex) | Adjacent activity projection with Tab/Enter details, bounded output, restored-call states |
+| Accessibility | Varies | `NO_COLOR`, terminal capability detection, narrow-width sanitization |
+
+### Tooling
+
+| Dimension | Cohort pattern | GrayCodeAI |
+| --- | --- | --- |
+| Built-in tools | 10–40 typical | 40+ tools with typed schemas, aliases, risk levels, and safety layer |
+| Extensibility | MCP in most; plugins in some | MCP client, hooks, skills registry, plugins, `AGENTS.md`/`ZERO.md` project instructions |
+| Batch / fan-out | Codex "code mode"; others limited | `Batch` read-only fan-out with permission parity, plus `BatchExec` provider batches |
+| Code intelligence | Repo maps in Cline/Continue/Aider | Repomap, TF-IDF semantic search, LSP, impact analysis, outline |
+
+### Safety
+
+| Dimension | Cohort pattern | GrayCodeAI |
+| --- | --- | --- |
+| Permission model | Approval prompts, allowlists, autonomy tiers | Central `PermissionEngine` with never-allow ceiling, governance, hooks, spec-stage gate, remembered rules |
+| Path confinement | Workspace roots; symlink handling varies | `validatePathAllowed` + `os.Root` pinning + symlink-ancestor resolution + sensitive-path checks |
+| Destructive commands | Blocklists in most | AST + blocklist + hard-deny in permission engine and tool layer |
+| Secrets | Redaction varies | Redaction in logs, errors, snippets, and provider probes |
+| Audit | Some | Structured audit log, policy records, OpenTelemetry spans |
+
+### Extensibility and deployment
+
+| Dimension | Cohort pattern | GrayCodeAI |
+| --- | --- | --- |
+| Distribution | npm/pip/binary; editor extensions | Single static Go binary (zero CGO), install script, npm wrapper, packaging |
+| Hosting | Local-first; some cloud | Local-first; optional Cloudflare Workers control plane (web/BFF/Cloud) |
+| Release engineering | Varies | `VERSION` single source, release-please, CI, goreleaser, migration checks |
+| Interfaces | CLI/TUI, some ACP/MCP | CLI, JSON/JSONL, ACP, MCP server, daemon HTTP/SSE, gRPC (optional) |
+
+### Strengths
+
+1. Independently versioned provider runtime (Relay) that any host can embed.
+2. Clean product boundary: Reflect, Relay, and Platform build and test independently.
+3. Optional, fail-open hosted control plane with a private service-token boundary.
+4. Deep safety stack: governance ceiling, never-allow rules, path pinning, destructive-command hard-deny.
+5. Broad tool surface with typed schemas and read-only batching.
+6. Rich terminal presentation: 17 themes, activity grouping, bounded details, restore states.
+7. Durable sessions with JSONL + WAL + checkpoints + replayable journal.
+8. Multi-agent orchestration, background agents, branching, and task runtime.
+9. Strong extensibility: MCP, hooks, skills, plugins, project instruction files.
+10. Cross-platform single binary with no CGO.
+11. Structured observability and audit surfaces.
+12. Versioned contracts vendored in `internal/contracts` for sibling consumers.
+13. Operator-grade deploy tooling (Vaultly, migrations, smoke tests, dry runs).
+
+### Gaps and opportunities
+
+1. **Published contracts module** — `internal/contracts` is vendored; publish it for external consumers.
+2. **Benchmark breadth** — CPU benchmarks exist; add end-to-end task benchmarks comparable to SWE-bench-style cohorts.
+3. **Editor integration** — no first-party VS Code/JetBrains extension; ACP covers some hosts.
+4. **Web UI for sessions** — platform is marketing/account/cloud; no browser session viewer.
+5. **Team features** — single-developer focus; no shared sessions, org policy UI, or RBAC beyond governance.
+6. **Model catalog freshness** — deployment routing helps, but catalog refresh remains operator-driven.
+7. **Plugin sandboxing** — plugins run with host privileges; consider capability-scoped plugins.
+8. **Cross-platform sandbox** — host-native policy only; no OS sandbox on all platforms.
+9. **Remote execution** — SSH works, but no managed remote runners.
+10. **Cost controls** — budgets exist; add per-project/per-agent hard quotas and alerts.
+11. **Evaluation harness** — internal evals exist; publish reproducible agent-quality results.
+12. **Localization** — UI/docs are English-only.
+13. **Marketplace** — skills registry exists; no signed package marketplace with provenance.
+
+These gaps are roadmap candidates, not defects in the reviewed data-flow design.

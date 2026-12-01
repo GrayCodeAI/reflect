@@ -267,6 +267,11 @@ type ToolContext struct {
 	// Lint configures the optional post-write auto-lint cycle. The zero value
 	// (Enabled=false) keeps linting off so users are not surprised.
 	Lint lint.Config
+	// PermissionCheck, when set, is consulted for tool calls that bypass the
+	// normal per-call permission pipeline (e.g. Batch's inner calls). It must
+	// return (granted, denyMessage). Nil means "no check" (preserves legacy
+	// unit-test behaviour).
+	PermissionCheck func(ctx context.Context, name string, args map[string]interface{}) (bool, string)
 }
 
 // ctxKey is the context key for ToolContext.

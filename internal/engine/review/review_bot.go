@@ -3,6 +3,7 @@ package review
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -93,6 +94,22 @@ func (rb *ReviewBot) ReviewDiff(diffInput string) (*ReviewReport, error) {
 			}
 			comments := rule.Check(f.path, lines, f.diffLines)
 			allComments = append(allComments, comments...)
+		}
+		// Rules report content-relative lines; translate them to real file
+		// lines using the hunk offsets.
+		lineMap := make(map[int]int, len(f.diffLines))
+		for _, dl := range f.diffLines {
+			if dl.NewLineNo > 0 && dl.FileLineNo > 0 {
+				lineMap[dl.NewLineNo] = dl.FileLineNo
+			}
+		}
+		for i := range allComments {
+			if allComments[i].File != f.path {
+				continue
+			}
+			if mapped, ok := lineMap[allComments[i].Line]; ok {
+				allComments[i].Line = mapped
+			}
 		}
 	}
 
@@ -276,13 +293,19 @@ func parseReviewDiffSection(section string) reviewDiffFile {
 		}
 	}
 
-	// Parse hunks for content.
+	// Parse hunks for content. NewLineNo is content-relative (rule matching);
+	// FileLineNo carries the hunk offset so reports show real file lines.
 	var contentLines []string
 	contentLineNo := 0
+	fileLineNo := 0
 	inHunk := false
 	for _, l := range lines {
 		if strings.HasPrefix(l, "@@") {
 			inHunk = true
+			fileLineNo = 0
+			if start := parseHunkNewStart(l); start > 0 {
+				fileLineNo = start - 1
+			}
 			continue
 		}
 		if !inHunk {
@@ -290,12 +313,14 @@ func parseReviewDiffSection(section string) reviewDiffFile {
 		}
 		if strings.HasPrefix(l, "+") {
 			contentLineNo++
+			fileLineNo++
 			content := strings.TrimPrefix(l, "+")
 			contentLines = append(contentLines, content)
 			f.diffLines = append(f.diffLines, diff.DiffLine{
-				Type:      "add",
-				Content:   content,
-				NewLineNo: contentLineNo,
+				Type:       "add",
+				Content:    content,
+				NewLineNo:  contentLineNo,
+				FileLineNo: fileLineNo,
 			})
 		} else if strings.HasPrefix(l, "-") {
 			content := strings.TrimPrefix(l, "-")
@@ -305,17 +330,42 @@ func parseReviewDiffSection(section string) reviewDiffFile {
 			})
 		} else if strings.HasPrefix(l, " ") {
 			contentLineNo++
+			fileLineNo++
 			content := strings.TrimPrefix(l, " ")
 			contentLines = append(contentLines, content)
 			f.diffLines = append(f.diffLines, diff.DiffLine{
-				Type:      "context",
-				Content:   content,
-				NewLineNo: contentLineNo,
+				Type:       "context",
+				Content:    content,
+				NewLineNo:  contentLineNo,
+				FileLineNo: fileLineNo,
 			})
 		}
 	}
 	f.content = strings.Join(contentLines, "\n")
 	return f
+}
+
+// parseHunkNewStart extracts the first new-file line number from a hunk
+// header such as "@@ -100,3 +100,4 @@ func init() {". It returns 0 when the
+// header cannot be parsed.
+func parseHunkNewStart(header string) int {
+	plus := strings.Index(header, " +")
+	if plus < 0 {
+		return 0
+	}
+	rest := header[plus+2:]
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0
+	}
+	n, err := strconv.Atoi(rest[:end])
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 // isChangedLine returns true if the given line number appears as an added line in the diff.

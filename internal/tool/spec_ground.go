@@ -267,7 +267,7 @@ func groundForImplement(dir, cwd string, b *strings.Builder) {
 		total := len(tasks)
 		complete := 0
 		for _, t := range tasks {
-			if strings.Contains(t.Description, "[x]") {
+			if t.Completed {
 				complete++
 			}
 		}

@@ -89,6 +89,22 @@ func (BatchTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 		if !IsReadOnly(name) {
 			return "", fmt.Errorf("batch: call %d: %q is not read-only; batch only executes read-only tools", i, name)
 		}
+		// Permission parity: inner calls must not bypass the session's deny
+		// rules (never-allow, disallowed-tools, allowed-dirs, spec stage, ...).
+		// Batch runs outside the per-call permission pipeline, so consult the
+		// permission check explicitly when it is wired up.
+		if pc := tc.PermissionCheck; pc != nil {
+			args := map[string]interface{}{}
+			if raw := call.Input; len(raw) > 0 {
+				_ = json.Unmarshal(raw, &args)
+			}
+			if granted, denyMsg := pc(ctx, name, args); !granted {
+				if denyMsg == "" {
+					denyMsg = "permission denied"
+				}
+				return "", fmt.Errorf("batch: call %d (%s): %s", i, name, denyMsg)
+			}
+		}
 		inner, ok := tc.Registry.Get(name)
 		if !ok {
 			return "", fmt.Errorf("batch: call %d: unknown tool %q", i, name)

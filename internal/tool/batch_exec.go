@@ -83,9 +83,19 @@ func batchHeaders(req *http.Request, apiKey string) *http.Request {
 }
 
 type batchPollResult struct {
-	BatchID string `json:"batch_id"`
-	Status  string `json:"status"`
-	Error   string `json:"error,omitempty"`
+	BatchID          string `json:"batch_id,omitempty"`
+	Status           string `json:"status,omitempty"`
+	ProcessingStatus string `json:"processing_status,omitempty"`
+	Error            string `json:"error,omitempty"`
+}
+
+// effectiveStatus normalizes Anthropic's processing_status field with the
+// legacy status field.
+func (r batchPollResult) effectiveStatus() string {
+	if r.Status != "" {
+		return r.Status
+	}
+	return r.ProcessingStatus
 }
 
 func (BatchExecTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
@@ -199,6 +209,9 @@ func batchPoll(ctx context.Context, apiKey, batchID string) (string, error) {
 		return "", fmt.Errorf("batch poll parse: %w", err)
 	}
 	result.BatchID = batchID
+	if st := result.effectiveStatus(); st != "" {
+		result.Status = st
+	}
 	out, _ := json.MarshalIndent(result, "", "  ")
 	return string(out), nil
 }
@@ -271,7 +284,7 @@ func batchStatus(ctx context.Context, apiKey, batchID string) (string, string, e
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return "", "", fmt.Errorf("batch status parse: %w", err)
 	}
-	return result.Status, "", nil
+	return result.effectiveStatus(), "", nil
 }
 
 // batchBackoffDelay computes attempt-th exponential delay with jitter, capped

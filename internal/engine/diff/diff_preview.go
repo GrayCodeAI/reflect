@@ -45,6 +45,10 @@ type DiffLine struct {
 	Content   string
 	OldLineNo int
 	NewLineNo int
+	// FileLineNo is the line number in the new file. NewLineNo is the
+	// content-relative index used by rule matching; FileLineNo is what a
+	// reviewer sees (and includes the hunk's starting offset).
+	FileLineNo int
 }
 
 // ChangeStats summarizes additions and deletions for a file change.

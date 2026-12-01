@@ -361,10 +361,22 @@ func (SpecStatusTool) Execute(ctx context.Context, input json.RawMessage) (strin
 
 	meta := spec.LoadStageMeta(slug)
 
+	stage := ""
+	if meta != nil {
+		stage = meta.Stage
+	}
+	if stage == "" {
+		stage = spec.StageFromFiles(slug)
+	}
+
 	var b strings.Builder
 	if meta != nil {
 		fmt.Fprintf(&b, "Spec: %s\n", meta.Title)
-		fmt.Fprintf(&b, "Stage: %s\n", spec.StageEnumDisplayName(meta.Stage))
+	}
+	if stage != "" {
+		fmt.Fprintf(&b, "Stage: %s\n", spec.StageEnumDisplayName(stage))
+	}
+	if meta != nil {
 		if !meta.CreatedAt.IsZero() {
 			fmt.Fprintf(&b, "Created: %s\n", meta.CreatedAt.Format(time.RFC3339))
 		}

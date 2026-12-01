@@ -191,6 +191,19 @@ func (BrowserTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 	if err != nil {
 		return "", browserErr(err)
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	runCtx, cancelRun := context.WithCancel(bctx)
+	defer cancelRun()
+	go func() {
+		select {
+		case <-ctx.Done():
+			cancelRun()
+		case <-runCtx.Done():
+		}
+	}()
 
 	var out string
 
@@ -208,14 +221,14 @@ func (BrowserTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 		}
 		var loc string
 		actions = append(actions, chromedp.Location(&loc))
-		if err := chromedp.Run(bctx, actions...); err != nil {
+		if err := chromedp.Run(runCtx, actions...); err != nil {
 			return "", browserErr(err)
 		}
 		out = fmt.Sprintf("Navigated to %s", loc)
 
 	case "title":
 		var title string
-		if err := chromedp.Run(bctx, chromedp.Navigate(p.URL), chromedp.Sleep(wait), chromedp.Title(&title)); err != nil {
+		if err := chromedp.Run(runCtx, chromedp.Navigate(p.URL), chromedp.Sleep(wait), chromedp.Title(&title)); err != nil {
 			return "", browserErr(err)
 		}
 		out = title
@@ -235,7 +248,7 @@ func (BrowserTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 		} else {
 			contentAction = chromedp.Evaluate(`document.body.innerText`, &text)
 		}
-		if err := chromedp.Run(bctx, chromedp.Navigate(p.URL), chromedp.Sleep(wait), contentAction); err != nil {
+		if err := chromedp.Run(runCtx, chromedp.Navigate(p.URL), chromedp.Sleep(wait), contentAction); err != nil {
 			return "", browserErr(err)
 		}
 		out = truncateChars(text, maxChars)
@@ -248,7 +261,7 @@ func (BrowserTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 		if err := validatePathAllowed(ctx, dest); err != nil {
 			return "", err
 		}
-		buf, err := captureFullScreenshot(p.URL, p.Selector, wait, 0, 0)
+		buf, err := captureFullScreenshotCtx(ctx, p.URL, p.Selector, wait, 0, 0)
 		if err != nil {
 			return "", err
 		}
@@ -259,7 +272,7 @@ func (BrowserTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 
 	case "click":
 		if ref, ok := lookupUID(p.UID); ok {
-			if err := actByBackendID(bctx, ref.BackendDOMID, axClickJS); err != nil {
+			if err := actByBackendID(runCtx, ref.BackendDOMID, axClickJS); err != nil {
 				return "", browserErr(err)
 			}
 			out = fmt.Sprintf("Clicked %s %q via uid %s (settled:false — re-snapshot to confirm)", ref.Role, ref.Name, ref.UID)
@@ -268,13 +281,13 @@ func (BrowserTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 		if p.Selector == "" {
 			return "", fmt.Errorf("click requires uid (from ax_snapshot) or selector")
 		}
-		if err := chromedp.Run(bctx, chromedp.Navigate(p.URL), chromedp.Sleep(wait), chromedp.Click(p.Selector, chromedp.ByQuery)); err != nil {
+		if err := chromedp.Run(runCtx, chromedp.Navigate(p.URL), chromedp.Sleep(wait), chromedp.Click(p.Selector, chromedp.ByQuery)); err != nil {
 			return "", browserErr(err)
 		}
 		out = fmt.Sprintf("Clicked %s", p.Selector)
 
 	case "ax_snapshot":
-		out, err = axSnapshot(bctx, p.Text)
+		out, err = axSnapshot(runCtx, p.Text)
 		if err != nil {
 			return "", err
 		}
@@ -288,7 +301,7 @@ func (BrowserTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 			if !ok {
 				return "", fmt.Errorf("unknown uid %q — take a fresh ax_snapshot", p.UID)
 			}
-			if err := actByBackendID(bctx, ref.BackendDOMID, axTypeWrapJS(p.Text)); err != nil {
+			if err := actByBackendID(runCtx, ref.BackendDOMID, axTypeWrapJS(p.Text)); err != nil {
 				return "", browserErr(err)
 			}
 			out = fmt.Sprintf("Typed %d characters into %s %q (uid %s)", len(p.Text), ref.Role, ref.Name, ref.UID)
@@ -300,14 +313,14 @@ func (BrowserTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 			actions = append(actions, chromedp.Clear(sel, chromedp.ByQuery))
 		}
 		actions = append(actions, chromedp.SendKeys(sel, p.Text, chromedp.ByQuery))
-		if err := chromedp.Run(bctx, actions...); err != nil {
+		if err := chromedp.Run(runCtx, actions...); err != nil {
 			return "", browserErr(err)
 		}
 		out = fmt.Sprintf("Typed %d characters into %s", len(p.Text), sel)
 
 	case "location":
 		var loc string
-		if err := chromedp.Run(bctx, chromedp.Location(&loc)); err != nil {
+		if err := chromedp.Run(runCtx, chromedp.Location(&loc)); err != nil {
 			return "", browserErr(err)
 		}
 		out = loc
@@ -334,7 +347,10 @@ func truncateChars(s string, max int) string {
 // width x height, with 0 values falling back to the allocator's default
 // (1280x800). Shared by BrowserTool's screenshot action and ScreenshotTool to
 // avoid drift.
-func captureFullScreenshot(url, selector string, wait time.Duration, width, height int) ([]byte, error) {
+func captureFullScreenshotCtx(ctx context.Context, url, selector string, wait time.Duration, width, height int) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := validateBrowserURL(url); err != nil {
 		return nil, err
 	}
@@ -342,6 +358,16 @@ func captureFullScreenshot(url, selector string, wait time.Duration, width, heig
 	if err != nil {
 		return nil, browserErr(err)
 	}
+	runCtx, cancelRun := context.WithCancel(bctx)
+	defer cancelRun()
+	go func() {
+		select {
+		case <-ctx.Done():
+			cancelRun()
+		case <-runCtx.Done():
+		}
+	}()
+
 	actions := []chromedp.Action{}
 	if width > 0 && height > 0 {
 		actions = append(actions, chromedp.EmulateViewport(int64(width), int64(height)))
@@ -359,7 +385,7 @@ func captureFullScreenshot(url, selector string, wait time.Duration, width, heig
 	}
 	var buf []byte
 	actions = append(actions, chromedp.FullScreenshot(&buf, 100))
-	if err := chromedp.Run(bctx, actions...); err != nil {
+	if err := chromedp.Run(runCtx, actions...); err != nil {
 		return nil, browserErr(err)
 	}
 	return buf, nil
@@ -387,4 +413,10 @@ func waitForSelector(ctx context.Context, selector string, timeout time.Duration
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+// captureFullScreenshot preserves the original signature for callers and tests
+// that do not have a request context.
+func captureFullScreenshot(url, selector string, wait time.Duration, width, height int) ([]byte, error) {
+	return captureFullScreenshotCtx(context.Background(), url, selector, wait, width, height)
 }

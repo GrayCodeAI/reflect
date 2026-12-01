@@ -112,12 +112,14 @@ func (FileEditTool) Execute(ctx context.Context, input json.RawMessage) (string,
 
 	count := strings.Count(content, oldStr)
 	fuzzyNote := ""
+	originalOldStr := oldStr
 	if count == 0 {
 		// Try fuzzy matching fallback
 		matched, matchedStr, similarity := fuzzyFind(content, oldStr)
 		if !matched {
 			return "", fmt.Errorf("old_str not found in %s", path)
 		}
+		newStr = adjustIndentForLeadingWhitespace(originalOldStr, matchedStr, newStr)
 		oldStr = matchedStr
 		fuzzyNote = fmt.Sprintf(" (Applied via fuzzy match — %.0f%% similarity)", similarity*100)
 		count = 1
@@ -408,4 +410,54 @@ func levenshteinBlockFind(content, oldStr string, threshold float64) (bool, stri
 	}
 
 	return false, "", 0
+}
+
+// adjustIndentForLeadingWhitespace re-indents newStr when matchedOld differs
+// from originalOld only by leading whitespace. It shifts every line by the
+// same base-indent delta, preserving the relative indentation inside newStr
+// (and leaving blank lines blank).
+func adjustIndentForLeadingWhitespace(originalOld, matchedOld, newStr string) string {
+	origLines := strings.Split(originalOld, "\n")
+	matchedLines := strings.Split(matchedOld, "\n")
+	if len(origLines) != len(matchedLines) || len(origLines) == 0 {
+		return newStr
+	}
+	for i := range origLines {
+		if strings.TrimLeft(origLines[i], " \t") != strings.TrimLeft(matchedLines[i], " \t") {
+			return newStr
+		}
+	}
+
+	origIndent := leadingIndent(firstNonBlank(origLines))
+	matchedIndent := leadingIndent(firstNonBlank(matchedLines))
+	if origIndent == matchedIndent {
+		return newStr
+	}
+
+	newLines := strings.Split(newStr, "\n")
+	for i, line := range newLines {
+		if strings.TrimSpace(line) == "" {
+			newLines[i] = ""
+			continue
+		}
+		if strings.HasPrefix(line, origIndent) {
+			newLines[i] = matchedIndent + line[len(origIndent):]
+		} else {
+			newLines[i] = matchedIndent + line
+		}
+	}
+	return strings.Join(newLines, "\n")
+}
+
+func firstNonBlank(lines []string) string {
+	for _, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			return line
+		}
+	}
+	return ""
+}
+
+func leadingIndent(line string) string {
+	return line[:len(line)-len(strings.TrimLeft(line, " \t"))]
 }

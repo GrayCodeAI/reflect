@@ -332,7 +332,7 @@ func replaceGoImportBlock(content, newBlock string) string {
 	// Match single-line import: import "path" or import alias "path"
 	singleImportRe := regexp.MustCompile(`(?m)^import\s+(\w+\s+)?"[^"]+"\s*\n`)
 	// Match grouped import: import ( ... )
-	groupedImportRe := regexp.MustCompile(`(?ms)^import\s*\(\s*\n.*?\)\s*\n`)
+	groupedImportRe := regexp.MustCompile(`(?ms)^import[ \t]*\([ \t]*\n(?:.*\n)*?\)[ \t]*\n`)
 
 	if loc := groupedImportRe.FindStringIndex(content); loc != nil {
 		return content[:loc[0]] + newBlock + content[loc[1]:]
@@ -351,7 +351,7 @@ func replaceGoImportBlock(content, newBlock string) string {
 
 func getGoBody(content string) string {
 	// Find the end of the import block and return everything after it.
-	groupedImportRe := regexp.MustCompile(`(?ms)^import\s*\(\s*\n.*?\)\s*\n`)
+	groupedImportRe := regexp.MustCompile(`(?ms)^import[ \t]*\([ \t]*\n(?:.*\n)*?\)[ \t]*\n`)
 	if loc := groupedImportRe.FindStringIndex(content); loc != nil {
 		return content[loc[1]:]
 	}
@@ -476,7 +476,7 @@ func (o *ImportOrganizer) addMissingGoImport(content, importPath string) (string
 	}
 
 	// If there's an existing import block, add to it and reorganize.
-	groupedImportRe := regexp.MustCompile(`(?ms)^import\s*\(\s*\n.*?\)\s*\n`)
+	groupedImportRe := regexp.MustCompile(`(?ms)^import[ \t]*\([ \t]*\n(?:.*\n)*?\)[ \t]*\n`)
 	singleImportRe := regexp.MustCompile(`(?m)^import\s+(\w+\s+)?"[^"]+"\s*\n`)
 
 	if groupedImportRe.MatchString(content) || singleImportRe.MatchString(content) {
@@ -536,7 +536,7 @@ func (o *ImportOrganizer) removeGoImport(content, importPath string) (string, er
 
 	if len(imports) == 0 {
 		// Remove the entire import block.
-		groupedImportRe := regexp.MustCompile(`(?ms)^import\s*\(\s*\n.*?\)\s*\n`)
+		groupedImportRe := regexp.MustCompile(`(?ms)^import[ \t]*\([ \t]*\n(?:.*\n)*?\)[ \t]*\n`)
 		singleImportRe := regexp.MustCompile(`(?m)^import\s+(\w+\s+)?"[^"]+"\s*\n`)
 		if loc := groupedImportRe.FindStringIndex(content); loc != nil {
 			return content[:loc[0]] + content[loc[1]:], nil

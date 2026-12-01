@@ -138,6 +138,12 @@ func (t *Tracker) Restore(hash string) error {
 	if err := t.gitWork("checkout", hash, "--", t.projectDir); err != nil {
 		return fmt.Errorf("checkout: %w", err)
 	}
+	// A checkout restores tracked files but leaves files created after the
+	// snapshot behind. Remove those untracked files so the working tree really
+	// matches the requested snapshot.
+	if err := t.gitWork("clean", "-fd", "--", t.projectDir); err != nil {
+		return fmt.Errorf("clean: %w", err)
+	}
 	return nil
 }
 
@@ -235,6 +241,8 @@ func (t *Tracker) gitWork(args ...string) error {
 }
 
 func (t *Tracker) gitWorkCtx(ctx context.Context, args ...string) error {
+	t.clearStaleIndexLock()
+	args = append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)
 	cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- fixed git executable
 	cmd.Dir = t.shadowDir
 	cmd.Env = append(
@@ -254,6 +262,8 @@ func (t *Tracker) gitWorkOutput(args ...string) (string, error) {
 }
 
 func (t *Tracker) gitWorkOutputCtx(ctx context.Context, args ...string) (string, error) {
+	t.clearStaleIndexLock()
+	args = append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)
 	cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- fixed git executable
 	cmd.Dir = t.shadowDir
 	cmd.Env = append(
@@ -263,4 +273,11 @@ func (t *Tracker) gitWorkOutputCtx(ctx context.Context, args ...string) (string,
 	)
 	out, err := cmd.Output()
 	return string(out), err
+}
+
+// clearStaleIndexLock removes a leftover index.lock from a git process that
+// was killed mid-operation. Without this, every later snapshot fails with
+// "Unable to create .../index.lock: File exists".
+func (t *Tracker) clearStaleIndexLock() {
+	_ = os.Remove(filepath.Join(t.shadowDir, ".git", "index.lock"))
 }

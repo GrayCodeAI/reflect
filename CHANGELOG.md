@@ -61,6 +61,15 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - Startup credential checks use the active provider and invocation settings, including custom gateways.
 - **Engine subprocesses are bounded and observable**: experiment-loop rollback, auto-commit git calls, and post-edit syntax validators (`go vet`, `python3`, `node`, `npx tsc`) ran on `context.Background()` with ignored errors; they are now time-bounded and log failures instead of discarding them.
 - **Memory and config failures no longer silently dropped**: stream-loop memory persists (assistant learnings, skills, conversation summaries, insights) and the self-improve lesson store log failures via slog, corrupt lesson stores are reported, and the config panel surfaces failed `provider` setting saves instead of ignoring them.
+- **Session snapshots survive restarts**: a fresh snapshot store now loads its on-disk index before pruning or allocating IDs, restore removes untracked files and stale git index locks, and undo is scoped to the current project so it cannot restore another project's backup.
+- **Batch cannot bypass permissions**: batched read-only calls now go through the session's permission check (never-allow, disallowed tools, allowed directories, spec stage) instead of running outside the per-call pipeline.
+- **Cascade routing is race-free**: role and default-model selections are read under one lock, with `SetRoles`/`SetDefaultModel` updating them atomically.
+- **Review comments point at real file lines**: rule matches in diff hunks are translated through the hunk offset before being reported.
+- **Session search is confined and literal**: caller-supplied workspace filters are checked against the caller's authorization scope, LIKE wildcards are escaped, and punctuation is stripped from FTS terms.
+- **Long session lines no longer break previews**: session preview and model detection tolerate multi-megabyte lines instead of failing at 4 KiB.
+- **Browser and screenshot tools honor cancellation**, including full-page screenshots; `go vet`, repomap git calls, session indexing and catalog refresh check contexts.
+- **Smaller tool fixes**: auto-import grouping, module-aware import resolution in `impact`, patch/file-edit fuzzy matching, spec DAG/delta merging, and backup timestamp/prefix handling.
+- **Watcher and ACP tests are environment-robust**: fsnotify tests skip when the host cannot allocate an inotify instance, and the ACP session-list test no longer assumes a particular session ordering.
 
 ### Removed
 - **Homebrew publisher and install instructions**: the `brews` stanza (deprecated in GoReleaser v2) targeted a `GrayCodeAI/homebrew-tap` repository and token that do not exist; the README no longer offers Homebrew or npm installs.
