@@ -1,7 +1,8 @@
 # Coding-agent data flows and Reflect's activity display
 
-Reviewed 2026-11-04. This replaces the earlier tool-count comparison, whose
-unsourced parity and superiority claims should not guide architecture decisions.
+Reviewed 2026-11-04; ecosystem comparison refreshed 2026-12-01 for the 1.0.0
+release. This replaces the earlier tool-count comparison, whose unsourced
+parity and superiority claims should not guide architecture decisions.
 
 ## Scope and method
 
@@ -148,7 +149,7 @@ to the pinned evidence already cited above; they are not a capability ranking.
 
 | Dimension | Cohort pattern | GrayCodeAI |
 | --- | --- | --- |
-| Built-in themes | Usually one dark theme or editor-provided colors | 17 built-in themes + `auto` OS detection, truecolor/256/16/mono quantization |
+| Built-in themes | Usually one dark theme or editor-provided colors | 20 built-in themes + `auto` OS detection, truecolor/256/16/mono quantization |
 | Brand system | Ad hoc | Central palette (`#0d1117`…`#c0d0e0`) with SVG/PNG/JPG exports and preview page |
 | Activity grouping | Collapsible groups (OpenHands, Cline, Qwen, Codex) | Adjacent activity projection with Tab/Enter details, bounded output, restored-call states |
 | Accessibility | Varies | `NO_COLOR`, terminal capability detection, narrow-width sanitization |
@@ -176,9 +177,9 @@ to the pinned evidence already cited above; they are not a capability ranking.
 
 | Dimension | Cohort pattern | GrayCodeAI |
 | --- | --- | --- |
-| Distribution | npm/pip/binary; editor extensions | Single static Go binary (zero CGO), install script, npm wrapper, packaging |
+| Distribution | npm/pip/binary; editor extensions | Single static Go binary (zero CGO), verified install script, `go install`, signed release archives and SBOMs |
 | Hosting | Local-first; some cloud | Local-first; optional Cloudflare Workers control plane (web/BFF/Cloud) |
-| Release engineering | Varies | `VERSION` single source, release-please, CI, goreleaser, migration checks |
+| Release engineering | Varies | `VERSION` single source with `version-sync`, release guard script, CI, GoReleaser, cosign signing, migration checks |
 | Interfaces | CLI/TUI, some ACP/MCP | CLI, JSON/JSONL, ACP, MCP server, daemon HTTP/SSE, gRPC (optional) |
 
 ### Strengths
@@ -188,7 +189,7 @@ to the pinned evidence already cited above; they are not a capability ranking.
 3. Optional, fail-open hosted control plane with a private service-token boundary.
 4. Deep safety stack: governance ceiling, never-allow rules, path pinning, destructive-command hard-deny.
 5. Broad tool surface with typed schemas and read-only batching.
-6. Rich terminal presentation: 17 themes, activity grouping, bounded details, restore states.
+6. Rich terminal presentation: 20 themes, activity grouping, bounded details, restore states.
 7. Durable sessions with JSONL + WAL + checkpoints + replayable journal.
 8. Multi-agent orchestration, background agents, branching, and task runtime.
 9. Strong extensibility: MCP, hooks, skills, plugins, project instruction files.

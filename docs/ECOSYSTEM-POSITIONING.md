@@ -42,7 +42,7 @@ Boundary rules:
 4. Deep safety stack: governance ceiling, never-allow rules, path pinning,
    symlink-safe resolution, and destructive-command hard-deny.
 5. Broad typed tool surface with read-only batching and permission parity.
-6. Rich terminal presentation: 17 themes, activity grouping, bounded details.
+6. Rich terminal presentation: 20 themes, activity grouping, bounded details.
 7. Durable sessions with JSONL + WAL + checkpoints + replayable journal.
 8. Multi-agent orchestration, background agents, branching, and task runtime.
 9. Strong extensibility: MCP, hooks, skills, plugins, project instructions.
