@@ -1,0 +1,10 @@
+{
+  "name": "reflect-ci-tools",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Pinned Node CLI tools used by CI (installed with npm ci).",
+  "devDependencies": {
+    "@redocly/cli": "2.86.0",
+    "markdownlint-cli2": "0.24.2"
+  }
+}
