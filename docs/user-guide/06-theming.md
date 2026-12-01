@@ -6,7 +6,7 @@ Reflect draws all TUI colors from a central theme. You can switch themes while r
 
 ## Available Themes
 
-Reflect includes 17 built-in themes, plus an `auto` option that follows your system appearance:
+Reflect includes 20 built-in themes, plus an `auto` option that follows your system appearance:
 
 | Theme | Description |
 |-------|-------------|
@@ -25,8 +25,11 @@ Reflect includes 17 built-in themes, plus an `auto` option that follows your sys
 | **ayu** | Ayu Mirage variant: warm dark with vivid orange accent. |
 | **palenight** | Material Palenight: deep blue-purple with cyan accent. |
 | **github-dark** | GitHub's official dark theme palette. |
+| **github-light** | GitHub's official light palette, with matching diff and permission colors. |
 | **light** | Light theme for bright terminal backgrounds. |
 | **solarized-light** | Base3/base2 cream surface with fixed accent wheel. |
+| **minimal** | Near-default terminal colors with low contrast and reduced visual clutter. |
+| **tau** | Near-black surface with one muted blue accent and hairline separators. |
 | **auto** | Follow system appearance (dark mode → dark theme, light mode → light theme). |
 
 Theme names are case-insensitive.
