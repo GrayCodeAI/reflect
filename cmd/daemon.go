@@ -232,11 +232,11 @@ func runDaemonStart(_ *cobra.Command, _ []string) error {
 	fmt.Printf("reflect daemon running on http://%s\n", addr)
 	fmt.Println("Endpoints: GET /v1/health, GET /v1/ready, POST /v1/chat, GET /v1/sessions, GET /v1/metrics")
 	fmt.Println("Protected endpoints require Authorization: Bearer <api-key> or X-API-Key.")
-	// Show only a 4-character prefix so operators can confirm which key is
-	// active without leaking enough of it to be useful to an attacker who
-	// reads the console output or a captured log.
+	// Print no part of the key: console output is often captured in logs and
+	// pasted into issues, and even a short prefix narrows a brute-force
+	// search. "configured" is enough to confirm the flag/env var took effect.
 	if len(apiKey) > 8 {
-		fmt.Printf("API key: %s…\n", apiKey[:4])
+		fmt.Println("API key: configured")
 	} else {
 		fmt.Println("API key: (set via --api-key or REFLECT_DAEMON_API_KEY)")
 	}
