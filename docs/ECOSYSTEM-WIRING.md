@@ -1,12 +1,18 @@
 # GrayCode ecosystem wiring
 
+> **HISTORICAL.** This document is an implementation contract from 2026-09 and
+> describes repositories and engine modules that no longer exist. The current
+> products are **Reflect** and **Relay**, with **GrayCode Cloud** as the
+> optional hosted control plane. Use [`AGENTS.md`](../AGENTS.md),
+> [`docs/architecture.md`](./architecture.md) and the repository `VERSION` files
+> for current behavior.
+>
 > **STALE (2026-09-18):** Diagrams below predate `eagle` removal (2026-09-04) and list 14 repos / 6 engines.
 > NOTE (2026-09-04): `eagle` contracts vendored into `reflect/internal/contracts`.
-> **INVENTORY MOVED (2026-10-02):** the canonical machine-readable inventory is
-> [`GrayCodeAI/graycode-eco/ecosystem.yaml`](https://github.com/GrayCodeAI/graycode-eco/blob/main/ecosystem.yaml)
-> (10 products, including `beam`). The `ecosystem.yaml` in this repo is
-> deprecated and incomplete. Use that file for workspace and boundary checks;
-> `scripts/ecosystem-manifest.sh` already reads it.
+> **INVENTORY MOVED (2026-10-02):** the cross-repo inventory was meant to live
+> outside this repository; it is not published. The `ecosystem.yaml` here is
+> deprecated and incomplete. `scripts/ecosystem-manifest.sh` still reads it as
+> a fallback.
 
 This document is the historical implementation contract.
 

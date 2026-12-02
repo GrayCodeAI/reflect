@@ -1,6 +1,13 @@
 # GrayCode Ecosystem Roadmap (2026)
 
-**Status:** Active · **Last updated:** 2026-09-09
+> **HISTORICAL (2026-09-09 snapshot).** This roadmap describes the workspace as
+> it stood before the 1.0 releases, including repositories and engine modules
+> that were never published. The current products are **Reflect** and
+> **Relay**, with **GrayCode Cloud** as the optional hosted control plane. For
+> current behavior see [`AGENTS.md`](../AGENTS.md), [`docs/architecture.md`](./architecture.md),
+> and the repository `VERSION` files.
+
+**Status:** Historical · **Last updated:** 2026-09-09
 **Scope:** the 4 in-workspace repos — `reflect`, `relay`,
 `graycode-skills`, `graycode-platform` — plus the 5 external engine repos they
 depend on.

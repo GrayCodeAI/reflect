@@ -1,6 +1,11 @@
 # Reflect Cloud — Hosted Execution Plane (Design Doc)
 
-**Status:** Draft / Proposal
+> **HISTORICAL (2026-06-06).** This is a proposal written before the hosted
+> control plane was named **GrayCode Cloud**. "Reflect Cloud" in this document
+> means today's GrayCode Cloud. See [`docs/architecture.md`](../architecture.md)
+> for current behavior.
+
+**Status:** Historical proposal
 **Author:** Platform team
 **Last updated:** 2026-06-06
 **Scope:** Multi-month product effort. This is a design a team executes against, not a code-session deliverable.
