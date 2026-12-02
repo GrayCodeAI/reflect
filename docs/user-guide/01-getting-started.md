@@ -43,7 +43,7 @@ Start Reflect by running:
 reflect
 ```
 
-On first launch, Reflect opens a TUI where you can configure credentials. Press `/config` (or `/autonomy`) to open the configuration picker. Your API keys are stored in your OS keychain (macOS Keychain or Linux keyring), never in plain text.
+On first launch, Reflect opens a TUI where you can configure credentials. Press `/config` to open the configuration picker. Your API keys are stored in your OS keychain (macOS Keychain or Linux keyring), never in plain text.
 
 Reflect supports multiple providers:
 
@@ -84,16 +84,16 @@ The `@` operator opens a fuzzy file picker. By default it respects `.gitignore` 
 
 Reflect exposes two independent control surfaces:
 
-- **`/autonomy`** — Controls the trust tier (Always Ask, Scout, Builder, Operator, Autonomous)
+- **`/permission`** — Controls the trust tier (Always Ask, Scout, Builder, Operator, Autonomous)
 - **`/spec`** — A workflow gate that blocks Write/Edit/Bash until you approve implementation
 
 Example:
 
 ```
-/autonomy tier builder
-/autonomy allow Bash(git:*)
-/autonomy deny Bash(rm -rf *)
-/autonomy save project
+/permission tier builder
+/permission allow Bash(git:*)
+/permission deny Bash(rm -rf *)
+/permission save project
 ```
 
 ---
@@ -104,7 +104,7 @@ Example:
 
 Every conversation is a **session**. Sessions are automatically saved and can be resumed later. Each session tracks the full conversation history, tool calls, file edits, and task state.
 
-- Start a new session: `Ctrl+N` or `/new`
+- Start a new session: `/new`
 - Resume a previous session: `/resume` in the TUI, or `--resume <ID>` from the CLI
 - Continue the most recent session: `reflect -c`
 
@@ -137,7 +137,7 @@ Reflect has built-in tools for:
 Type `/` in the prompt to access commands. These provide quick actions without writing a full prompt:
 
 ```
-/autonomy              # Open autonomy picker
+/permission            # Open the permission center
 /spec                  # Start spec workflow
 /compact               # Compress conversation history
 /model grok-build      # Switch model
@@ -155,7 +155,7 @@ See [Slash Commands](04-slash-commands.md) for the complete reference.
 # Start the interactive TUI
 reflect
 
-# Submit an initial prompt as the first turn
+# Run a one-shot prompt and exit
 reflect "fix the failing auth test and run it"
 
 # Start in a specific project directory
@@ -170,8 +170,8 @@ reflect -c
 # Use a specific provider/model
 reflect --provider openai --model gpt-4o
 
-# Isolated worktree for changes
-reflect --worktree "refactor module X"
+# Isolated worktree for changes (exec subcommand)
+reflect exec --worktree "refactor module X"
 
 # Non-interactive (headless) mode
 reflect -p "Explain this codebase"
@@ -180,7 +180,7 @@ reflect -p "Explain this codebase"
 reflect exec --auto full "add error handling"
 
 # Dry-run mode (denies all tools)
-reflect exec --autonomy dry-run "What would this do?"
+reflect --dry-run "What would this do?"
 ```
 
 ---

@@ -1,115 +1,79 @@
 # Memory
 
-Memory lets Reflect recall facts, decisions, and patterns from earlier sessions. Reflect indexes saved information and searches it automatically, so new sessions can reuse relevant context.
+Memory lets Reflect recall facts, decisions, and corrections from earlier
+sessions. Reflect stores memories locally and searches them automatically, so a
+new session can reuse relevant context without you repeating yourself.
 
 ---
 
-## What Is Memory?
+## What Memory Is
 
-Without memory, each Reflect session starts fresh. When memory is enabled, Reflect can:
+Without memory, each session starts fresh. With memory, Reflect can carry
+forward:
 
-- Recall project conventions you explained before
-- Reuse debugging steps that worked
-- Carry architectural decisions forward across sessions
-- Avoid re-asking questions it already has answers to
+- Project conventions you explained before
+- Debugging steps that worked
+- Architectural decisions
+- Corrections you made to the agent's behaviour
 
-Memory is a local subsystem built into Reflect. It stores memories as files under
-Reflect's state directory; no external service is required.
+Memory is a local subsystem built into Reflect. It stores files under Reflect's
+state directory; no external service is required.
 
 ---
 
-## Enabling Memory
+## How Memory Is Captured
 
-Memory is on by default. To inspect what has been stored:
+Memory capture is automatic. Reflect looks for signals in the conversation —
+explicit requests such as "remember this", corrections such as "don't do X",
+and durable statements such as "convention: ..." or "always use ...". It also
+writes a short session-goal memory when a session ends.
 
+You do not need to enable memory or run a command to save a fact. To make a
+memory explicit, say so in the prompt:
+
+```text
+Remember that this repo formats Go with gofumpt, not gofmt.
 ```
-/learn    # lessons learned across sessions
-```
 
-### Settings
-
-```json
-// ~/.reflect/settings.json
-{
-  "memory": {
-    "enabled": true
-  }
-}
-```
+Reflect also consolidates and prunes memories in the background so the set stays
+useful.
 
 ---
 
 ## How Memory Is Stored
 
-Memory is stored under Reflect's state directory (`~/.reflect/` by default).
+| Location | Scope | Contents |
+|----------|-------|----------|
+| `~/.reflect/memories/` | Global | JSON memory records |
+| Reflect project state (`memory/` under the project's state directory) | Project | Topic-based Markdown notes |
 
-| Location | Scope | Description |
-|----------|-------|-------------|
-| `~/.reflect/memories/` | Global | Core memories and preferences |
-| `~/.reflect/` state files | Workspace | Project-specific memory and lessons |
-
-Reflect combines core memories, automatic captures, evolving guidelines, and
-retrieval metrics to rank what is relevant to the current turn.
-
----
-
-## Working with Memory
-
-### Remember
-
-Ask Reflect to remember something:
-
-```
-/remember always open PR links after pushing
-```
-
-Reflect records entries as durable statements organized by topic.
-
-### Forget
-
-Ask what Reflect should forget:
-
-```
-/forget the snake_case convention
-```
-
-Forget is best-effort.
-
-### Recall
-
-Ask what Reflect remembers:
-
-```
-/what do you remember about auth?
-```
-
-Reflect searches across all memory sources and summarizes.
+Memory files are plain text and JSON. You can read them directly, back them up,
+or delete a file to forget that item. There is no destructive "forget"
+command; removing the file is the supported way to delete a memory.
 
 ---
 
-## Browsing Memory
+## How Memory Is Recalled
 
-Lessons learned are surfaced through:
+On each turn, Reflect searches core memories, project notes, evolving
+guidelines, and related stores, then injects the most relevant results into the
+model context within a token budget. Recall is automatic — you do not invoke it.
 
-```
-/learn
-```
+When memory is used, the injected block appears as `## Relevant Memories`.
 
 ---
 
-## First-Turn Injection
+## Inspecting Memory
 
-On the first turn of each session, Reflect automatically searches memory for content relevant to the current project and injects it as context.
+There is no dedicated memory browser command. Use the filesystem:
 
-Configure injection:
-
-```json
-{
-  "memory": {
-    "first_turn_injection": true
-  }
-}
+```bash
+ls ~/.reflect/memories/
+cat ~/.reflect/memories/<id>.json
 ```
+
+`/memory` is unrelated to this store: it prints the project's `AGENTS.md`
+instructions. See [Project Rules](12-project-rules.md) for that file.
 
 ---
 
@@ -117,8 +81,9 @@ Configure injection:
 
 | Document | What You Will Learn |
 |----------|-------------------|
+| [Project Rules](12-project-rules.md) | `AGENTS.md` project instructions |
+| [Sessions](17-sessions.md) | Conversation persistence |
 | [Headless Mode](14-headless-mode.md) | Non-interactive usage |
-| [Agent Mode](15-agent-mode.md) | Agent configuration |
 
 ---
 

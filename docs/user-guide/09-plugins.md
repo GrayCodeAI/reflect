@@ -1,20 +1,25 @@
 # Plugins
 
-Plugins bundle skills, agents, hooks, MCP servers, and LSP configurations into one installable unit. They enable team sharing and marketplace distribution of automation.
+Plugins bundle tools, hooks, skills, and MCP servers into one installable unit
+so a team can share automation.
 
 ---
 
 ## What a Plugin Contains
 
-A plugin is a directory that can hold:
+A plugin is a directory with a `plugin.json` manifest at its root. It can also
+ship convention-based component directories:
 
-- **Skills** — in `skills/` directory
-- **Agents** — in `agents/` directory
-- **Hooks** — in `hooks/hooks.json`
-- **MCP servers** — in `.mcp.json`
-- **LSP servers** — in `.lsp.json`
+```text
+my-plugin/
+  plugin.json        # Manifest (required)
+  skills/            # Optional skills (each with SKILL.md)
+  hooks/             # Optional hook Markdown files
+  mcp.json           # Optional MCP server specs
+```
 
-For example, a `team-tools` plugin might include a deploy skill, a code-review agent, and pre-commit hooks. Install them together in one step.
+A plugin can define tools (subprocess commands), event hooks, and MCP servers
+directly in `plugin.json`, and can ship skills on disk.
 
 ---
 
@@ -22,113 +27,157 @@ For example, a `team-tools` plugin might include a deploy skill, a code-review a
 
 Reflect discovers plugins from these locations, in priority order:
 
-| Location | Scope | Trust Required |
-|----------|-------|----------------|
-| `.reflect/plugins/` | Project | Yes |
-| `~/.reflect/plugins/` | User | No |
-| `--plugin-dir` | Process | No |
+| Location | Scope | Trust |
+|----------|-------|-------|
+| `REFLECT_MANAGED_PLUGINS` and `<config>/managed/plugins` | Managed | Highest priority |
+| `~/.reflect/plugins/` | User | Trusted automatically |
+| `.reflect/plugins/` | Project | Folder trust required |
 
-When two plugins share a name, the higher-priority location wins.
+When two plugins share a name, the higher-priority scope wins.
 
 ---
 
 ## CLI Management
 
-Manage plugins from the command line:
+The command is `reflect plugin` (singular):
 
 ```bash
 # List installed plugins
-reflect plugins list
+reflect plugin list
 
-# Install a plugin
-reflect plugins install user/repo
-reflect plugins install user/repo@v1.0
-reflect plugins install /path/to/local/plugin
+# Install from GitHub (owner/repo or URL) or a local directory
+reflect plugin install owner/repo
+reflect plugin install /path/to/local/plugin
 
-# Install with trust (required for project plugins)
-reflect plugins install user/repo --trust
+# Inspect a plugin's components
+reflect plugin inspect my-plugin
 
-# Uninstall a plugin
-reflect plugins uninstall my-plugin
+# Activate, deactivate, or reload
+reflect plugin activate my-plugin
+reflect plugin deactivate my-plugin
+reflect plugin reload my-plugin
 
-# Update plugins
-reflect plugins update
+# Show status and logs
+reflect plugin status
+reflect plugin logs my-plugin
+
+# Uninstall (deactivate and remove from disk)
+reflect plugin uninstall my-plugin
+
+# Scaffold a new plugin
+reflect plugin create my-plugin
 ```
+
+There is no `update`, `search`, or `--trust` flag. Project plugins become
+available once the folder is trusted (`/trust` or `reflect trust add`).
+
+In the TUI, `/plugins` and `/plugin` list installed plugins.
 
 ---
 
 ## Marketplace
 
-Browse and install plugins from the community marketplace:
+Marketplaces are JSON indexes you add as sources:
 
 ```bash
-# Search marketplace
-reflect plugins search go
+# Add a source
+reflect plugin marketplace add team https://example.com/plugins/index.json
 
-# Install from marketplace
-reflect plugins install go-review --trust
-```
+# List configured sources
+reflect plugin marketplace sources
 
-### Adding Marketplace Sources
+# List plugins across sources
+reflect plugin marketplace list
 
-Configure additional marketplaces in `~/.reflect/settings.json`:
-
-```json
-{
-  "marketplaces": [
-    {
-      "name": "Team Plugins",
-      "source": {
-        "git": "https://github.com/my-org/plugins.git"
-      }
-    }
-  ]
-}
+# Install by marketplace name
+reflect plugin marketplace install go-review
 ```
 
 ---
 
 ## Trust Model
 
-- **User plugins** (`~/.reflect/plugins/`) — Trusted automatically
-- **Project plugins** (`.reflect/plugins/`) — Require explicit trust before activation
-
-Trust is required because plugins can execute code via hooks and MCP servers. To trust a plugin:
-
-```bash
-reflect plugins install <source> --trust
-```
+- **User plugins** (`~/.reflect/plugins/`) are trusted automatically.
+- **Project plugins** (`.reflect/plugins/`) require folder trust before they
+  load, because plugins can execute code through tools, hooks, and MCP servers.
 
 ---
 
-## Plugin Directory Layout
-
-```
-my-plugin/
-  skills/
-    SKILL.md
-  agents/
-    reviewer.yaml
-    deployer.yaml
-  hooks/
-    hooks.json
-  plugin.json        # Optional manifest
-```
-
-### plugin.json Manifest
+## plugin.json Manifest
 
 ```json
 {
   "name": "my-plugin",
   "version": "1.0.0",
   "description": "Team development tools",
+  "author": "Example Team",
+  "license": "MIT",
+  "mode": "subprocess",
+  "tools": [
+    {
+      "name": "hello",
+      "description": "Print a greeting",
+      "command": "./bin/hello",
+      "args": [],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "message": { "type": "string" }
+        }
+      },
+      "timeout_seconds": 30
+    }
+  ],
+  "hooks": [
+    {
+      "event": "post_tool",
+      "command": "./bin/on-post-tool",
+      "async": true,
+      "priority": 100
+    }
+  ],
+  "permissions": []
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `name` | Required, unique plugin name |
+| `version` | Plugin version |
+| `mode` | `subprocess` (default) or `daemon` |
+| `entrypoint` | Binary path for daemon mode |
+| `tools` | Tool definitions with `name`, `description`, `command`, `args`, `input_schema`, `timeout_seconds` |
+| `hooks` | `event`, `command`, `async`, `priority` |
+| `dependencies` | Other plugin names required |
+| `components` | Optional overrides for `skills_dir`, `hooks_dir`, `mcp_file`, inline `mcp` |
+
+Hook `event` values use the same names as [Hooks](10-hooks.md), for example
+`pre_tool`, `post_tool`, `session_start`.
+
+### Component Overrides
+
+If you do not use the conventional layout, point at your directories:
+
+```json
+{
+  "name": "my-plugin",
+  "version": "1.0.0",
+  "description": "Custom layout",
   "components": {
-    "skills": true,
-    "agents": true,
-    "hooks": true
+    "skills_dir": "capabilities/skills",
+    "hooks_dir": "automation/hooks",
+    "mcp_file": "config/mcp.json"
   }
 }
 ```
+
+---
+
+## Security
+
+Plugins execute code. Only install plugins you trust, and review `plugin.json`
+and any referenced scripts before activating a project plugin. Reflect's plugin
+scanner flags common risky patterns, but it is not a sandbox.
 
 ---
 
@@ -137,7 +186,8 @@ my-plugin/
 | Document | What You Will Learn |
 |----------|-------------------|
 | [Hooks](10-hooks.md) | Event-driven automation |
-| [Custom Models](11-custom-models.md) | Provider configuration |
+| [MCP Servers](07-mcp-servers.md) | External tool servers |
+| [Skills](08-skills.md) | Installing and using skills |
 
 ---
 

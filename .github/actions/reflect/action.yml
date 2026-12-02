@@ -226,7 +226,16 @@ runs:
           exit 2
         fi
         if [ -n "${REFLECT_INPUT_PROMPT_FILE}" ]; then
-          args+=(--file "${REFLECT_INPUT_PROMPT_FILE}")
+          if [ ! -f "${REFLECT_INPUT_PROMPT_FILE}" ]; then
+            echo "::error::prompt-file not found: ${REFLECT_INPUT_PROMPT_FILE}" >&2
+            exit 2
+          fi
+          prompt="$(cat "${REFLECT_INPUT_PROMPT_FILE}")"
+          if [ -z "${prompt}" ]; then
+            echo "::error::prompt-file is empty: ${REFLECT_INPUT_PROMPT_FILE}" >&2
+            exit 2
+          fi
+          args+=("${prompt}")
         elif [ -n "${REFLECT_INPUT_PROMPT}" ]; then
           args+=("${REFLECT_INPUT_PROMPT}")
         else

@@ -109,10 +109,11 @@ Auto-compact triggers when context window approaches limit.
 View session details:
 
 ```
-/session-info
+/status
 ```
 
-Shows model, working directory, context usage, and session ID.
+Shows the session ID, model, mode, enabled tools, and cost. `/session` prints a
+compact session summary (ID, provider, model, message count).
 
 ---
 

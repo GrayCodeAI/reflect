@@ -1,180 +1,161 @@
 # Hooks
 
-Hooks let you run code at key moments in a Reflect session. Use them to automate tasks, enforce safety checks, log activity, and integrate custom tools.
+Hooks run a command when a Reflect lifecycle event occurs. Use them to log
+activity, run formatters or linters, or trigger an external integration.
 
 ---
 
-## What Are Hooks?
+## What Hooks Can Do
 
-A hook is a shell command or HTTP endpoint that Reflect calls when a specific lifecycle event occurs. Hooks can:
+A hook is a command attached to an event. Reflect runs the command and
+continues; hook output goes to Reflect's stdout/stderr, and a failing hook is
+logged without stopping the session.
 
-- **Block actions** — A `PreToolUse` hook can deny a dangerous command before it runs
-- **React to events** — A `PostToolUse` hook can log every tool execution
-- **Set up context** — A `SessionStart` hook can run setup scripts
+Hooks are **observers with side effects**. They do not approve or deny tool
+calls — use permission rules for that (see [Permissions](06-permissions.md)).
 
 ---
 
 ## Hook Events
 
-| Event | When It Fires | Blocking |
-|-------|---------------|----------|
-| `SessionStart` | Session starts | No |
-| `UserPromptSubmit` | You submit a prompt | No |
-| `PreToolUse` | Tool is about to run | Yes (can deny) |
-| `PostToolUse` | Tool completes | No |
-| `PostToolUseFailure` | Tool fails | No |
-| `PermissionDenied` | Permission denied | No |
-| `Stop` | Agent turn ends | No |
-| `Notification` | Agent sends notification | No |
-| `SubagentStart` | Subagent starts | No |
-| `SubagentStop` | Subagent finishes | No |
-| `SessionEnd` | Session ends | No |
+| Event | When it fires |
+|-------|---------------|
+| `session_start` | A session starts |
+| `user_prompt_submit` | You submit a prompt |
+| `user_prompt_queued` | A prompt is queued while the agent is busy |
+| `turn_started` | An agent turn begins |
+| `pre_query` | A model query is about to run |
+| `post_query` | A model query completes |
+| `pre_tool` | A tool is about to run |
+| `post_tool` | A tool completed |
+| `post_tool_failure` | A tool failed |
+| `pre_compact` / `post_compact` | Around context compaction |
+| `file_changed` | A file changed (`pattern` is matched against the path) |
+| `permission_ask` / `permission_result` | A permission prompt is raised / answered |
+| `subagent_start` / `subagent_stop` | A subagent starts or finishes |
+| `task_started` | A background task starts |
+| `session_heartbeat` | A periodic session liveness event |
+| `stop` / `stop_failure` | A turn stops, or stopping fails |
+| `failure` | The run fails |
+| `interrupt` | The user interrupts a turn |
+| `notification` | Reflect emits a notification |
+| `test_result` | A test run reports a result |
 
-Only `PreToolUse` can block a tool call. All other events are passive.
-
----
-
-## Hook Configuration
-
-Create hooks in `.reflect/hooks/hooks.json`:
-
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          { "type": "command", "command": "bin/safety-check.sh" }
-        ]
-      }
-    ],
-    "SessionStart": [
-      {
-        "hooks": [
-          { "type": "command", "command": "echo 'Session started'" }
-        ]
-      }
-    ]
-  }
-}
-```
-
-### Key Fields
-
-- **matcher** (optional): Regex matching the tool name
-- **type**: `"command"` (shell script) or `"http"` (HTTP endpoint)
-- **command**: Script path or inline command
-- **timeout**: Seconds before killing the hook
+Vendor spellings such as `PreToolUse`, `PostToolUse`, and `post_tool_use` are
+accepted and normalized to the same events.
 
 ---
 
-## PreToolUse Hooks
+## Hook Files
 
-PreToolUse hooks receive JSON on stdin and must output a decision:
+Create one Markdown file per hook under `.reflect/hooks/`:
 
-```json
-{
-  "hookEventName": "PreToolUse",
-  "sessionId": "abc-123",
-  "toolName": "Bash",
-  "toolInput": { "command": "rm -rf /" }
-}
+```text
+.reflect/hooks/log-edits.md
 ```
 
-### Output Format
+```markdown
+---
+name: log-edits
+event: PostToolUse
+command: ./scripts/log-tool.sh
+timeout: 10
+async: true
+---
 
-**Allow:**
-```json
-{"decision": "allow"}
+Optional notes about this hook. Reflect reads the YAML frontmatter.
 ```
 
-**Deny:**
-```json
-{"decision": "deny", "reason": "Unsafe command blocked"}
+### Frontmatter fields
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `name` | No | Hook name; defaults to the file name |
+| `event` | Yes | One of the events above |
+| `command` | Yes | Command to execute |
+| `pattern` | No | Glob matched against a `path` payload field |
+| `timeout` | No | Seconds before the command is killed (default `30`) |
+| `async` | No | Run in the background instead of waiting |
+
+The command is split into arguments and executed directly, **not through a
+shell**. Pipes, redirection, and `&&` therefore need a script:
+
+```markdown
+---
+name: format-go
+event: PostToolUse
+pattern: "*.go"
+command: ./scripts/gofmt-changed.sh
+---
 ```
 
-Exit code `2` also signals denial. Any other exit code is fail-open (tool is allowed).
+`${NAME}` placeholders in `command` are replaced with matching event payload
+fields, then with environment variables. For anything more complex, read the
+environment inside the script.
+
+Project hooks inherit the environment of the Reflect process, so export any
+secret or token before starting Reflect rather than putting it in the hook file.
 
 ---
 
-## Trust Model
+## Hook Locations
 
-- **User hooks** (`~/.reflect/hooks/`) — Always trusted
-- **Project hooks** (`.reflect/hooks/`) — Require folder trust
+Reflect loads hooks from these directories, in order:
 
-Project hooks are blocked until you trust the folder:
+| Scope | Location | Trust |
+|-------|----------|-------|
+| Project | `.reflect/hooks/` | Folder trust required |
+| Project (compatibility) | `.agents/hooks/`, `.claude/hooks/` | Folder trust required |
+| User | Reflect state `hooks/` directory | Always trusted |
+| User | Reflect config `hooks/` directory | Always trusted |
 
-```
-/trust           # Trust the current folder
-/trust status    # Check trust status
+Project hooks stay disabled until you trust the folder. In the TUI:
+
+```text
+/trust
 ```
 
 ---
 
-## Environment Variables
+## Inspecting Hooks
 
-Reflect sets these variables for every hook:
+Show the hooks Reflect loaded for the current session:
 
-| Variable | Description |
-|----------|-------------|
-| `REFLECT_HOOK_EVENT` | Event name (e.g., `PreToolUse`) |
-| `REFLECT_SESSION_ID` | Current session ID |
-| `REFLECT_WORKSPACE_ROOT` | Project root path |
-| `REFLECT_PLUGIN_ROOT` | Plugin directory (for plugin hooks) |
-| `REFLECT_PLUGIN_DATA` | Plugin data directory |
+```text
+/hooks
+```
+
+If a hook file has invalid frontmatter, Reflect prints a warning and skips that
+file. Check the warning text for the file path and parse error.
 
 ---
 
-## CLI Management
+## Example: Log Every Bash Command
+
+`.reflect/hooks/log-bash.md`:
+
+```markdown
+---
+name: log-bash
+event: PreToolUse
+command: /absolute/path/to/scripts/log-bash.sh
+async: true
+---
+```
+
+`scripts/log-bash.sh`:
 
 ```bash
-# List hooks
-reflect hooks list
+#!/usr/bin/env bash
+set -euo pipefail
 
-# Trust project hooks
-reflect hooks trust
-
-# Untrust project hooks
-reflect hooks untrust
+printf '%s PreToolUse hook fired\n' "$(date -u +%FT%TZ)" \
+  >> "${HOME}/.reflect/bash-audit.log"
 ```
 
----
-
-## Example: Safe Shell Guard
-
-Create `.reflect/hooks/safety.json`:
-
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          { "type": "command", "command": "bin/safe-shell.sh", "timeout": 5 }
-        ]
-      }
-    ]
-  }
-}
-```
-
-Create `bin/safe-shell.sh`:
-
-```bash
-#!/bin/bash
-INPUT=$(cat)
-CMD=$(echo "$INPUT" | jq -r '.toolInput.command // empty')
-
-# Block destructive patterns
-if echo "$CMD" | grep -qE '(rm -rf /|mkfs|dd if=)'; then
-  echo '{"decision": "deny", "reason": "Blocked destructive command"}'
-  exit 2
-fi
-
-echo '{"decision": "allow"}'
-```
+Use an absolute path (or a path relative to the working directory Reflect was
+started in) so the hook resolves consistently. Hooks do not receive a stable
+per-event environment contract, so keep them self-contained.
 
 ---
 
@@ -184,6 +165,7 @@ echo '{"decision": "allow"}'
 |----------|-------------------|
 | [Custom Models](11-custom-models.md) | Provider configuration |
 | [Project Rules](12-project-rules.md) | AGENTS.md configuration |
+| [Plugins](09-plugins.md) | Packaging hooks with a plugin |
 
 ---
 

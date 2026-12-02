@@ -1,94 +1,100 @@
 # MCP Servers
 
-MCP (Model Context Protocol) servers extend Reflect with external tool integrations. They let Reflect interact with any service that implements the MCP standard.
+MCP (Model Context Protocol) servers extend Reflect with external tools. When
+you configure a server, its tools become available to the model alongside
+Reflect's built-in tools.
 
----
-
-## What Are MCP Servers?
-
-An MCP server is a process that exposes tools to Reflect over a standardized protocol. When you configure an MCP server, its tools become available to the model alongside Reflect's built-in tools. The model can discover and call these tools during a session.
-
-For example, a GitHub MCP server might expose tools like `create_issue`, `list_pull_requests`, and `search_code`. A database server might expose `query`, `list_tables`, and `describe_schema`.
-
-See the [MCP specification](https://modelcontextprotocol.io) for protocol details.
+See the [MCP specification](https://modelcontextprotocol.io) for protocol
+details.
 
 ---
 
 ## Configuration
 
-MCP servers are configured in `.reflect/settings.json` under the `mcp_servers` key.
+MCP servers are configured under the `mcp_servers` key in `settings.json`:
 
-### stdio Transport (Local Process)
+- Global: `~/.reflect/settings.json`
+- Project: `.reflect/settings.json`
 
-Reflect spawns a local process and communicates over stdin/stdout:
+`mcp_servers` is an **array** of server objects:
 
 ```json
 {
-  "mcp_servers": {
-    "filesystem": {
+  "mcp_servers": [
+    {
+      "name": "filesystem",
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/dir"],
-      "enabled": true
-    },
-    "github": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-github"],
-      "env": {
-        "GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_..."
-      }
+      "type": "stdio"
     }
-  }
+  ]
+}
+```
+
+### Fields
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `name` | string | Yes | Unique server name, used in tool names |
+| `command` | string | stdio only | Executable name or path |
+| `args` | string[] | No | Arguments passed to the command |
+| `type` | string | No | `stdio` (default), `sse`, `http`, or `websocket` |
+| `url` | string | remote only | Server URL for `sse`, `http`, or `websocket` |
+| `headers` | object | No | HTTP headers for remote transports |
+| `client_id` | string | No | Pre-registered OAuth client id |
+
+There is no `enabled` or `env` field on a server entry. A stdio server inherits
+Reflect's process environment, so export credentials before starting Reflect:
+
+```bash
+export GITHUB_PERSONAL_ACCESS_TOKEN=...
+reflect
+```
+
+### stdio Transport (Local Process)
+
+Reflect spawns the process and communicates over stdin/stdout:
+
+```json
+{
+  "mcp_servers": [
+    {
+      "name": "filesystem",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/dir"]
+    }
+  ]
 }
 ```
 
 ### HTTP/SSE Transport (Remote Server)
 
-For remote MCP servers accessible over HTTP:
-
 ```json
 {
-  "mcp_servers": {
-    "linear": {
+  "mcp_servers": [
+    {
+      "name": "linear",
+      "type": "http",
       "url": "https://mcp.linear.app/mcp",
-      "transport": "http"
+      "headers": {
+        "Authorization": "Bearer <token>"
+      }
     }
-  }
+  ]
 }
 ```
 
----
-
-## CLI Management
-
-Manage MCP servers from the command line:
-
-```bash
-# List configured MCP servers
-reflect mcp list
-
-# Add a stdio server
-reflect mcp add filesystem -- npx -y @modelcontextprotocol/server-filesystem /path/to/dir
-
-# Add a remote HTTP server
-reflect mcp add linear --transport http https://mcp.linear.app/mcp
-
-# Remove a server
-reflect mcp remove github
-
-# Diagnose server configuration
-reflect mcp doctor
-reflect mcp doctor <server-name>
-```
-
-Use `--scope project` to write to `.reflect/settings.json` in the current directory instead of the user config.
+For remote servers that support OAuth, set `client_id` when the provider
+requires a pre-registered client; otherwise Reflect attempts dynamic client
+registration when the server advertises it.
 
 ---
 
-## Project-Scoped MCP Servers
+## Project-Scoped Servers
 
-MCP servers can be configured per-project in `.reflect/settings.json`:
+Put the same `mcp_servers` array in `.reflect/settings.json`:
 
-```
+```text
 my-project/
   .reflect/
     settings.json
@@ -96,52 +102,47 @@ my-project/
   ...
 ```
 
-```json
-// .reflect/settings.json
-{
-  "mcp_servers": {
-    "linear": {
-      "url": "https://mcp.linear.app/mcp",
-      "transport": "http"
-    }
-  }
-}
-```
-
-When a server with the same name is defined globally and in the project, the project version takes precedence.
-
-**Trust Requirement:** Project-scoped MCP servers only load when the folder is trusted. See [Folder Trust](05-configuration.md#folder-trust) for details.
+Project settings are merged over global settings when Reflect starts in that
+directory. Project-scoped servers only load when the folder is trusted; see
+[Folder Trust](05-configuration.md#folder-trust).
 
 ---
 
 ## Tool Naming
 
-MCP tools are namespaced with the server name to avoid collisions:
+MCP tools are namespaced to avoid collisions:
 
-- Server `filesystem` with tool `read_file` → `filesystem__read_file`
-- Server `github` with tool `create_issue` → `github__create_issue`
+```text
+mcp__<server>__<tool>
+```
+
+For example, server `filesystem` with tool `read_file` becomes
+`mcp__filesystem__read_file`. The tools appear in the normal tool list and can
+be called directly by the model; there is no separate discovery command.
 
 ---
 
-## Discovering and Using Tools
+## Managing Reflect as an MCP Server
 
-Reflect provides built-in tools to work with MCP servers:
+Reflect can also act as an MCP server for another client:
 
-- **`search_tool`** — Discover available integration tools across all enabled MCP servers
-- **`use_tool`** — Call an integration tool discovered via `search_tool`
+```bash
+# Run Reflect as an MCP server over stdio
+reflect mcp serve
 
-Example usage:
-
+# Print the JSON block that registers Reflect in a client
+reflect mcp config
 ```
-/search_tool github
-/use_tool github__create_issue {"title": "Bug fix", "description": "..."}
-```
+
+`reflect mcp config` writes the client-side configuration block; it does not
+manage the servers Reflect connects to. Edit `mcp_servers` in `settings.json`
+for that.
 
 ---
 
 ## Available MCP Servers
 
-A partial list of MCP servers you can configure:
+A partial list of servers you can configure:
 
 | Server | Transport | Endpoint / Package |
 |--------|-----------|--------------------|
@@ -153,7 +154,24 @@ A partial list of MCP servers you can configure:
 | PostgreSQL | stdio | `@modelcontextprotocol/server-postgres` |
 | SQLite | stdio | `@modelcontextprotocol/server-sqlite` |
 
-See the [MCP Server Registry](https://github.com/modelcontextprotocol/servers) for the full list.
+See the [MCP Server Registry](https://github.com/modelcontextprotocol/servers)
+for the full list.
+
+---
+
+## Troubleshooting
+
+**Server fails to start**
+
+- Verify the command is on `PATH` (`which <command>`).
+- Run the command manually to see its error output.
+- Confirm the server supports the transport you configured.
+
+**Tools do not appear**
+
+- Restart Reflect after editing `settings.json`.
+- Check that the server's `name`, `command`/`url`, and `type` are set.
+- Look for MCP connection warnings in Reflect's stderr output.
 
 ---
 
