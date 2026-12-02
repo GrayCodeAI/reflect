@@ -224,6 +224,9 @@ func redactURLPath(path string) string {
 // registered.
 func (s *Server) installMiddleware() {
 	handler := http.Handler(s.relay)
+	if s.browser {
+		handler = browserHeaders(handler)
+	}
 	handler = s.requestIDMiddleware(handler)
 	if feature.Enabled(feature.SecurityHeaders) {
 		handler = s.securityHeadersMiddleware(handler)

@@ -2,9 +2,12 @@ package session
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -29,8 +32,54 @@ func MigrateSession(id string, allowLarge bool) (MigrateResult, error) {
 	if err := ValidateID(id); err != nil {
 		return MigrateResult{}, err
 	}
-
+	if UsesGenerationStorage() {
+		return MigrateGeneration(context.Background(), sessionsDir(), id, allowLarge)
+	}
+	sqlite, err := SQLiteEnabled()
+	if err != nil {
+		return MigrateResult{}, err
+	}
+	if sqlite {
+		stored, err := SQLiteInventory(context.Background(), sessionsDir())
+		if err != nil {
+			return MigrateResult{}, err
+		}
+		if e, ok := stored[id]; ok {
+			if e.Deleted {
+				return MigrateResult{}, ErrNotFound
+			}
+			return MigrateResult{ID: id, FromVersion: SessionFormatVersion, ToVersion: SessionFormatVersion}, nil
+		}
+		for _, suffix := range []string{".jsonl.zstd", ".jsonl", ".json"} {
+			path := filepath.Join(sessionsDir(), id+suffix)
+			info, err := os.Stat(path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return MigrateResult{}, err
+			}
+			if err := checkSessionSize(id, path, allowLarge); err != nil {
+				return MigrateResult{}, err
+			}
+			from := 0
+			if suffix != ".json" {
+				from, err = metaFormatVersion(path)
+				if err != nil {
+					return MigrateResult{}, err
+				}
+			}
+			if _, err := Load(id); err != nil {
+				return MigrateResult{}, err
+			}
+			return MigrateResult{ID: id, FromVersion: from, ToVersion: SessionFormatVersion, SizeBytes: info.Size()}, nil
+		}
+		return MigrateResult{}, fmt.Errorf("session %s: %w", id, ErrNotFound)
+	}
 	jsonl := jsonlPathFor(id)
+	if _, err := os.Stat(jsonl + ".zstd"); err == nil {
+		return migrateJSONL(id, jsonl+".zstd", allowLarge)
+	}
 	if _, err := os.Stat(jsonl); err == nil {
 		return migrateJSONL(id, jsonl, allowLarge)
 	}

@@ -154,22 +154,29 @@ func startupOrder(specs []Spec) ([]int, error) {
 }
 
 type instance struct {
-	scope    *Scope
-	cancel   context.CancelFunc
-	value    any
-	requires []string
+	scope  *Scope
+	cancel context.CancelFunc
+	value  any
+	spec   Spec
 }
 
 // Runtime owns a mounted service graph. Unload and Close serialize with each
-// other. Cleanup callbacks can still use their scope and must not call Close
-// or Unload on their own runtime.
+// other. Factories and cleanup callbacks may read status and use their scope.
+// They must not perform lifecycle operations on this runtime or its relatives.
 type Runtime struct {
-	mu       sync.Mutex
-	stateMu  sync.RWMutex // protects nodes from concurrent status reads during unload
-	order    []string
-	nodes    map[string]*instance
-	closed   bool
-	closeErr error
+	mu         sync.Mutex
+	tree       *sync.Mutex  // a hierarchy serializes lifecycle changes on the root lock
+	stateMu    sync.RWMutex // protects nodes from concurrent status reads during unload
+	ctx        context.Context
+	parent     *Runtime
+	name       string
+	imports    map[string]bool
+	children   map[string]*Runtime
+	childOrder []string
+	order      []string
+	nodes      map[string]*instance
+	closed     bool
+	closeErr   error
 }
 
 // Mount validates the graph, starts dependencies first, and rolls back every
@@ -193,30 +200,52 @@ func Mount(ctx context.Context, specs []Spec) (*Runtime, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	r := &Runtime{nodes: make(map[string]*instance, len(specs))}
+	r := &Runtime{nodes: make(map[string]*instance, len(specs)), ctx: ctx}
 	for _, i := range order {
 		s := specs[i]
-		if err := ctx.Err(); err != nil {
+		node, err := r.launch(s)
+		if err != nil {
 			return nil, errors.Join(err, r.Close())
 		}
-		deps := make(map[string]any, len(s.Requires))
-		for _, name := range s.Requires {
-			deps[name] = r.nodes[name].value
-		}
-		child, cancel := context.WithCancel(ctx)
-		scope := &Scope{deps: deps, config: s.Config}
-		node := &instance{scope: scope, cancel: cancel, requires: s.Requires}
 		r.nodes[s.ID] = node
 		r.order = append(r.order, s.ID)
-		node.value, err = start(child, scope, s.Start)
-		if err != nil {
-			return nil, errors.Join(fmt.Errorf("start service %q: %w", s.ID, err), r.Close())
-		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, errors.Join(err, r.Close())
 	}
 	return r, nil
+}
+
+func (r *Runtime) launch(spec Spec) (*instance, error) {
+	if err := r.ctx.Err(); err != nil {
+		return nil, err
+	}
+	deps := make(map[string]any, len(spec.Requires))
+	for _, id := range spec.Requires {
+		deps[id] = r.nodes[id].value
+	}
+	ctx, cancel := context.WithCancel(r.ctx)
+	node := &instance{scope: &Scope{deps: deps, config: spec.Config}, cancel: cancel, spec: spec}
+	var err error
+	node.value, err = start(ctx, node.scope, spec.Start)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		err = fmt.Errorf("start service %q: %w", spec.ID, err)
+		if cleanupErr := node.close(); cleanupErr != nil {
+			err = errors.Join(err, &startupCleanupError{cleanupErr})
+		}
+		return nil, err
+	}
+	return node, nil
+}
+
+func (r *Runtime) lifecycle() *sync.Mutex {
+	if r.tree != nil {
+		return r.tree
+	}
+	return &r.mu
 }
 
 func start(ctx context.Context, scope *Scope, factory Factory) (value any, err error) {
@@ -241,8 +270,9 @@ func (r *Runtime) Active(id string) bool {
 // directly or transitively. Dependents are cleaned up before their providers.
 // Unloading a known instance twice is safe.
 func (r *Runtime) Unload(id string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	lock := r.lifecycle()
+	lock.Lock()
+	defer lock.Unlock()
 	node, ok := r.nodes[id]
 	if !ok {
 		return fmt.Errorf("unknown service %q", id)
@@ -250,10 +280,13 @@ func (r *Runtime) Unload(id string) error {
 	if node == nil {
 		return nil
 	}
+	if r.imports[id] {
+		return fmt.Errorf("service %q belongs to the parent realm", id)
+	}
 	remove := map[string]bool{id: true}
 	for _, name := range r.order {
 		if n := r.nodes[name]; n != nil {
-			for _, dep := range n.requires {
+			for _, dep := range n.spec.Requires {
 				if remove[dep] {
 					remove[name] = true
 					break
@@ -261,19 +294,19 @@ func (r *Runtime) Unload(id string) error {
 			}
 		}
 	}
+	if err := r.checkDelegates(remove); err != nil {
+		return err
+	}
 	return r.stop(remove)
 }
 
 // Close tears down all remaining services in reverse startup order. Repeated
 // calls wait for and return the result of the original teardown.
 func (r *Runtime) Close() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !r.closed {
-		r.closeErr = r.stop(nil)
-		r.closed = true
-	}
-	return r.closeErr
+	lock := r.lifecycle()
+	lock.Lock()
+	defer lock.Unlock()
+	return r.closeLocked()
 }
 
 // stop runs with r.mu held; a nil selection means all active nodes.

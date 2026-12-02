@@ -81,6 +81,8 @@ type Session struct {
 	harnessStarted bool
 	harnessErr     error
 	fixedPrompt    *string
+	childPersona   ChildPersonaResolver
+	agentDepth     int
 
 	mu   sync.RWMutex
 	Cost cost.Cost
@@ -307,6 +309,7 @@ func newSessionWithServices(host ModelBinding, systemPrompt string, registry *to
 		lifecycle:          s.life,
 		appendSystem:       s.AppendSystemContext,
 		taskExec:           s.taskExecFromAgentSpawn(),
+		schedule:           s.Schedule,
 	})
 	s.refreshContextWindowCache()
 	s.life.SetAgentsAccumulator(agentsAccum)
@@ -442,6 +445,11 @@ func (s *Session) taskExecFromAgentSpawn() tool.TaskExecutorFunc {
 
 // SubSession clones transport and routing mode for explore/general sub-agents.
 func (s *Session) SubSession(model, systemPrompt string, registry *tool.Registry) *Session {
+	sub, _ := s.subSession(model, systemPrompt, registry, ChildPersona{})
+	return sub
+}
+
+func (s *Session) subSession(model, systemPrompt string, registry *tool.Registry, persona ChildPersona) (*Session, error) {
 	if registry == nil {
 		if tools := s.Tools(); tools != nil {
 			registry = tools.Registry()
@@ -458,8 +466,20 @@ func (s *Session) SubSession(model, systemPrompt string, registry *tool.Registry
 	if !h.customModel && s.llm != nil {
 		host = ModelBinding{Client: s.llm.Client(), Provider: s.llm.Provider(), DeploymentRouting: s.llm.DeploymentRouting()}
 	}
+	if p := persona.Loop; p != nil {
+		if h.chatOnly && p.Name != "loop.chat" {
+			return nil, fmt.Errorf("child loop %q exceeds parent's chat-only policy", p.Name)
+		}
+		h.driver, h.chatOnly = p.Loop, p.Name == "loop.chat"
+	}
+	if p := persona.Model; p != nil {
+		h.model, h.customModel = p.Model, p.Name != "model.relay"
+	}
 	host.Model = model
 	sub := newSessionWithServices(host, systemPrompt, registry, h)
+	if persona.Model != nil && sub.ChatLLM().Client() == nil {
+		return nil, fmt.Errorf("child model %q returned an empty transport", persona.Model.Name)
+	}
 	if s.life != nil {
 		sub.SetSkillInvocationsEnabled(s.life.skillInvocationsEnabled())
 	}
@@ -473,6 +493,7 @@ func (s *Session) SubSession(model, systemPrompt string, registry *tool.Registry
 	s.mu.RLock()
 	sub.learnFn = s.learnFn
 	sub.fixedPrompt = s.fixedPrompt
+	sub.childPersona = s.childPersona
 	sub.pluginHooks = s.pluginHooks
 	// Children inherit the parent's mission attribution so helpers spawned
 	// by a mission worker stay billed to that mission; the child's own
@@ -484,7 +505,7 @@ func (s *Session) SubSession(model, systemPrompt string, registry *tool.Registry
 	if j := s.persist.Journal(); j != nil && sub.goals != nil {
 		sub.goals.SetJournal(j)
 	}
-	return sub
+	return sub, nil
 }
 
 func (s *Session) Model() string {
@@ -1123,15 +1144,7 @@ func (s *Session) restoreJournal(wire []eventlog.WireEvent, seed []types.RelayMe
 			names = s.tools.Registry().ModelVisibleNames()
 		}
 		log.AppendRequestHeader(eventlog.RequestHeaderFact{System: p.System(), Tools: names, Reason: eventlog.RequestHeaderInitial})
-		for _, msg := range seed {
-			kind := eventlog.UserMessage
-			if msg.Role == "assistant" {
-				kind = eventlog.AssistantMsg
-			} else if len(msg.ToolResults) != 0 || msg.Role == "tool_result" {
-				kind = eventlog.ToolResult
-			}
-			log.AppendSurface(kind, toJournalMessage(msg), "append", 0, 0, nil)
-		}
+		SeedJournalMessages(log, seed)
 	}
 	s.attachJournal(log)
 	return nil
@@ -1250,6 +1263,26 @@ func (s *Session) CostValue() *cost.Cost {
 	return &s.Cost
 }
 
+// SpentUSD includes both model calls and work charged by delegated agents.
+func (s *Session) SpentUSD() float64 {
+	usd := s.CostValue().TotalUSD()
+	if limits := s.LifecycleSvc().Limits(); limits != nil {
+		usd += limits.DelegatedCostUSD()
+	}
+	return usd
+}
+
+// RestoreSpendUSD carries prior charges into a freshly mounted session's budget.
+func (s *Session) RestoreSpendUSD(usd float64) {
+	if usd <= 0 {
+		return
+	}
+	s.CostValue().RestoreTotal(usd)
+	if limits := s.LifecycleSvc().Limits(); limits != nil {
+		limits.SetCostUSD(usd)
+	}
+}
+
 func (s *Session) LoadMessages(msgs []types.RelayMessage) {
 	s.Persistence().SetRawMessages(msgs)
 }
@@ -1295,12 +1328,30 @@ func (s *Session) Schedule() *schedule.Manager {
 	return s.scheduleManager
 }
 
+// ResumeTurnSchedules delivers reminders to the next model request. The
+// request-scoped daemon holds the writer lock only for this turn. Its tools
+// use the same manager without leaving timers attached to an unloaded session.
+func (s *Session) ResumeTurnSchedules() {
+	p := s.Persistence()
+	s.mu.Lock()
+	if s.scheduleManager != nil {
+		s.scheduleManager.Close()
+	}
+	manager := schedule.NewTurnManager(p.Journal())
+	s.scheduleManager = manager
+	s.mu.Unlock()
+	manager.DeliverDue(time.Now(), func(item schedule.Item) error {
+		p.AddUser(item.Message())
+		return nil
+	})
+}
+
 // attachSchedule runs with the session lock held. Delivery only accesses the
 // persistence service, including when Attach replays overdue items inline.
 func (s *Session) attachSchedule(log *eventlog.Log) {
 	p := s.persist
 	s.scheduleManager.Attach(log, func(item schedule.Item) error {
-		content := fmt.Sprintf("[Scheduled Reminder: %s]\n%s", item.ID, item.Prompt)
+		content := item.Message()
 		if sq := p.Steering(); sq != nil {
 			sq.Enqueue(streaming.SteeringMessage{Content: content, Priority: 1})
 		} else {

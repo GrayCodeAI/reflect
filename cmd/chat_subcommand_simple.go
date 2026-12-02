@@ -510,7 +510,7 @@ func init() {
 	subcommandRegistry.Register(&delegatingCommand{
 		name:        "plugins",
 		description: "list installed plugins and manage live services",
-		usage:       "[services | unload ID]",
+		usage:       "[services | realms | reload ID | unload ID]",
 		handler:     handlePluginServices,
 	})
 
@@ -518,7 +518,7 @@ func init() {
 	subcommandRegistry.Register(&delegatingCommand{
 		name:        "plugin",
 		description: "list installed plugins (alias for /plugins)",
-		usage:       "[services | unload ID]",
+		usage:       "[services | realms | reload ID | unload ID]",
 		handler:     handlePluginServices,
 	})
 

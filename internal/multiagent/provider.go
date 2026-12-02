@@ -220,7 +220,6 @@ func (p *GenericACPProvider) Run(ctx context.Context, req SubagentRequest) (*Sub
 	promptRes, err := client.Prompt(ctx, sessionID, prompt)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
-			_ = client.Cancel(context.Background(), sessionID)
 			return &SubagentResult{
 				Status:   "cancelled",
 				Error:    "context canceled",
@@ -231,8 +230,11 @@ func (p *GenericACPProvider) Run(ctx context.Context, req SubagentRequest) (*Sub
 	}
 
 	status := "success"
-	if promptRes.Status == "error" {
+	switch promptRes.Status {
+	case "error":
 		status = "failure"
+	case "cancelled":
+		status = "cancelled"
 	}
 
 	return &SubagentResult{

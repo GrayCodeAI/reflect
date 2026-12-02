@@ -1,6 +1,7 @@
 package safety
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ var permissionANSIRe = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*
 // PermissionRequest is sent from engine to TUI when a tool needs approval.
 type PermissionRequest struct {
 	contracts.PermissionRequest
+	Context  context.Context `json:"-"`
 	Response chan bool
 }
 

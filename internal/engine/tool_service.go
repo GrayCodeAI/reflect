@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/observability/metrics"
 	"github.com/GrayCodeAI/reflect/internal/observability/oteltrace"
 	"github.com/GrayCodeAI/reflect/internal/prompts"
+	"github.com/GrayCodeAI/reflect/internal/schedule"
 	"github.com/GrayCodeAI/reflect/internal/securitylog"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
@@ -38,6 +40,7 @@ type ToolService struct {
 	snapshots         SnapshotTracker
 	bgMu              sync.Mutex
 	executionConfigMu sync.RWMutex
+	askUserQuestion   func(context.Context, tool.AskUserInput) (string, error)
 	workingDir        string
 	workMode          WorkMode
 	readOnlyBash      bool
@@ -102,11 +105,20 @@ func (s *ToolService) AgentSpawnFn() tool.AgentSpawnFn {
 	return s.agentSpawn
 }
 
+// SetAskUserQuestionFn installs a host callback that preserves the tool's
+// choice labels and selection mode. Hosts without it use the text callback.
+func (s *ToolService) SetAskUserQuestionFn(fn func(context.Context, tool.AskUserInput) (string, error)) {
+	s.executionConfigMu.Lock()
+	defer s.executionConfigMu.Unlock()
+	s.askUserQuestion = fn
+}
+
 // toolExecutionDeps contains the service-owned collaborators needed for one
 // raw tool invocation. Keeping these dependencies on ToolService removes the
 // permission, approval, tracing, timeout, and retry boundary from Session;
 // post-call product hooks remain in Session until the next migration slice.
 type toolExecutionDeps struct {
+	schedule           func() *schedule.Manager
 	permissions        *PermissionService
 	chat               *ChatService
 	memory             *MemoryService
@@ -524,9 +536,14 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		// Full primary set so ToolSearch can discover lazy/optional tools.
 		available = s.registry.PrimaryTools()
 	}
+	s.executionConfigMu.RLock()
+	askQuestion := s.askUserQuestion
+	s.executionConfigMu.RUnlock()
 	toolCtx := tool.WithToolContext(ctx, &tool.ToolContext{
+		Schedule:            s.deps.schedule,
 		AgentSpawnFn:        s.deps.agentSpawn,
 		AskUserFn:           s.deps.askUser,
+		AskUserQuestionFn:   askQuestion,
 		CommitMessageChatFn: commitChat,
 		SpecSlugGet:         func() string { return s.deps.permissions.SpecSlug() },
 		SpecSlugSet:         func(slug string) { s.deps.permissions.SetSpecSlug(slug) },
@@ -589,6 +606,26 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 	}
 	if t == nil {
 		return finishDenied("error", "Error: tool is unavailable")
+	}
+	if program, ok := t.(tool.RunCodeTool); ok {
+		program.Call = func(subCtx context.Context, name string, args map[string]any) (string, bool) {
+			if s.registry == nil || !s.registry.IsModelVisible(name) {
+				return fmt.Sprintf("tool %q is unavailable to this session", name), true
+			}
+			selected, ok := s.registry.Get(name)
+			if !ok || selected.Name() != name || name == program.Name() {
+				return "program requires a registered primary tool name", true
+			}
+			if lim := s.deps.lifecycle; lim != nil && lim.Limits() != nil {
+				if exceeded, reason := lim.Limits().IsExceeded(); exceeded {
+					return reason, true
+				}
+			}
+			subCall := types.ToolCall{ID: "program-" + rand.Text(), Name: name, Arguments: args}
+			result := s.ExecuteAll(subCtx, []types.ToolCall{subCall}, ch, turn, intent)[0]
+			return result.output, result.isErr
+		}
+		t = program
 	}
 	result.state = ToolStateExecuting
 	// Tool-declared timeout policy (DSH tool-declared-budget parity): the

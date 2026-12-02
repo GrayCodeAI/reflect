@@ -23,6 +23,7 @@ import (
 var (
 	harnessProfile string
 	harnessPatches []string
+	harnessPresets []string
 	dumpHarness    bool
 	harnessRoot    *cobra.Command
 	mountedHarness atomic.Pointer[profile.Plan]
@@ -32,6 +33,7 @@ func init() {
 	harnessRoot = rootCmd
 	rootCmd.PersistentFlags().StringVar(&harnessProfile, "profile", "", "Harness profile name (default: REFLECT_PROFILE or default)")
 	rootCmd.PersistentFlags().StringArrayVar(&harnessPatches, "patch", nil, "Apply a harness profile patch from a JSON file (repeatable)")
+	rootCmd.PersistentFlags().StringArrayVar(&harnessPresets, "preset", nil, "Apply a named harness preset (repeatable)")
 	rootCmd.Flags().BoolVar(&dumpHarness, "dump-config", false, "Print the resolved harness plugin tree and exit")
 	pluginCmd.AddCommand(&cobra.Command{
 		Use: "tree", Short: "Print the resolved harness plugin tree as JSON", Args: cobra.NoArgs,
@@ -82,15 +84,27 @@ type harnessBoot struct {
 
 func composeHarness(loadBundle func(string) (profile.Layer, error), recoverPackages bool) (harnessBoot, error) {
 	slots := engine.HarnessSlots()
+	slots = append(slots, profile.Slot{ID: "program", Kind: "program", Plugin: "program.off"})
+	slots = append(slots, profile.Slot{ID: "shell", Kind: "shell", Plugin: "shell.settings"})
+	slots = append(slots, profile.Slot{ID: "application", Kind: "application", Plugin: "app.cli"})
 	slots = append(slots, toolPluginSlots()...)
 	slots = append(slots, profile.Slot{ID: "prompt", Kind: "prompt", Plugin: "prompt.reflect"})
-	for _, id := range []string{"extensions.commands", "extensions.hooks", "extensions.skill-invocations", "snapshots.git", "memory.project"} {
+	for _, id := range []string{"extensions.commands", "extensions.hooks", "extensions.skill-invocations", "extensions.web", "snapshots.git", "memory.project"} {
 		slots = append(slots, fixedSlot(id))
 	}
+	defaults := make(map[string]bool)
+	catalog := nativeRegistry.Load()
 	if harnessRoot != nil {
 		for _, cmd := range harnessRoot.Commands() {
 			if cmd.Name() != "help" && cmd.Name() != "completion" {
-				slots = append(slots, fixedSlot("command."+cmd.Name()))
+				slot := fixedSlot("command." + cmd.Name())
+				if catalog != nil {
+					if impl, ok := catalog.commandDefaults[slot.ID]; ok {
+						slot.Plugin, slot.DefaultProvider = impl.Name, &impl
+						defaults[impl.Name] = true
+					}
+				}
+				slots = append(slots, slot)
 			}
 		}
 	}
@@ -98,7 +112,17 @@ func composeHarness(loadBundle func(string) (profile.Layer, error), recoverPacka
 		slots = append(slots, fixedSlot("slash."+cmd.Name()))
 	}
 	alternatives := append(engine.HarnessAlternatives(), toolPluginAlternatives()...)
-	alternatives = append(alternatives, nativeHarnessProviders()...)
+	alternatives = append(alternatives, profile.Provider{Name: "program.wasm", Kind: "program", Validate: func(raw json.RawMessage) error { _, err := programTool(raw); return err }})
+	for _, p := range nativeHarnessProviders() {
+		if !defaults[p.Name] {
+			alternatives = append(alternatives, p)
+		}
+	}
+	alternatives = append(alternatives, profile.Provider{Name: "shell.sandbox", Kind: "shell", Validate: func(raw json.RawMessage) error { _, err := profileSandbox(raw); return err }})
+	alternatives = append(alternatives, profile.Provider{Name: "shell.e2b", Kind: "shell", Validate: validateE2BShell})
+	for _, name := range []string{"app.acp", "app.web", "app.headless"} {
+		alternatives = append(alternatives, profile.Provider{Name: name, Kind: "application"})
+	}
 	alternatives = append(alternatives, profile.Provider{Name: "prompt.text", Kind: "prompt", Validate: validatePrompt},
 		profile.Provider{Name: "prompt.service", Kind: "prompt", ConfigRequires: servicePromptDependencies},
 		profile.Provider{Name: "model.command", Kind: "model", Validate: func(raw json.RawMessage) error { _, err := commandModel(raw); return err }})
@@ -109,6 +133,7 @@ func composeHarness(loadBundle func(string) (profile.Layer, error), recoverPacka
 		{ID: "extensions.commands", Enabled: &off},
 		{ID: "extensions.hooks", Enabled: &off},
 		{ID: "extensions.skill-invocations", Enabled: &off},
+		{ID: "extensions.web", Enabled: &off},
 		{ID: "snapshots.git", Enabled: &off},
 		{ID: "memory.project", Enabled: &off},
 	}
@@ -116,7 +141,15 @@ func composeHarness(loadBundle func(string) (profile.Layer, error), recoverPacka
 		"default": {}, "minimal": {Plugins: minimal},
 		"offline": {Plugins: append(append([]profile.Binding{}, minimal...), profile.Binding{ID: "model", Plugin: "model.offline"})},
 	}
-	layers, err := profile.LoadLayers(filepath.Join(storage.ConfigDir(), "harness"), harnessName(), templates, harnessPatches, loadBundle)
+	for name, app := range map[string]string{"web": "app.web", "acp": "app.acp", "sdk": "app.acp", "headless": "app.headless", "sdk-minimal": "app.acp"} {
+		layer := profile.Layer{}
+		if name == "sdk-minimal" {
+			layer.Plugins = append(layer.Plugins, minimal...)
+		}
+		layer.Plugins = append(layer.Plugins, profile.Binding{ID: "application", Plugin: app})
+		templates[name] = layer
+	}
+	composition, err := profile.LoadComposition(filepath.Join(storage.ConfigDir(), "harness"), harnessName(), templates, harnessPatches, loadBundle, harnessPresets...)
 	if err != nil {
 		return harnessBoot{}, err
 	}
@@ -126,7 +159,7 @@ func composeHarness(loadBundle func(string) (profile.Layer, error), recoverPacka
 	} else {
 		definitions["prompt.service"] = newServicePrompt()
 	}
-	installed, err := packageServicePlugins(layers, recoverPackages)
+	installed, err := packageServicePlugins(composition.Layers, recoverPackages)
 	if err != nil {
 		return harnessBoot{}, err
 	}
@@ -138,7 +171,7 @@ func composeHarness(loadBundle func(string) (profile.Layer, error), recoverPacka
 		alternatives = append(alternatives, p)
 		definitions[impl.Name] = impl
 	}
-	plan, err := profile.Resolve(slots, alternatives, layers)
+	plan, err := composition.Resolve(slots, alternatives)
 	if err != nil {
 		return harnessBoot{}, err
 	}
@@ -195,12 +228,12 @@ func mountCommandHarness(cmd *cobra.Command, plan profile.Plan, specs []services
 	if !harnessCommandEnabled(cmd, &plan) {
 		return fmt.Errorf("command %q is disabled by harness profile %q", cmd.CommandPath(), harnessName())
 	}
-	if len(specs) != 0 && startsNativeServices(cmd) {
+	if (len(specs) != 0 || nativeRegistry.Load() != nil) && startsNativeServices(cmd) {
 		c := nativeRegistry.Load()
 		if c == nil {
 			return fmt.Errorf("service startup requires an active harness invocation")
 		}
-		if c.runtime != nil {
+		if c.runtime.Load() != nil {
 			return fmt.Errorf("native services are already mounted")
 		}
 		ctx := cmd.Context()
@@ -211,7 +244,7 @@ func mountCommandHarness(cmd *cobra.Command, plan profile.Plan, specs []services
 		if err != nil {
 			return err
 		}
-		c.runtime = r
+		c.runtime.Store(r)
 	}
 	mountedHarness.Store(&plan)
 	return nil
@@ -266,13 +299,21 @@ func harnessModelPlugins(p profile.Plan) ([]engine.HarnessPlugin, error) {
 	if p.Choice("model") != "model.command" {
 		return plugins, nil
 	}
-	cfg, err := commandModel(p.Config("model"))
+	plugin, err := commandModelPlugin(p.Config("model"))
 	if err != nil {
 		return nil, err
 	}
-	return append(plugins, engine.HarnessPlugin{Name: "model.command", Model: func(engine.ModelBinding) engine.ModelBinding {
+	return append(plugins, plugin), nil
+}
+
+func commandModelPlugin(raw json.RawMessage) (engine.HarnessPlugin, error) {
+	cfg, err := commandModel(raw)
+	if err != nil {
+		return engine.HarnessPlugin{}, err
+	}
+	return engine.HarnessPlugin{Name: "model.command", Model: func(engine.ModelBinding) engine.ModelBinding {
 		return engine.ModelBinding{Client: &commandmodel.Client{Config: cfg}, Provider: "command", Model: cfg.Model}
-	}}), nil
+	}}, nil
 }
 
 func applySessionHarness(s *engine.Session, p profile.Plan) error {
@@ -286,6 +327,7 @@ func applySessionHarness(s *engine.Session, p profile.Plan) error {
 	if fixedSystemPrompt(p) {
 		s.SetFixedSystemPrompt(s.Persistence().System())
 	}
+	s.SetChildPersonaResolver(childPersonaResolver(p, invocationServices()))
 	s.SetSkillInvocationsEnabled(p.Enabled("extensions.skill-invocations"))
 	return nil
 }
@@ -359,36 +401,48 @@ func installedHarnessBundle(name string) (profile.Layer, error) {
 	if err != nil {
 		return layer, fmt.Errorf("bundle %q: %w", name, err)
 	}
-	for i, binding := range layer.Plugins {
+	if err := resolveBundleExecutables(name, root, layer.Plugins); err != nil {
+		return layer, err
+	}
+	for _, preset := range layer.Presets {
+		if err := resolveBundleExecutables(name, root, preset.Plugins); err != nil {
+			return layer, err
+		}
+	}
+	return layer, nil
+}
+
+func resolveBundleExecutables(name, root string, bindings []profile.Binding) error {
+	for i, binding := range bindings {
 		if binding.ID != "model" || binding.Plugin != "model.command" || binding.Config == nil {
 			continue
 		}
 		var cfg commandmodel.Config
 		if err := profile.Decode(binding.Config, &cfg); err != nil {
-			return layer, err
+			return err
 		}
 		relative, packaged := strings.CutPrefix(cfg.Executable, "${plugin_root}/")
 		if !packaged {
 			continue
 		}
 		if !filepath.IsLocal(relative) {
-			return layer, fmt.Errorf("bundle %q: invalid package executable %q", name, relative)
+			return fmt.Errorf("bundle %q: invalid package executable %q", name, relative)
 		}
 		path, err := filepath.EvalSymlinks(filepath.Join(root, relative))
 		if err != nil {
-			return layer, err
+			return err
 		}
 		rel, err := filepath.Rel(root, path)
 		if err != nil || !filepath.IsLocal(rel) {
-			return layer, fmt.Errorf("bundle %q: executable escapes package", name)
+			return fmt.Errorf("bundle %q: executable escapes package", name)
 		}
 		cfg.Executable = path
-		layer.Plugins[i].Config, err = json.Marshal(cfg)
+		bindings[i].Config, err = json.Marshal(cfg)
 		if err != nil {
-			return layer, err
+			return err
 		}
 	}
-	return layer, nil
+	return nil
 }
 
 func installedRuntimeComponents() plugin.RuntimeComponents {

@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "graycode-reflect-sdk"
+version = "0.1.0"
+description = "Asynchronous Python client for the Reflect coding agent"
+requires-python = ">=3.10"
+readme = "README.md"
+
+[tool.setuptools]
+packages = ["reflect_sdk"]

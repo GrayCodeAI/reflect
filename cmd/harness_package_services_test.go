@@ -55,7 +55,7 @@ func TestInstalledServiceProducesStockPrompt(t *testing.T) {
 		if err := prepareHarness(execCmd); err != nil {
 			return err
 		}
-		if !nativeRegistry.Load().runtime.Active("review.prompt") {
+		if !nativeRegistry.Load().runtime.Load().Active("review.prompt") {
 			t.Fatal("package service was not mounted")
 		}
 		text, err := buildSystemPrompt()

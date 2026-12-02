@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -26,7 +27,7 @@ func Fork(sessionID string, atIndex int) (*Session, error) {
 		return nil, fmt.Errorf("invalid fork index %d (session %s has %d messages)", atIndex, sessionID, len(original.Messages))
 	}
 
-	newID := generateForkID()
+	newID := rand.Text()
 
 	// Determine the event sequence cutoff: map the message index to an event
 	// sequence. We use the SessionEndSeed boundary if present; otherwise we
@@ -34,20 +35,24 @@ func Fork(sessionID string, atIndex int) (*Session, error) {
 	events := forkEventsAt(original.Events, atIndex)
 
 	forked := &Session{
-		ID:        newID,
-		Model:     original.Model,
-		Provider:  original.Provider,
-		CWD:       original.CWD,
-		Name:      fmt.Sprintf("fork of %s at %d", sessionID, atIndex),
-		Messages:  make([]Message, atIndex+1),
-		Events:    events,
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
+		ID:                  newID,
+		generationChunksDir: original.generationChunksDir,
+		WorkMode:            original.WorkMode,
+		Agent:               original.Agent,
+		SpentUSD:            original.SpentUSD,
+		Model:               original.Model,
+		Provider:            original.Provider,
+		CWD:                 original.CWD,
+		Name:                fmt.Sprintf("fork of %s at %d", sessionID, atIndex),
+		Messages:            make([]Message, atIndex+1),
+		Events:              events,
+		CreatedAt:           time.Now(),
+		UpdatedAt:           time.Now(),
 	}
 
 	copy(forked.Messages, original.Messages[:atIndex+1])
 
-	if err := Save(forked); err != nil {
+	if err := saveNewFork(forked); err != nil {
 		return nil, fmt.Errorf("save forked session: %w", err)
 	}
 
@@ -67,9 +72,12 @@ func ForkAtEvent(sessionID string, seqCutoff uint64) (*Session, error) {
 		return nil, fmt.Errorf("load session for event-fork: %w", err)
 	}
 
-	newID := generateForkID()
+	newID := rand.Text()
 
 	// Truncate the event spine at the requested sequence boundary.
+	if len(original.Events) > 0 && seqCutoff > original.Events[len(original.Events)-1].Seq {
+		return nil, fmt.Errorf("fork boundary %d exceeds the saved journal", seqCutoff)
+	}
 	events := truncateEventsAt(original.Events, seqCutoff)
 
 	// Derive the message cutoff from the event spine: find the last
@@ -77,8 +85,8 @@ func ForkAtEvent(sessionID string, seqCutoff uint64) (*Session, error) {
 	// order to a message index. If we can't correlate (version-0 or
 	// events lack message ordering), fall back to all messages.
 	msgCutoff := deriveMessageIndex(events)
-	if msgCutoff < 0 {
-		// No message events in the truncated spine — copy all messages.
+	if msgCutoff < 0 && len(original.Events) == 0 {
+		// Legacy message-only sessions have no event sequence to correlate.
 		msgCutoff = len(original.Messages) - 1
 	}
 	if msgCutoff >= len(original.Messages) {
@@ -86,15 +94,19 @@ func ForkAtEvent(sessionID string, seqCutoff uint64) (*Session, error) {
 	}
 
 	forked := &Session{
-		ID:        newID,
-		Model:     original.Model,
-		Provider:  original.Provider,
-		CWD:       original.CWD,
-		Name:      fmt.Sprintf("fork of %s at event seq %d", sessionID, seqCutoff),
-		Messages:  make([]Message, msgCutoff+1),
-		Events:    events,
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
+		ID:                  newID,
+		generationChunksDir: original.generationChunksDir,
+		WorkMode:            original.WorkMode,
+		Agent:               original.Agent,
+		SpentUSD:            original.SpentUSD,
+		Model:               original.Model,
+		Provider:            original.Provider,
+		CWD:                 original.CWD,
+		Name:                fmt.Sprintf("fork of %s at event seq %d", sessionID, seqCutoff),
+		Messages:            make([]Message, msgCutoff+1),
+		Events:              events,
+		CreatedAt:           time.Now(),
+		UpdatedAt:           time.Now(),
 	}
 
 	copy(forked.Messages, original.Messages[:msgCutoff+1])
@@ -102,15 +114,16 @@ func ForkAtEvent(sessionID string, seqCutoff uint64) (*Session, error) {
 	// Emit the session end-seed so the child fork gets a seed boundary:
 	// events before the marker came from the parent fork; events after
 	// are live child events.
-	if forked.Events != nil {
+	if len(forked.Events) > 0 {
+		forked.Events = forked.Events[:len(forked.Events):len(forked.Events)]
 		forked.Events = append(forked.Events, eventlog.WireEvent{
 			Type: eventlog.SessionEndSeed,
-			Seq:  seqCutoff,
+			Seq:  forked.Events[len(forked.Events)-1].Seq + 1,
 			At:   time.Now(),
 		})
 	}
 
-	if err := Save(forked); err != nil {
+	if err := saveNewFork(forked); err != nil {
 		return nil, fmt.Errorf("save forked session: %w", err)
 	}
 
@@ -124,72 +137,58 @@ func ForkAtEvent(sessionID string, seqCutoff uint64) (*Session, error) {
 // finds the longest valid prefix, truncates, and rewrites the file atomically.
 // Returns the number of events pruned (0 = no repair needed).
 func RepairJournal(sessionID string) (int, error) {
-	path := jsonlPathFor(sessionID)
-	f, err := os.Open(path) // #nosec G304 -- path built from sessionsDir()+session ID
+	if err := ValidateID(sessionID); err != nil {
+		return 0, err
+	}
+	if UsesGenerationStorage() {
+		_, err := Load(sessionID)
+		if errors.Is(err, ErrNotFound) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	sqlite, err := SQLiteEnabled()
 	if err != nil {
+		return 0, err
+	}
+	var s *Session
+	if sqlite {
+		ctx := context.Background()
+		db, err := openSessionDB(ctx, sessionsDir())
+		if err != nil {
+			return 0, err
+		}
+		defer func() { _ = db.Close() }()
+		s, err = loadSQLiteSnapshot(ctx, db, sessionID, false)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return 0, err
+		}
+		if errors.Is(err, ErrNotFound) {
+			return 0, nil
+		}
+	}
+	if s == nil {
+		path := jsonlPathFor(sessionID)
+		if _, err := os.Stat(path + ".zstd"); err == nil {
+			path += ".zstd"
+		}
+		s, err = readJSONLFile(path, sessionID, false)
 		if errors.Is(err, os.ErrNotExist) {
 			return 0, nil
 		}
-		return 0, fmt.Errorf("repair session: open file: %w", err)
+		if err != nil {
+			return 0, err
+		}
 	}
-	defer func() { _ = f.Close() }()
-
-	// Read raw events without validation (scanJSONLLines already tolerates
-	// per-line corruption by skipping bad lines, but unknown types or
-	// invalid payloads pass through to the events slice).
-	meta, _, events, err := scanJSONLLines(f, sessionID)
-	if err != nil {
-		return 0, fmt.Errorf("repair session: scan: %w", err)
-	}
-
-	if len(events) == 0 {
-		return 0, nil // nothing to repair
-	}
-
-	// If the spine validates structurally and relationally, no repair needed.
-	if decoded, err := eventlog.DecodeWire(events); err == nil {
+	if decoded, err := eventlog.DecodeWire(s.Events); err == nil {
 		if rerr := eventlog.ValidateRelations(decoded); rerr != nil {
 			slog.Warn("session: relational invariant violation during repair", "session", sessionID, "err", rerr)
-			// Log only — structural validity is the hard gate; relational
-			// violations are best-effort warnings so we don't refuse to load
-			// valid-but-relationally-inconsistent legacy logs.
 		}
 		return 0, nil
 	}
-
-	// Find the last valid prefix; DecodeWire validates the entire slice,
-	// so we progressively truncate until valid.
-	lastValid := findLastValidPrefix(events)
-	pruned := len(events) - lastValid
-
-	// Truncate the in-memory events and persist.
-	repaired := make([]eventlog.WireEvent, lastValid)
-	copy(repaired, events[:lastValid])
-
-	// Reload the full session metadata and messages, replace events, and save.
-	// We can't use Load() because it would have rejected the corrupt spine.
-	s, err := loadJSONLFile(path, sessionID)
-	if err != nil {
-		// Load failed because of the corrupt spine; we'll rebuild from raw.
-		s = &Session{
-			ID:       sessionID,
-			Messages: nil,
-			Events:   repaired,
-		}
-		if meta != nil {
-			s.Model = asString(meta["model"])
-			s.Provider = asString(meta["provider"])
-			s.Agent = asString(meta["agent"])
-			s.CWD = asString(meta["cwd"])
-			s.Name = asString(meta["name"])
-			if v, ok := meta["created_at"].(string); ok {
-				s.CreatedAt, _ = time.Parse(time.RFC3339, v)
-			}
-		}
-	} else {
-		s.Events = repaired
-	}
-	s.UpdatedAt = time.Now()
+	lastValid := findLastValidPrefix(s.Events)
+	pruned := len(s.Events) - lastValid
+	s.Events = s.Events[:lastValid]
 
 	if err := Save(s); err != nil {
 		return 0, fmt.Errorf("save repaired session: %w", err)
@@ -270,8 +269,42 @@ func findLastValidPrefix(events []eventlog.WireEvent) int {
 	return 0
 }
 
-func generateForkID() string {
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	return fmt.Sprintf("%x", b)
+// ForkSnapshotAs creates a separately resumable, named child from the
+// complete recovered snapshot without consuming the source's writer revision.
+func ForkSnapshotAs(original *Session, id string) (*Session, error) {
+	if original == nil || original.ID == id {
+		return nil, errors.New("fork requires a source session and a different destination ID")
+	}
+	child := &Session{
+		ID: id, Model: original.Model, Provider: original.Provider, Agent: original.Agent,
+		WorkMode: original.WorkMode, SpentUSD: original.SpentUSD, CWD: original.CWD,
+		Name: fmt.Sprintf("fork of %s", original.ID), Messages: original.Messages, Events: original.Events,
+		generationChunksDir: original.generationChunksDir,
+	}
+	if err := saveNewFork(child); err != nil {
+		return nil, err
+	}
+	return child, nil
+}
+
+func saveNewFork(child *Session) error {
+	writer, err := AcquireLock(child.ID)
+	if err != nil {
+		return err
+	}
+	defer writer.Release()
+	if UsesGenerationStorage() {
+		if err := prepareSessionForSave(child); err != nil {
+			return err
+		}
+		// The empty base also guards against claiming a tombstoned ID or
+		// concurrent publication by a non-locking store writer.
+		return writeGeneration(context.Background(), sessionsDir(), child.ID, child, false, generationState{})
+	}
+	if _, err := Load(child.ID); err == nil {
+		return fmt.Errorf("fork destination %q already exists", child.ID)
+	} else if !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return Save(child)
 }

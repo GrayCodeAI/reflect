@@ -18,16 +18,21 @@ type sessionSaveResultMsg struct {
 	err error
 }
 
+func (m *chatModel) sessionSnapshot() sessionfeature.Snapshot {
+	return sessionfeature.Snapshot{
+		ID: m.sessionID, Model: m.session.Model(), Provider: m.session.Provider(),
+		WorkMode: string(m.session.WorkMode()), SpentUSD: m.session.SpentUSD(),
+		Messages: m.session.RawMessages(), Events: m.session.JournalWire(), Created: time.Now(), Arc: m.session.Arc(),
+	}
+}
+
 // saveSession persists the current session to disk.
 func (m *chatModel) saveSession() {
-	raw := m.session.RawMessages()
-	if len(raw) == 0 {
+	snapshot := m.sessionSnapshot()
+	if len(snapshot.Messages) == 0 {
 		return
 	}
-	err := sessionfeature.Save(sessionfeature.Snapshot{
-		ID: m.sessionID, Model: m.session.Model(), Provider: m.session.Provider(),
-		Messages: raw, Events: m.session.JournalWire(), Created: time.Now(), Arc: m.session.Arc(),
-	})
+	err := sessionfeature.Save(snapshot)
 	// On successful save, WAL is no longer needed (session file has everything)
 	if err == nil && m.wal != nil {
 		if removeErr := m.wal.Remove(); removeErr != nil {
@@ -49,21 +54,13 @@ func (m *chatModel) saveSessionCmd() tea.Cmd {
 	if m == nil || m.session == nil || m.sessionID == "" {
 		return nil
 	}
-	raw := m.session.RawMessages()
-	if len(raw) == 0 {
+	snapshot := m.sessionSnapshot()
+	if len(snapshot.Messages) == 0 {
 		return nil
 	}
-	id, modelName, provider := m.sessionID, m.session.Model(), m.session.Provider()
-	createdAt := time.Now()
 	seq := m.walSeq
-	arc := m.session.Arc()
-	events := m.session.JournalWire()
 	return func() tea.Msg {
-		err := sessionfeature.Save(sessionfeature.Snapshot{
-			ID: id, Model: modelName, Provider: provider,
-			Messages: raw, Events: events, Created: createdAt, Arc: arc,
-		})
-		return sessionSaveResultMsg{id: id, seq: seq, err: err}
+		return sessionSaveResultMsg{id: snapshot.ID, seq: seq, err: sessionfeature.Save(snapshot)}
 	}
 }
 
@@ -190,7 +187,7 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 
 	case "/fork":
 		// If convodag is active, fork from the current head node
-		if m.session.Persistence().Graph() != nil {
+		if m.session.Persistence().Graph() != nil && !session.UsesGenerationStorage() {
 			headID := m.session.ConvoHead()
 			if headID == "" {
 				m.messages = append(m.messages, displayMsg{role: "error", content: "No conversation to fork from."})
@@ -212,12 +209,18 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 			m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Forked at %s → new branch %s\nYou can now take a different approach. Use /branches to see all branches.", shortHead, shortFork)})
 			return m, nil
 		}
-		// Fallback: legacy session fork
+		// Generation storage gives the branch an independent durable session.
 		atIndex := len(m.session.RawMessages()) - 1
 		atIndex = sessionfeature.ParseForkIndex(parts[1:], atIndex)
 		if atIndex < 0 {
 			m.messages = append(m.messages, displayMsg{role: "error", content: "No messages to fork from."})
 			return m, nil
+		}
+		if session.UsesGenerationStorage() {
+			if err := sessionfeature.Save(m.sessionSnapshot()); err != nil {
+				m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
+				return m, nil
+			}
 		}
 		forked, err := sessionfeature.ForkAtMessage(m.sessionID, atIndex)
 		if err != nil {

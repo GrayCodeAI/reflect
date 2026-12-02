@@ -82,6 +82,12 @@ test: ## Run unit tests.
 test-race: ## Run unit tests with the race detector.
 	go test ./... -race -count=1 -timeout=300s
 
+.PHONY: test-sdk
+test-sdk: build ## Exercise the Go, Python and TypeScript SDKs against offline Reflect.
+	go test -count=1 ./sdk
+	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=sdk/python REFLECT_BIN="$(CURDIR)/bin/$(NAME)" python3 -m unittest discover -s sdk/python/tests -v
+	REFLECT_BIN="$(CURDIR)/bin/$(NAME)" node sdk/typescript/test.mjs
+
 test-10x: ## Run tests 10 times to surface flakes.
 	go test ./... -race -count=10 -timeout=600s
 

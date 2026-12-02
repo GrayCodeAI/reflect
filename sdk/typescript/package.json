@@ -1,0 +1,15 @@
+{
+  "name": "@graycodeai/reflect-sdk",
+  "version": "0.1.0",
+  "description": "TypeScript and JavaScript stdio client for Reflect",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.mts",
+      "import": "./index.mjs"
+    }
+  },
+  "files": ["index.mjs", "index.d.mts", "README.md"],
+  "engines": {"node": ">=20"},
+  "license": "MIT"
+}

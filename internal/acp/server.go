@@ -59,7 +59,8 @@ type rpcError struct {
 
 // Server is an ACP server bound to a single stdio peer.
 type Server struct {
-	factory SessionFactory
+	factory          SessionFactory
+	workspaceFactory WorkspaceFactory
 
 	// store is the durable attachment service for inline image admission.
 	// When nil, image prompt content is rejected as not advertised.
@@ -75,14 +76,17 @@ type Server struct {
 	order []string
 	seq   int
 
-	writeMu sync.Mutex
-	w       io.Writer
+	writeMu   sync.Mutex
+	w         io.Writer
+	stopServe context.CancelFunc
 
 	handlers sync.WaitGroup
 
-	pendMu    sync.Mutex
-	pending   map[int]chan rpcMessage
-	nextReqID int
+	pendMu       sync.Mutex
+	pending      map[int]chan rpcMessage
+	nextReqID    int
+	disconnected chan struct{}
+	watchers     chan struct{}
 }
 
 // maxACPSessions bounds how many sessions are kept alive at once. ACP is a
@@ -91,16 +95,22 @@ type Server struct {
 const maxACPSessions = 64
 
 type acpSession struct {
-	sess   *engine.Session
-	cancel context.CancelFunc
+	sess     *engine.Session
+	cancel   context.CancelFunc
+	turnDone <-chan struct{}
+	retired  chan struct{}
+	lock     *session.LockFile
+	record   *session.Session
 }
 
 // NewServer creates an ACP server that builds sessions via factory.
 func NewServer(factory SessionFactory) *Server {
 	return &Server{
-		factory:  factory,
-		sessions: make(map[string]*acpSession),
-		pending:  make(map[int]chan rpcMessage),
+		factory:      factory,
+		sessions:     make(map[string]*acpSession),
+		pending:      make(map[int]chan rpcMessage),
+		disconnected: make(chan struct{}),
+		watchers:     make(chan struct{}, maxACPSessions),
 	}
 }
 
@@ -120,22 +130,39 @@ func (s *Server) ServeStdio(ctx context.Context) error {
 // Serve runs the ACP server reading from r and writing to w. Each inbound
 // request is dispatched on its own goroutine so the read loop stays free to
 // receive responses to server-initiated requests (e.g. permission prompts)
-// while a prompt is streaming.
+// while a prompt is streaming. On cancellation, closable stream endpoints
+// are closed so a blocked read or write cannot hold session leases.
 func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
-	s.w = w
-	defer s.teardown() // release every session on disconnect (H11)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s.w, s.stopServe = w, cancel
+	stop := context.AfterFunc(ctx, func() {
+		if closer, ok := r.(io.Closer); ok {
+			_ = closer.Close()
+		}
+		if closer, ok := w.(io.Closer); ok {
+			_ = closer.Close()
+		}
+	})
+	defer stop()
+	defer func() {
+		close(s.disconnected)
+		s.handlers.Wait()
+		s.teardown()
+	}()
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 1024*1024), 8*1024*1024)
 
 	for {
 		select {
 		case <-ctx.Done():
-			s.handlers.Wait()
 			return ctx.Err()
 		default:
 		}
 		if !scanner.Scan() {
-			s.handlers.Wait() // let in-flight handlers finish writing
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if err := scanner.Err(); err != nil {
 				return fmt.Errorf("acp: read error: %w", err)
 			}
@@ -164,11 +191,11 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 		// inline, which also preserves request ordering (e.g. session/new before
 		// a session/prompt that references it).
 		if msg.Method == "session/prompt" {
-			s.handlers.Add(1)
-			go func(m rpcMessage) {
-				defer s.handlers.Done()
-				s.handle(ctx, m)
-			}(msg)
+			// Reserve the session before reading cancel or another prompt.
+			run := s.beginPrompt(ctx, msg)
+			if run != nil {
+				s.handlers.Go(run)
+			}
 		} else {
 			s.handle(ctx, msg)
 		}
@@ -208,6 +235,22 @@ func (s *Server) handle(ctx context.Context, msg rpcMessage) {
 		s.handleSessionList(msg)
 	case "session/setMode":
 		s.handleSetMode(msg)
+	case "session/close":
+		s.handleCloseSession(msg)
+	case "session/watchEvents":
+		select {
+		case s.watchers <- struct{}{}:
+			s.handlers.Go(func() {
+				defer func() { <-s.watchers }()
+				s.handleWatchEvents(ctx, msg)
+			})
+		default:
+			s.writeError(msg.ID, errCodeInvalidRequest, "too many pending journal reads")
+		}
+	case "session/events":
+		s.handleEvents(msg)
+	case "session/setWorkspace":
+		s.handleSetWorkspace(msg)
 	case "session/status":
 		s.handleStatus(msg)
 	case "session/prompt":
@@ -238,8 +281,21 @@ func (s *Server) handleSetMode(msg rpcMessage) {
 		s.writeError(msg.ID, errCodeInvalidParams, "unknown sessionId")
 		return
 	}
+	s.mu.Lock()
+	busy := as.cancel != nil
+	s.mu.Unlock()
+	if busy {
+		s.writeError(msg.ID, errCodeInvalidParams, "session has an active prompt")
+		return
+	}
+	oldMode := as.sess.WorkMode()
 	if err := as.sess.SetWorkMode(engine.WorkMode(p.Mode)); err != nil {
 		s.writeError(msg.ID, errCodeInvalidParams, err.Error())
+		return
+	}
+	if err := as.persist(); err != nil {
+		_ = as.sess.SetWorkMode(oldMode)
+		s.writeError(msg.ID, errCodeInternal, "save session mode: "+err.Error())
 		return
 	}
 	s.reply(msg.ID, map[string]any{
@@ -266,7 +322,7 @@ func (s *Server) handleStatus(msg rpcMessage) {
 	}
 	snapshot := statussnapshot.New()
 	snapshot.SessionID = p.SessionID
-	snapshot.Workspace = statussnapshot.Workspace()
+	snapshot.Workspace = as.sess.WorkingDir()
 	snapshot.Provider = as.sess.Provider()
 	snapshot.Model = as.sess.Model()
 	snapshot.Permission.SecretRedacted = true
@@ -274,17 +330,16 @@ func (s *Server) handleStatus(msg rpcMessage) {
 	snapshot.Skills.State = "session_visible"
 	if entries, err := session.List(); err == nil {
 		for _, entry := range entries {
-			child, loadErr := session.Load(entry.ID)
-			if loadErr != nil || child == nil || child.ParentSessionID != p.SessionID {
+			if entry.ParentSessionID != p.SessionID {
 				continue
 			}
 			state := "persisted"
-			if child.UpdatedAt.After(time.Now().Add(-5 * time.Minute)) {
+			if s.lookupSession(entry.ID) != nil {
 				state = "active"
 			}
 			snapshot.Subagents = append(snapshot.Subagents, statussnapshot.SubagentStatus{
-				ID: child.ID, ParentID: child.ParentSessionID, State: state,
-				Model: child.Model, Mode: child.Name, Workspace: child.CWD,
+				ID: entry.ID, ParentID: entry.ParentSessionID, State: state,
+				Model: entry.Model, Mode: entry.Name, Workspace: entry.CWD,
 			})
 		}
 	}
@@ -294,6 +349,9 @@ func (s *Server) handleStatus(msg rpcMessage) {
 		"autoCommit": as.sess.AutoCommit(),
 		"messages":   as.sess.MessageCount(),
 		"snapshot":   snapshot,
+		"cwd":        snapshot.Workspace,
+		"model":      snapshot.Model,
+		"provider":   snapshot.Provider,
 	})
 }
 
@@ -305,26 +363,43 @@ func (s *Server) lookupSession(id string) *acpSession {
 }
 
 func (s *Server) handleSessionNew(msg rpcMessage) {
-	sess, err := s.factory()
+	var p workspaceParams
+	if len(msg.Params) != 0 && json.Unmarshal(msg.Params, &p) != nil {
+		s.writeError(msg.ID, errCodeInvalidParams, "invalid workspace parameters")
+		return
+	}
+	sess, err := s.buildSession(p.CWD)
 	if err != nil {
 		s.writeError(msg.ID, errCodeInternal, "session creation failed: "+err.Error())
 		return
 	}
-
-	s.mu.Lock()
-	if len(s.sessions) >= maxACPSessions {
-		s.evictOldestLocked()
+	id := s.newID()
+	var record *session.Session
+	if s.workspaceFactory != nil {
+		record = &session.Session{ID: id}
 	}
-	s.seq++
-	id := fmt.Sprintf("sess_%d", s.seq)
-	s.sessions[id] = &acpSession{sess: sess}
-	s.order = append(s.order, id)
-	s.mu.Unlock()
-
-	// Route tool-permission prompts to the client for this session.
-	sess.SetPermissionFn(s.permissionFnFor(id))
-	// Default product modes for IDE-driven sessions (same as chat).
-	_ = sess.SetWorkMode(engine.WorkModeAct)
+	as := s.bindSession(id, sess, record)
+	if record != nil {
+		as.lock, err = lockSession(id)
+		if err != nil {
+			s.writeError(msg.ID, errCodeInternal, err.Error())
+			return
+		}
+	}
+	if err := s.register(id, as); err != nil {
+		as.lock.Release()
+		s.writeError(msg.ID, errCodeInternal, err.Error())
+		return
+	}
+	if err := as.persist(); err != nil {
+		s.mu.Lock()
+		delete(s.sessions, id)
+		as.lock.Release()
+		s.order = s.order[:len(s.order)-1]
+		s.mu.Unlock()
+		s.writeError(msg.ID, errCodeInternal, "save session: "+err.Error())
+		return
+	}
 
 	s.reply(msg.ID, map[string]any{
 		"sessionId": id,
@@ -347,6 +422,21 @@ func (s *Server) handleSessionLoad(msg rpcMessage) {
 		return
 	}
 
+	if as := s.lookupSession(p.SessionID); as != nil {
+		s.replyLoaded(msg.ID, p.SessionID, as.sess)
+		return
+	}
+	var lock *session.LockFile
+	if s.workspaceFactory != nil {
+		l, err := lockSession(p.SessionID)
+		if err != nil {
+			s.writeError(msg.ID, errCodeInvalidParams, err.Error())
+			return
+		}
+		lock = l
+		defer func() { lock.Release() }()
+	}
+
 	// 1. Load persisted session
 	persisted, err := session.Load(p.SessionID)
 	if err != nil {
@@ -354,40 +444,42 @@ func (s *Server) handleSessionLoad(msg rpcMessage) {
 		return
 	}
 
-	// 2. Build new engine session
-	sess, err := s.factory()
+	sess, err := s.buildSession(persisted.CWD)
 	if err != nil {
 		s.writeError(msg.ID, errCodeInternal, "failed to construct session: "+err.Error())
 		return
 	}
-
-	// 3. Populate messages
-	for _, m := range persisted.Messages {
-		sess.Persistence().AddMessage(m.Role, m.Content)
+	sess.RestoreSpendUSD(persisted.SpentUSD)
+	if persisted.WorkMode != "" {
+		if err := sess.SetWorkMode(engine.WorkMode(persisted.WorkMode)); err != nil {
+			s.writeError(msg.ID, errCodeInvalidParams, "invalid saved work mode: "+err.Error())
+			return
+		}
+	}
+	if err := sess.RestoreConversation(session.ToRuntimeMessages(persisted.Messages), persisted.Events); err != nil {
+		s.writeError(msg.ID, errCodeInternal, "restore session: "+err.Error())
+		return
+	}
+	var record *session.Session
+	if s.workspaceFactory != nil {
+		record = persisted
+	}
+	as := s.bindSession(p.SessionID, sess, record)
+	as.lock = lock
+	if err := s.register(p.SessionID, as); err != nil {
+		s.writeError(msg.ID, errCodeInvalidParams, err.Error())
+		return
 	}
 
-	// 4. Register in active sessions
-	s.mu.Lock()
-	if len(s.sessions) >= maxACPSessions {
-		s.evictOldestLocked()
-	}
-	s.sessions[p.SessionID] = &acpSession{sess: sess}
-	s.order = append(s.order, p.SessionID)
-	s.mu.Unlock()
+	lock = nil // the mounted session owns the lease
+	s.replyLoaded(msg.ID, p.SessionID, sess)
+}
 
-	// Route tool-permission prompts to the client for this session.
-	sess.SetPermissionFn(s.permissionFnFor(p.SessionID))
-	_ = sess.SetWorkMode(engine.WorkModeAct)
-
-	s.reply(msg.ID, map[string]any{
-		"sessionId": p.SessionID,
-		"model":     persisted.Model,
-		"modes": map[string]any{
-			"availableModes": []string{"plan", "act", "review"},
-			"currentModeId":  string(sess.WorkMode()),
-		},
-		"messageCount": len(persisted.Messages),
-		"status":       "ready",
+func (s *Server) replyLoaded(id json.RawMessage, sessionID string, sess *engine.Session) {
+	s.reply(id, map[string]any{
+		"sessionId": sessionID, "model": sess.Model(),
+		"modes":        map[string]any{"availableModes": []string{"plan", "act", "review"}, "currentModeId": string(sess.WorkMode())},
+		"messageCount": sess.MessageCount(), "status": "ready",
 	})
 }
 
@@ -398,16 +490,10 @@ func (s *Server) handleSessionList(msg rpcMessage) {
 		return
 	}
 
-	type sessionSummary struct {
-		ID        string `json:"id"`
-		Preview   string `json:"preview,omitempty"`
-		CWD       string `json:"cwd,omitempty"`
-		UpdatedAt string `json:"updatedAt,omitempty"`
-	}
-
-	summaries := make([]sessionSummary, 0, len(list))
+	summaries := make([]SessionSummary, 0, len(list))
 	for _, e := range list {
-		summaries = append(summaries, sessionSummary{
+		summaries = append(summaries, SessionSummary{
+			Name:      e.Name,
 			ID:        e.ID,
 			Preview:   e.Preview,
 			CWD:       e.CWD,
@@ -420,22 +506,6 @@ func (s *Server) handleSessionList(msg rpcMessage) {
 	})
 }
 
-// evictOldestLocked removes the oldest session to keep memory bounded; the
-// caller must hold s.mu. Any in-flight prompt is cancelled first.
-func (s *Server) evictOldestLocked() {
-	for len(s.order) > 0 {
-		oldest := s.order[0]
-		s.order = s.order[1:]
-		if as, ok := s.sessions[oldest]; ok {
-			delete(s.sessions, oldest)
-			if as != nil && as.cancel != nil {
-				as.cancel()
-			}
-			return
-		}
-	}
-}
-
 // teardown cancels and releases every session. It is called when Serve exits
 // (disconnect or context cancellation).
 func (s *Server) teardown() {
@@ -445,6 +515,8 @@ func (s *Server) teardown() {
 		if as != nil && as.cancel != nil {
 			as.cancel()
 		}
+		as.retire()
+		as.lock.Release()
 		delete(s.sessions, id)
 	}
 	s.order = nil
@@ -456,25 +528,48 @@ type promptParams struct {
 }
 
 func (s *Server) handlePrompt(ctx context.Context, msg rpcMessage) {
+	if run := s.beginPrompt(ctx, msg); run != nil {
+		run()
+	}
+}
+
+func (s *Server) beginPrompt(ctx context.Context, msg rpcMessage) func() {
 	var p promptParams
 	if err := json.Unmarshal(msg.Params, &p); err != nil {
 		s.writeError(msg.ID, errCodeInvalidParams, "invalid params")
-		return
+		return nil
 	}
 	s.mu.Lock()
-	as, ok := s.sessions[p.SessionID]
-	s.mu.Unlock()
-	if !ok {
-		s.writeError(msg.ID, errCodeInvalidParams, "unknown sessionId")
-		return
+	as := s.sessions[p.SessionID]
+	if as == nil || as.cancel != nil {
+		s.mu.Unlock()
+		if as == nil {
+			s.writeError(msg.ID, errCodeInvalidParams, "unknown sessionId")
+		} else {
+			s.writeError(msg.ID, errCodeInvalidParams, "session has an active prompt")
+		}
+		return nil
 	}
-
 	turnCtx, cancel := context.WithCancel(ctx)
-	s.mu.Lock()
 	as.cancel = cancel
+	as.turnDone = turnCtx.Done()
 	s.mu.Unlock()
-	defer cancel()
+	return func() {
+		defer cancel()
+		code, message, reason := s.runPrompt(turnCtx, as, p)
+		s.mu.Lock()
+		as.cancel = nil
+		as.turnDone = nil
+		s.mu.Unlock()
+		if code != 0 {
+			s.writeError(msg.ID, code, message)
+			return
+		}
+		s.reply(msg.ID, map[string]any{"stopReason": reason})
+	}
+}
 
+func (s *Server) runPrompt(turnCtx context.Context, as *acpSession, p promptParams) (int, string, string) {
 	// Admit the untrusted prompt into durable, ordered core content before
 	// any user message is queued. Images are validated and durably committed
 	// to the store first; the session spine is appended only after admission
@@ -486,11 +581,9 @@ func (s *Server) handlePrompt(ctx context.Context, msg rpcMessage) {
 			if ce.Kind == FailureInvalid {
 				code = errCodeInvalidParams
 			}
-			s.writeError(msg.ID, code, ce.Msg)
-			return
+			return code, ce.Msg, ""
 		}
-		s.writeError(msg.ID, errCodeInternal, "prompt admission failed: "+err.Error())
-		return
+		return errCodeInternal, "prompt admission failed: " + err.Error(), ""
 	}
 
 	// Append admitted content to the session spine. Consecutive text blocks
@@ -513,8 +606,7 @@ func (s *Server) handlePrompt(ctx context.Context, msg rpcMessage) {
 			flushText()
 			stored, rerr := s.store.ReadImage(turnCtx, *block.Attachment)
 			if rerr != nil {
-				s.writeError(msg.ID, errCodeInternal, "prompt image unavailable: "+rerr.Error())
-				return
+				return errCodeInternal, "prompt image unavailable: " + rerr.Error(), ""
 			}
 			as.sess.AddUserWithAttachment("", base64.StdEncoding.EncodeToString(stored.Data), string(stored.Ref.MediaType))
 		}
@@ -523,8 +615,7 @@ func (s *Server) handlePrompt(ctx context.Context, msg rpcMessage) {
 
 	events, err := as.sess.Stream(turnCtx)
 	if err != nil {
-		s.writeError(msg.ID, errCodeInternal, "stream failed: "+err.Error())
-		return
+		return errCodeInternal, "stream failed: " + err.Error(), ""
 	}
 
 	stopReason := "end_turn"
@@ -571,7 +662,15 @@ func (s *Server) handlePrompt(ctx context.Context, msg rpcMessage) {
 		stopReason = "cancelled"
 	}
 
-	s.reply(msg.ID, map[string]any{"stopReason": stopReason})
+	if stopReason == "end_turn" && as.record != nil && as.record.Name == "" {
+		if title, titleErr := as.sess.GenerateTitle(turnCtx); titleErr == nil {
+			as.record.Name = title
+		}
+	}
+	if err := as.persist(); err != nil {
+		return errCodeInternal, "save session: " + err.Error(), ""
+	}
+	return 0, "", stopReason
 }
 
 type cancelParams struct {
@@ -596,6 +695,8 @@ func (s *Server) permissionFnFor(sessionID string) func(safety.PermissionRequest
 	return func(req safety.PermissionRequest) {
 		params := map[string]any{
 			"sessionId": sessionID,
+			"toolName":  req.ToolName,
+			"identity":  req.Identity,
 			"toolCall": map[string]any{
 				"toolCallId": req.ToolID,
 				"title":      req.Summary,
@@ -605,7 +706,7 @@ func (s *Server) permissionFnFor(sessionID string) func(safety.PermissionRequest
 				map[string]any{"optionId": "reject", "name": "Reject", "kind": "reject_once"},
 			},
 		}
-		allowed := s.requestPermission(params)
+		allowed := s.requestPermission(req.Context, params)
 		if req.Response != nil {
 			req.Response <- allowed
 		}
@@ -621,8 +722,8 @@ type permissionResult struct {
 
 // requestPermission issues a server->client session/request_permission request
 // and blocks for the reply. Returns true only on an explicit "allow" selection.
-func (s *Server) requestPermission(params map[string]any) bool {
-	resp, ok := s.call("session/request_permission", params, 5*time.Minute)
+func (s *Server) requestPermission(ctx context.Context, params map[string]any) bool {
+	resp, ok := s.callContext(ctx, "session/request_permission", params, 5*time.Minute)
 	if !ok || resp.Error != nil || resp.Result == nil {
 		return false
 	}
@@ -634,7 +735,14 @@ func (s *Server) requestPermission(params map[string]any) bool {
 }
 
 // call sends a server-initiated JSON-RPC request and waits for the response.
-func (s *Server) call(method string, params any, timeout time.Duration) (rpcMessage, bool) {
+func (s *Server) callContext(ctx context.Context, method string, params any, timeout time.Duration) (rpcMessage, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return rpcMessage{}, false
+	}
+	turnDone := s.turnDone(params)
 	s.pendMu.Lock()
 	s.nextReqID++
 	id := s.nextReqID
@@ -653,7 +761,13 @@ func (s *Server) call(method string, params any, timeout time.Duration) (rpcMess
 
 	select {
 	case resp := <-ch:
-		return resp, true
+		return resp, ctx.Err() == nil
+	case <-ctx.Done():
+		return rpcMessage{}, false
+	case <-turnDone:
+		return rpcMessage{}, false
+	case <-s.disconnected:
+		return rpcMessage{}, false
 	case <-time.After(timeout):
 		return rpcMessage{}, false
 	}
@@ -668,7 +782,10 @@ func (s *Server) routeResponse(msg rpcMessage) {
 	ch, ok := s.pending[id]
 	s.pendMu.Unlock()
 	if ok {
-		ch <- msg
+		select {
+		case ch <- msg:
+		default:
+		}
 	}
 }
 
@@ -700,7 +817,9 @@ func (s *Server) writeMessage(m rpcMessage) {
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, _ = s.w.Write(append(b, '\n'))
+	if _, err := s.w.Write(append(b, '\n')); err != nil && s.stopServe != nil {
+		s.stopServe()
+	}
 }
 
 func mustRaw(v any) json.RawMessage {

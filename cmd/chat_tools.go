@@ -189,6 +189,16 @@ func registryForWorkspace(plan profile.Plan, settings reflectconfig.Settings, cw
 	candidates := make([]tool.Tool, 0, len(plugins))
 	native := make(map[string]nativeToolPlugin)
 	reserved := make(map[string]bool)
+	runCode := tool.RunCodeTool{}
+	reserveToolNames(reserved, runCode)
+	if plan.Choice("program") == "program.wasm" {
+		runCode, err := programTool(plan.Config("program"))
+		if err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, runCode)
+		native[runCode.Name()] = nativeToolPlugin{tool: runCode, eager: true}
+	}
 	for _, p := range plugins {
 		reserveToolNames(reserved, p.tool)
 		if !p.enabled(plan) {
@@ -247,6 +257,13 @@ func registryForWorkspace(plan profile.Plan, settings reflectconfig.Settings, cw
 	var visible []string
 	for i, t := range selected {
 		p := native[t.Name()]
+		if _, ok := t.(tool.BashTool); ok {
+			bash, err := profileShell(plan)
+			if err != nil {
+				return nil, err
+			}
+			selected[i] = bash
+		}
 		if p.start != nil {
 			selected[i] = p.start(cwd)
 		}

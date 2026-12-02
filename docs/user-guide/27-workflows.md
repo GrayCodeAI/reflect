@@ -46,3 +46,11 @@ Install skills through the registry, audit them before activation, and keep
 large references in `references/` rather than bloating `SKILL.md`. Use learned
 preferences for style alignment only; never use them to override security or
 explicit project policy.
+
+## Browser workflow history
+
+In `reflect web` or its desktop window, open a saved conversation, expand **Session activity**, and choose **Refresh**. **Workflow runs** lists tool batches from the current session, newest first. Expand a turn to see each tool's status. Refresh during an active turn to read its current journal. After a restart the same view reads saved events. An incomplete entry means the recorded invocation has no terminal result.
+
+The native `Workflow` tool loads an ordered definition. Its returned steps appear as **Defined**. Tool calls that actually execute have their own recorded outcomes. Historical rows are read-only. Approval prompts and the **Stop** button operate on the live chat turn.
+
+The paired browser requests `GET /web/sessions/{id}/activity`. Each item in `workflows` contains the journal sequence of its first step, its status and an ordered list of steps. Turn numbers and start times are included when the session recorded them. Step summaries omit invocation arguments, prompts and raw output.

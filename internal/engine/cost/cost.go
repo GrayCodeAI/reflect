@@ -104,3 +104,11 @@ func (c *Cost) Summary() string {
 	s += fmt.Sprintf(" | Cost: $%.4f | Model: %s", c.TotalCostUSD, c.Model)
 	return s
 }
+
+// RestoreTotal restores previously charged spend on a newly mounted session.
+// Subsequent token charges use the currently selected model and prices.
+func (c *Cost) RestoreTotal(usd float64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.TotalCostUSD = usd
+}

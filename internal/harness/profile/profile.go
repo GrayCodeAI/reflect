@@ -18,6 +18,8 @@ import (
 type Slot struct {
 	ID, Kind, Plugin string
 	Optional         bool
+	// DefaultProvider gives a host-contributed default its validation and dependency contract.
+	DefaultProvider *Provider
 }
 
 // Provider describes another implementation of a slot's contract.
@@ -45,8 +47,9 @@ type Row struct {
 
 // Plan is immutable after resolution and can be shared by sessions.
 type Plan struct {
-	rows  []Row
-	index map[string]int
+	rows    []Row
+	index   map[string]int
+	presets presetCatalog
 }
 
 func (p Plan) Enabled(id string) bool { i, ok := p.index[id]; return ok && p.rows[i].Enabled }
@@ -83,10 +86,12 @@ type Binding struct {
 	Config  json.RawMessage `json:"config,omitempty"`
 }
 
-// Layer applies named bundles in order before its local bindings.
+// Layer applies bundles, then the selected presets, then its local bindings.
 type Layer struct {
-	Bundles []string  `json:"bundles,omitempty"`
-	Plugins []Binding `json:"plugins,omitempty"`
+	Bundles []string          `json:"bundles,omitempty"`
+	Presets map[string]Preset `json:"presets,omitempty"`
+	Use     []string          `json:"use,omitempty"`
+	Plugins []Binding         `json:"plugins,omitempty"`
 }
 
 func Decode(data []byte, out any) error {
@@ -104,7 +109,17 @@ func Decode(data []byte, out any) error {
 // Resolve checks identity, contract compatibility, required slots and all
 // provider configuration before returning the effective plugin tree.
 func Resolve(slots []Slot, alternatives []Provider, layers []Layer) (Plan, error) {
-	p := Plan{index: make(map[string]int)}
+	c, err := compose(layers)
+	if err != nil {
+		return Plan{}, err
+	}
+	return c.Resolve(slots, alternatives)
+}
+
+// Resolve validates the composed bindings and retains the invocation's named presets.
+func (c Composition) Resolve(slots []Slot, alternatives []Provider) (Plan, error) {
+	layers := c.Layers
+	p := Plan{index: make(map[string]int), presets: c.catalog}
 	providers := make(map[string]Provider)
 	hostNamespaces := make(map[string]bool)
 	for i, s := range slots {
@@ -117,7 +132,14 @@ func Resolve(slots []Slot, alternatives []Provider, layers []Layer) (Plan, error
 		if old, ok := providers[s.Plugin]; ok && old.Kind != s.Kind {
 			return Plan{}, fmt.Errorf("plugin %q has conflicting contracts", s.Plugin)
 		}
-		providers[s.Plugin] = Provider{Name: s.Plugin, Kind: s.Kind}
+		impl := Provider{Name: s.Plugin, Kind: s.Kind}
+		if s.DefaultProvider != nil {
+			impl = *s.DefaultProvider
+			if impl.Name != s.Plugin || impl.Kind != s.Kind {
+				return Plan{}, fmt.Errorf("default provider does not match slot %q", s.ID)
+			}
+		}
+		providers[s.Plugin] = impl
 		namespace, _, _ := strings.Cut(s.ID, ".")
 		hostNamespaces[strings.ToLower(namespace)] = true
 		p.index[s.ID] = i
@@ -211,7 +233,22 @@ func DecodeLayer(data []byte) (Layer, error) {
 // LoadLayers reads only the user's harness directory and explicitly named
 // overlay files. A project cannot opt itself into a provider or a bundle.
 // Built-in templates are also patchable through profiles/<name>.json.
-func LoadLayers(home, name string, templates map[string]Layer, overlays []string, installed func(string) (Layer, error)) ([]Layer, error) {
+// Explicit preset selections apply after the profile and before home and CLI patches.
+func LoadLayers(home, name string, templates map[string]Layer, overlays []string, installed func(string) (Layer, error), selected ...string) ([]Layer, error) {
+	c, err := LoadComposition(home, name, templates, overlays, installed, selected...)
+	return c.Layers, err
+}
+
+// LoadComposition retains the named declarations alongside the concrete root layers.
+func LoadComposition(home, name string, templates map[string]Layer, overlays []string, installed func(string) (Layer, error), selected ...string) (Composition, error) {
+	layers, err := loadLayers(home, name, templates, overlays, installed, selected...)
+	if err != nil {
+		return Composition{}, err
+	}
+	return compose(layers)
+}
+
+func loadLayers(home, name string, templates map[string]Layer, overlays []string, installed func(string) (Layer, error), selected ...string) ([]Layer, error) {
 	if !namePattern.MatchString(name) || !filepath.IsLocal(name) {
 		return nil, fmt.Errorf("invalid profile name %q", name)
 	}
@@ -288,6 +325,9 @@ func LoadLayers(home, name string, templates map[string]Layer, overlays []string
 	}
 	if err := expand(layer, nil); err != nil {
 		return nil, err
+	}
+	if len(selected) != 0 {
+		layers = append(layers, Layer{Use: selected})
 	}
 	homePatch := filepath.Join(home, "patch.json")
 	for i, path := range append([]string{homePatch}, overlays...) {

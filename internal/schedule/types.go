@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"fmt"
 	"time"
 )
 
@@ -15,4 +16,9 @@ type Item struct {
 	UpdatedAt time.Time  `json:"updated_at"`
 	LastDueAt *time.Time `json:"last_due_at,omitempty"`
 	Deleted   bool       `json:"deleted"`
+}
+
+// Message renders the reminder text delivered to the conversation.
+func (item Item) Message() string {
+	return fmt.Sprintf("[Scheduled Reminder: %s]\n%s", item.ID, item.Prompt)
 }

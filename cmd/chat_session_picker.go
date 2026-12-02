@@ -139,7 +139,7 @@ func formatSessionEntry(e session.Entry, query string, maxWidth int) string {
 		idStr = idStr[:8]
 	}
 
-	preview := e.Preview
+	preview := e.Label()
 	if preview == "" {
 		preview = "(no messages)"
 	}

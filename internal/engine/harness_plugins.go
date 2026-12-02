@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"regexp"
 	"slices"
 
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
@@ -41,6 +43,18 @@ type ToolsContext struct{ Workspace string }
 // session. The host applies its CLI filter and external-tool permission policy.
 type ToolsProvider func(context.Context, ToolsContext) ([]tool.Tool, error)
 
+// ApplicationContext carries the arguments and streams of a profile's default application.
+type ApplicationContext struct {
+	Args           []string
+	Workspace      string
+	Stdin          io.Reader
+	Stdout, Stderr io.Writer
+	Config         json.RawMessage
+}
+
+// ApplicationProvider runs a product surface as the root entry point.
+type ApplicationProvider func(context.Context, ApplicationContext) error
+
 // JournalProvider owns session event log construction, restore, and export.
 // The live log is also used by permission, goal, and tool audit services.
 type JournalProvider interface {
@@ -48,15 +62,31 @@ type JournalProvider interface {
 	Export(*eventlog.Log) ([]eventlog.WireEvent, error)
 }
 
-// HarnessPlugin supplies exactly one native service implementation. Hosts can
-// add plugins to a single session without mutating a process-wide registry.
+// CommandPlugin adds a human-invoked CLI command. Its Run receives the
+// selected row configuration, arguments, workspace and standard streams.
+type CommandPlugin struct {
+	Name        string
+	Description string
+	Run         ApplicationProvider
+}
+
+var commandNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+
+// TitleProvider derives a title from a session's conversation.
+type TitleProvider func(context.Context, *Session) (string, error)
+
+// HarnessPlugin supplies exactly one native implementation.
 type HarnessPlugin struct {
-	Name    string
-	Model   func(ModelBinding) ModelBinding
-	Loop    TurnDriver
-	Journal JournalProvider
-	Prompt  PromptProvider
-	Tools   ToolsProvider
+	Shell       tool.ShellProvider
+	Command     *CommandPlugin
+	Title       TitleProvider
+	Application ApplicationProvider
+	Name        string
+	Model       func(ModelBinding) ModelBinding
+	Loop        TurnDriver
+	Journal     JournalProvider
+	Prompt      PromptProvider
+	Tools       ToolsProvider
 	// Service supplies a named capability declared by a profile row.
 	Service services.Factory
 	// Requires names the profile rows available to Setup and Service.
@@ -70,6 +100,21 @@ type HarnessPlugin struct {
 
 func (p HarnessPlugin) kind() (string, error) {
 	var kinds []string
+	if p.Shell != nil {
+		kinds = append(kinds, "shell")
+	}
+	if p.Command != nil {
+		if !commandNamePattern.MatchString(p.Command.Name) || p.Command.Description == "" || p.Command.Run == nil {
+			return "", fmt.Errorf("native command provider %q must supply a command name, description and handler", p.Name)
+		}
+		kinds = append(kinds, "command."+p.Command.Name)
+	}
+	if p.Title != nil {
+		kinds = append(kinds, "title")
+	}
+	if p.Application != nil {
+		kinds = append(kinds, "application")
+	}
 	if p.Model != nil {
 		kinds = append(kinds, "model")
 	}
@@ -119,6 +164,8 @@ func (j memoryJournal) Export(log *eventlog.Log) ([]eventlog.WireEvent, error) {
 func hostModel(b ModelBinding) ModelBinding { return b }
 
 type harnessServices struct {
+	title       TitleProvider
+	chatOnly    bool
 	customModel bool
 	customTools bool
 	model       func(ModelBinding) ModelBinding
@@ -141,6 +188,8 @@ func chatDriver(ctx context.Context, s *Session, out chan<- StreamEvent) {
 }
 
 var builtinHarnessPlugins = []HarnessPlugin{
+	{Name: "title.journal", Title: func(_ context.Context, s *Session) (string, error) { return s.JournalTitle(), nil }},
+	{Name: "title.model", Title: generateTitleWithFallback},
 	{Name: "model.relay", Model: hostModel},
 	{Name: "model.offline", Model: func(ModelBinding) ModelBinding {
 		return ModelBinding{Client: OfflineChatClient(), Provider: "offline", Model: "diagnostic"}
@@ -151,8 +200,22 @@ var builtinHarnessPlugins = []HarnessPlugin{
 	{Name: "journal.transient", Journal: memoryJournal{transient: true}},
 }
 
+// ChildExecutionProvider resolves one explicitly selected model or turn loop.
+func ChildExecutionProvider(kind, name string, extra []HarnessPlugin) (HarnessPlugin, error) {
+	for _, plugin := range slices.Concat(builtinHarnessPlugins, extra) {
+		if plugin.Name == name {
+			actual, err := plugin.kind()
+			if err == nil && actual == kind && (kind == "loop" || kind == "model") {
+				return plugin, nil
+			}
+		}
+	}
+	return HarnessPlugin{}, fmt.Errorf("unknown child %s provider %q", kind, name)
+}
+
 func HarnessSlots() []profile.Slot {
 	return []profile.Slot{
+		{ID: "title", Kind: "title", Plugin: "title.journal"},
 		{ID: "model", Kind: "model", Plugin: "model.relay"},
 		{ID: "loop", Kind: "loop", Plugin: "loop.agent"},
 		{ID: "journal", Kind: "journal", Plugin: "journal.memory"},
@@ -161,7 +224,10 @@ func HarnessSlots() []profile.Slot {
 
 func HarnessAlternatives() []profile.Provider {
 	return []profile.Provider{
-		{Name: "model.offline", Kind: "model"}, {Name: "loop.chat", Kind: "loop"}, {Name: "journal.transient", Kind: "journal"},
+		{Name: "title.model", Kind: "title"},
+		{Name: "model.offline", Kind: "model"},
+		{Name: "loop.chat", Kind: "loop"},
+		{Name: "journal.transient", Kind: "journal"},
 	}
 }
 
@@ -196,11 +262,14 @@ func ApplyHarnessPlan(s *Session, plan profile.Plan, extra ...HarnessPlugin) err
 			return fmt.Errorf("harness: no native %s provider %q", slot.ID, name)
 		}
 		switch kind {
+		case "title":
+			mounted.title = p.Title
 		case "model":
 			mounted.model = p.Model
 			mounted.customModel = name != "model.relay"
 		case "loop":
 			mounted.driver = p.Loop
+			mounted.chatOnly = name == "loop.chat"
 		case "journal":
 			mounted.journal = p.Journal
 		}

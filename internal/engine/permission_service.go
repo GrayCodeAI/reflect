@@ -710,6 +710,16 @@ func (s *PermissionService) SetAllowedDirs(dirs []string) {
 // the underlying PermissionEngine — the same field CheckTool reads — rather
 // than a separate shadow field, so the change actually takes effect.
 func (s *PermissionService) SetAutonomy(level safety.AutonomyLevel) {
+	s.setAutonomy(level, true)
+}
+
+// SetBoundedAutonomy applies a host-selected tier, preserving restrictions on
+// individual operations. Personal overrides cannot grant more than this tier.
+func (s *PermissionService) SetBoundedAutonomy(level safety.AutonomyLevel) {
+	s.setAutonomy(level, false)
+}
+
+func (s *PermissionService) setAutonomy(level safety.AutonomyLevel, allowExtraGrants bool) {
 	if s == nil {
 		return
 	}
@@ -721,10 +731,15 @@ func (s *PermissionService) SetAutonomy(level safety.AutonomyLevel) {
 	s.perm.Autonomy = level
 	s.perm.AutonomyExplicit = true
 	s.perm.Revision++
-	// Rebuild profile from the new level, then re-apply overrides so the
-	// user's per-flag tweaks survive a tier change.
 	if s.perm.Profile != nil {
 		overrides := s.perm.Profile.Overrides()
+		if !allowExtraGrants {
+			for flag, granted := range overrides {
+				if granted {
+					delete(overrides, flag)
+				}
+			}
+		}
 		s.perm.Profile = safety.ProfileFromLevel(level)
 		s.perm.Profile.ApplyOverrides(overrides)
 	}

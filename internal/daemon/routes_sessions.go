@@ -4,13 +4,33 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/session"
-	"github.com/GrayCodeAI/reflect/internal/storage"
 )
+
+func listSavedSessions(w http.ResponseWriter) {
+	entries, err := session.List()
+	if err != nil {
+		slog.Error("list persisted sessions failed", "err", err)
+		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "session list failed"})
+		return
+	}
+	type summary struct {
+		Name      string    `json:"name,omitempty"`
+		ID        string    `json:"id"`
+		Preview   string    `json:"preview,omitempty"`
+		Model     string    `json:"model,omitempty"`
+		UpdatedAt time.Time `json:"updated_at"`
+	}
+	out := make([]summary, 0, len(entries))
+	for _, entry := range entries {
+		out = append(out, summary{ID: entry.ID, Name: entry.Name, Preview: entry.Preview, Model: entry.Model, UpdatedAt: entry.UpdatedAt})
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, out)
+}
 
 // handleGetSession handles GET /v1/sessions/{id} — get session detail.
 func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
@@ -116,6 +136,13 @@ func (s *Server) handleGetMessages(w http.ResponseWriter, r *http.Request) {
 			Role:    msg.Role,
 			Content: msg.Content,
 		}
+		if s.browser && s.browserImages != nil && msg.Role == "user" {
+			for index, src := range msg.Images {
+				if _, _, ok := splitStoredImage(src); ok {
+					mr.Images = append(mr.Images, index)
+				}
+			}
+		}
 		if len(msg.ToolUse) > 0 {
 			mr.ToolUse = msg.ToolUse
 		}
@@ -172,32 +199,13 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	lock.Lock()
 	defer lock.Unlock()
 
-	sessionsDir := storage.SessionsDir()
-	jsonlPath := filepath.Join(sessionsDir, id+".jsonl")
-	jsonPath := filepath.Join(sessionsDir, id+".json")
-
-	// Try to remove JSONL file first, then legacy JSON
-	removedAny := false
-	if err := os.Remove(jsonlPath); err == nil {
-		removedAny = true
-	} else if !errors.Is(err, os.ErrNotExist) {
-		slog.Error("delete persisted session failed", "err", err, "session_id", id, "format", "jsonl")
+	if err := session.Delete(id); err != nil {
+		if errors.Is(err, session.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, ErrorResponse{Error: "session not found", Code: "not_found"})
+			return
+		}
+		slog.Error("delete persisted session failed", "err", err, "session_id", id)
 		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "session deletion failed", Code: "session_delete_failed"})
-		return
-	}
-	if err := os.Remove(jsonPath); err == nil {
-		removedAny = true
-	} else if !errors.Is(err, os.ErrNotExist) {
-		slog.Error("delete persisted session failed", "err", err, "session_id", id, "format", "json")
-		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "session deletion failed", Code: "session_delete_failed"})
-		return
-	}
-
-	if !removedAny {
-		writeJSON(w, http.StatusNotFound, ErrorResponse{
-			Error: "session not found",
-			Code:  "not_found",
-		})
 		return
 	}
 

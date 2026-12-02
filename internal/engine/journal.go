@@ -160,6 +160,20 @@ func (s *PersistenceService) Reconstructible() error {
 	return nil
 }
 
+// SeedJournalMessages imports historical message-only sessions into the event
+// journal, retaining tool, image and text data before the first new event.
+func SeedJournalMessages(log *eventlog.Log, seed []types.RelayMessage) {
+	for _, msg := range seed {
+		kind := eventlog.UserMessage
+		if msg.Role == "assistant" {
+			kind = eventlog.AssistantMsg
+		} else if len(msg.ToolResults) != 0 || msg.Role == "tool_result" {
+			kind = eventlog.ToolResult
+		}
+		log.AppendSurface(kind, toJournalMessage(msg), "append", 0, 0, nil)
+	}
+}
+
 func toJournalMessage(m types.RelayMessage) eventlog.Message {
 	jm := eventlog.Message{
 		Role:     m.Role,

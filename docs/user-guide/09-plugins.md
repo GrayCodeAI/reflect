@@ -14,12 +14,16 @@ includes the arguments passed to command-based models. Changes to a profile take
 
 | Slot | Built-in implementations or controls |
 |------|--------------------------------------|
+| `application` | `app.cli` starts the normal CLI. `app.web`, `app.acp` and `app.headless` select the default entry point. Explicit subcommands still work. |
+| `shell` | `shell.settings` uses Reflect’s configured Bash backend. `shell.sandbox` accepts a `mode` and optional container `image`. `shell.e2b` runs each Bash call in a new hosted sandbox. A Go `Plugin.Shell` can supply its own foreground shell. |
+| `title` | `title.journal` derives the title from session history. `title.model` uses the selected model with a journal fallback. Run `reflect sessions title SESSION_ID` to save a new title. |
 | `model` | `model.relay` uses the configured Relay provider. `model.offline` reports request size locally. `model.command` runs a trusted program. |
 | `loop` | `loop.agent` can dispatch tools. `loop.chat` makes a single model turn with tools disabled. |
 | `journal` | `journal.memory` saves and restores session events. `journal.transient` keeps live events and omits them from serialized sessions. Conversation messages have their own persistence settings. |
 | `prompt` | `prompt.reflect` builds the normal workspace prompt. `prompt.text` takes a `text` configuration field. |
 | `tools` | `tools.standard` mounts selected tools. `tools.empty` starts an empty registry. Each native tool has a `tool.<name>` switch. |
-| Extensions | `tools.installed`, `tools.host`, `tools.mcp`, `extensions.commands`, `extensions.hooks` and `extensions.skill-invocations` control their respective integrations. |
+| `program` | `program.off` is the default. `program.wasm` adds a tool that runs WASI modules with an explicit list of nested tools. |
+| Extensions | `tools.installed`, `tools.host`, `tools.mcp`, `extensions.commands`, `extensions.hooks`, `extensions.skill-invocations` and `extensions.web` control their respective integrations. |
 | Commands and local services | Use `command.<name>` for a top-level CLI command, `slash.<name>` for a built-in chat command, `snapshots.git` for workspace snapshots and `memory.project` for project memory. |
 
 The `default` profile uses Reflect's standard coding setup. `minimal` keeps the
@@ -49,6 +53,66 @@ order. Each layer first applies its `bundles` in order, then its own `plugins`.
 A bundle name resolves to `<config>/harness/bundles/NAME.json`.
 Changing an implementation clears the previous provider's configuration.
 An explicit `config` replaces its entire configuration object.
+
+### Run Bash in E2B
+
+Supply an E2B account key to the Reflect process through `E2B_API_KEY`.
+Save the following JSON as `e2b.json`, then start `reflect --patch e2b.json`.
+Inspect the selection with `reflect --patch e2b.json plugin tree`. Inspecting
+the tree makes no cloud requests.
+
+```json
+{
+  "plugins": [{
+    "id": "shell",
+    "plugin": "shell.e2b",
+    "config": {"template": "base", "timeout_seconds": 300}
+  }]
+}
+```
+
+Each foreground Bash call provisions an E2B sandbox from the template, sends
+the command, collects stdout, stderr and the exit status, then deletes the
+sandbox. Cancellation also triggers deletion. The provider sets the remote
+timeout as a fallback if a network interruption prevents cleanup. Live
+execution consumes the E2B account's sandbox usage.
+
+Shell commands see the template's filesystem. Set `remote_cwd` to an absolute
+Linux directory already present in that template. To work on a repository,
+provide its contents in the template or fetch them as part of the command.
+Changes to remote files last for that one call. Reflect's file tools and
+terminal continue to use the local workspace. A configured local sandbox
+policy blocks conflicting cloud execution.
+
+The adapter targets public E2B hosting and envd 0.3.0 or newer. Its tests replay
+the provisioning, Connect JSON process stream, and cleanup contracts from the
+pinned official SDK. [Sandbox lifecycle](https://github.com/e2b-dev/E2B/blob/b0b52c8576a890b1d3c27bbc03b00f1d1aabee25/packages/js-sdk/src/sandbox/sandboxApi.ts)
+and [command protocol](https://github.com/e2b-dev/E2B/blob/b0b52c8576a890b1d3c27bbc03b00f1d1aabee25/packages/js-sdk/src/sandbox/commands/index.ts).
+
+### Compose a named preset
+
+A preset groups plugin bindings, and can include other presets. Save the following in a profile, bundle or patch.
+
+```json
+{
+  "presets": {
+    "read-only-chat": {
+      "plugins": [
+        {"id": "tools", "plugin": "tools.empty"},
+        {"id": "loop", "plugin": "loop.chat"}
+      ]
+    },
+    "local-chat": {
+      "use": ["read-only-chat"],
+      "plugins": [{"id": "model", "plugin": "model.offline"}]
+    }
+  }
+}
+```
+
+Run `reflect --patch presets.json --preset local-chat plugin tree` to inspect the selection. Repeat `--preset` to compose selections in order. The selected presets apply after the named profile's bindings and before the home and CLI patches. An overlay can update individual rows of an existing preset by ID. Giving a preset a new `use` array replaces its inherited list.
+
+The `web`, `headless`, `acp`, `sdk`, and `sdk-minimal` profiles select built-in application providers. For example, `reflect --profile sdk` serves ACP on stdio, and `reflect --profile headless "explain this function"` runs a one-shot task. A Go host can define a different entry point with `harness.Plugin.Application`. [Reflect SDK](../../sdk/README.md)
 
 ### Run an installed model
 
@@ -152,6 +216,22 @@ that service and its dependents for the current invocation. Services backing
 an active model, loop, journal, prompt or tool registry live until the host
 exits. Edit the profile to change the next launch. Embedded Go hosts can use
 `harness.MountServices`, `Unload`, and `Close` to manage their own graph.
+
+After editing a service row, run `/plugins reload ID` to apply its current
+profile binding. Reload checks package trust and the dependency graph, then
+stops and starts that service. If the replacement fails to start, Reflect
+attempts to restore the previous binding. A cleanup failure leaves the row
+inactive. Services with live consumers or an active realm borrowing their
+value stay mounted until those consumers close.
+
+Native plugins can call `harness.MountSessionRealm(sessionID, imports, specs...)`
+after invocation startup to create session-private services. Standalone Go
+hosts can call `runtime.MountRealm(name, imports, specs...)`. List the parent
+row IDs the child may borrow in `imports`, then name the dependencies each
+factory needs in its own `Requires`. Two sessions may each define a service
+called `formatter`. Close a session's returned runtime to release its instances.
+`/plugins realms` lists the invocation's direct children in mount order.
+Invocation shutdown closes any remaining children in reverse mount order.
 
 Evaluation trials honor the selected model, prompt, turn loop and journal.
 Their tool registry is limited to the evaluation workspace. `eval loop --smoke`
@@ -307,10 +387,35 @@ reflect plugin marketplace install go-review
 | `tools` | Tool definitions with `name`, `description`, `command`, `args`, `input_schema`, `timeout_seconds` |
 | `hooks` | `event`, `command`, `async`, `priority` |
 | `dependencies` | Other plugin names required |
+| `web_cards` | Browser cards with a title and plain-text body or optional chat draft |
 | `components` | Optional overrides for `skills_dir`, `hooks_dir`, `mcp_file`, inline `mcp` |
 
 Hook `event` values use the same names as [Hooks](10-hooks.md), for example
 `pre_tool`, `post_tool`, `session_start`.
+
+### Browser contributions
+
+In `reflect web`, **Harness plugins** shows the running profile's bindings and
+activated packages. A package can contribute a card by declaring `web_cards`
+in its manifest.
+
+```json
+{
+  "name": "team-review",
+  "version": "1.0.0",
+  "web_cards": [{
+    "title": "Review a change",
+    "body": "Check the current diff against the repository's review guidelines.",
+    "draft": "Review the current diff and identify any missing regression tests."
+  }]
+}
+```
+
+**Add to draft** appends the suggested text to the composer. The user can edit it
+and choose **Send**. The browser displays card fields as plain text. Opening the
+plugins view rereads activation and trust for the workspace where Reflect
+started. Profiles can disable contributed cards through the `extensions.web`
+slot. The minimal and offline profiles disable this slot by default.
 
 ### Component Overrides
 
@@ -350,3 +455,11 @@ scanner flags common risky patterns, but it is not a sandbox.
 ---
 
 © 2026 GrayCode AI. All rights reserved.
+
+### Add a Go CLI command
+
+A native launcher can register a `harness.Plugin` with a `Command` that supplies its CLI name, description and `Run` callback. The callback receives the arguments, working directory, standard streams and the selected row's JSON configuration. Register a `ValidateConfig` callback for providers that accept configuration.
+
+The first registered provider for a new command supplies its default implementation. A profile can select a different registered provider for that command or disable its `command.NAME` row. Reflect releases the command registration when the invocation ends.
+
+The optional `program.wasm` provider mounts `RunCode` and gives its WebAssembly programs scoped access to selected tools. [Program tools](42-programs.md)

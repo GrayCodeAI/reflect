@@ -72,6 +72,7 @@ func (l *Log) AppendSurface(typ Type, data any, op string, start, end uint64, so
 	}
 	l.events = append(l.events, ev)
 	l.byType[typ] = append(l.byType[typ], ev)
+	l.signalChange()
 	l.mu.Unlock()
 	if l.listener != nil {
 		l.listener(ev)
@@ -339,6 +340,12 @@ func decodePayload(w WireEvent) (any, error) {
 		return p, nil
 	case CommandDone:
 		var p CommandDoneFact
+		if err := json.Unmarshal(w.Data, &p); err != nil {
+			return nil, err
+		}
+		return p, nil
+	case ToolWorkflowStart, ToolWorkflowEnd:
+		var p ToolWorkflowBounds
 		if err := json.Unmarshal(w.Data, &p); err != nil {
 			return nil, err
 		}

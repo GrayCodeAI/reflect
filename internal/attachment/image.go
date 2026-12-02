@@ -7,6 +7,7 @@ import (
 	_ "image/gif"  // register gif for image.DecodeConfig / image.Decode
 	_ "image/jpeg" // register jpeg
 	_ "image/png"  // register png
+	"slices"
 
 	"golang.org/x/image/webp"
 )
@@ -35,26 +36,12 @@ func formatFor(mt ImageMediaType) string {
 	}
 }
 
-// decodeInfo fully decodes one image and returns its intrinsic dimensions and
-// reflect format name.
-func decodeInfo(data []byte) (width, height int, format string, err error) {
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
-		return 0, 0, "", err
-	}
-	// Full decode verifies the raster is not just header-parseable.
-	if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
-		return 0, 0, "", err
-	}
-	return cfg.Width, cfg.Height, format, nil
-}
-
 // validateImage applies the deployment policy to one image without persisting
 // it: supported media type, byte cap, decodable raster, pixel cap, and
 // declared-vs-decoded media type agreement.
 func validateImage(limits Limits, input SaveImage) error {
 	declared := formatFor(input.MediaType)
-	if declared == "" {
+	if declared == "" || !slices.Contains(limits.MediaTypes, input.MediaType) {
 		return &Error{Code: CodeUnsupportedType, Msg: fmt.Sprintf("image type %q is not accepted by this deployment", input.MediaType)}
 	}
 	if len(input.Data) == 0 {
@@ -64,15 +51,20 @@ func validateImage(limits Limits, input SaveImage) error {
 		return &Error{Code: CodeImageTooLarge, Msg: fmt.Sprintf("image exceeds the configured byte limit (%d > %d)", len(input.Data), limits.MaxImageBytes)}
 	}
 
-	width, height, format, err := decodeInfo(input.Data)
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(input.Data))
 	if err != nil {
 		return &Error{Code: CodeInvalidImage, Msg: "image does not decode as a raster", Err: err}
 	}
 	if format != declared {
 		return &Error{Code: CodeImageTypeMismatch, Msg: fmt.Sprintf("declared %s but decoded as %s", input.MediaType, format)}
 	}
-	if width*height > limits.MaxImagePixels {
-		return &Error{Code: CodeImageTooManyPixels, Msg: fmt.Sprintf("image has %d pixels, exceeding the limit of %d", width*height, limits.MaxImagePixels)}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > limits.MaxImagePixels/cfg.Height {
+		return &Error{Code: CodeImageTooManyPixels, Msg: fmt.Sprintf("image dimensions exceed the limit of %d pixels", limits.MaxImagePixels)}
+	}
+	// Reject oversized headers before allocating a pixel buffer. A full
+	// decode still verifies that the admitted raster is complete.
+	if _, _, err := image.Decode(bytes.NewReader(input.Data)); err != nil {
+		return &Error{Code: CodeInvalidImage, Msg: "image does not decode as a raster", Err: err}
 	}
 	return nil
 }

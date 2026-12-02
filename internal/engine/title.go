@@ -17,27 +17,37 @@ func (s *Session) GenerateTitle(ctx context.Context) (string, error) {
 		return "Untitled Session", nil
 	}
 
+	s.mu.RLock()
+	provider := s.harness.title
+	s.mu.RUnlock()
+	if provider == nil {
+		provider = generateTitleWithFallback
+	}
 	titleCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	title, err := provider(titleCtx, s)
+	if err != nil {
+		return "", err
+	}
+	title = sanitizeTitle(title)
+	if title == "" {
+		return "", fmt.Errorf("title provider returned an empty title")
+	}
+	if j := s.Persistence().Journal(); j != nil {
+		j.AppendSessionTitle(title)
+	}
+	return title, nil
+}
 
+func generateTitleWithFallback(ctx context.Context, s *Session) (string, error) {
 	if j := s.Persistence().Journal(); j != nil && s.ChatLLM() != nil {
 		j.AppendSessionTitleLLMRequest(s.ChatLLM().Model())
 	}
-
-	title, err := s.generateTitleLLM(titleCtx)
-	if err == nil && title != "" {
-		if j := s.Persistence().Journal(); j != nil {
-			j.AppendSessionTitle(title)
-		}
-		return title, nil
+	title, err := s.generateTitleLLM(ctx)
+	if err != nil || title == "" {
+		return s.JournalTitle(), nil
 	}
-
-	// Deterministic fallback
-	detTitle := s.JournalTitle()
-	if j := s.Persistence().Journal(); j != nil {
-		j.AppendSessionTitle(detTitle)
-	}
-	return detTitle, nil
+	return title, nil
 }
 
 func (s *Session) generateTitleLLM(ctx context.Context) (string, error) {
@@ -118,8 +128,8 @@ func sanitizeTitle(s string) string {
 	s = strings.TrimPrefix(s, "title:")
 	s = strings.TrimSpace(s)
 	s = strings.TrimSuffix(s, ".")
-	if len(s) > 80 {
-		s = s[:80]
+	if chars := []rune(s); len(chars) > 80 {
+		s = string(chars[:80])
 	}
 	return s
 }

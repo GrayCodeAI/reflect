@@ -15,10 +15,11 @@ import (
 )
 
 type nativeCatalog struct {
-	plugins     []engine.HarnessPlugin
-	providers   []profile.Provider
-	definitions map[string]engine.HarnessPlugin
-	runtime     *services.Runtime
+	commandDefaults map[string]profile.Provider
+	plugins         []engine.HarnessPlugin
+	providers       []profile.Provider
+	definitions     map[string]engine.HarnessPlugin
+	runtime         atomic.Pointer[services.Runtime]
 }
 
 func nativeHarnessPrompt(name string) engine.PromptProvider {
@@ -63,14 +64,20 @@ func ExecuteWithHarnessPlugins(plugins ...engine.HarnessPlugin) error {
 	return withNativeHarness(plugins, func() error {
 		// The Cobra tree is shared across calls. Restore the profile selection so
 		// a subsequent invocation cannot start services from a previous overlay.
-		name, patches, dump := harnessProfile, slices.Clone(harnessPatches), dumpHarness
+		name, patches, presets, dump := harnessProfile, slices.Clone(harnessPatches), slices.Clone(harnessPresets), dumpHarness
 		profileFlag, patchFlag := harnessRoot.PersistentFlags().Lookup("profile"), harnessRoot.PersistentFlags().Lookup("patch")
+		presetFlag := harnessRoot.PersistentFlags().Lookup("preset")
+		presetChanged := presetFlag.Changed
 		dumpFlag := harnessRoot.Flags().Lookup("dump-config")
 		nameChanged, patchesChanged, dumpChanged := profileFlag.Changed, patchFlag.Changed, dumpFlag.Changed
 		defer func() {
-			harnessProfile, harnessPatches, dumpHarness = name, patches, dump
+			harnessProfile, harnessPatches, harnessPresets, dumpHarness = name, patches, presets, dump
+			presetFlag.Changed = presetChanged
 			profileFlag.Changed, patchFlag.Changed, dumpFlag.Changed = nameChanged, patchesChanged, dumpChanged
 		}()
+		watchFlag := webCmd.Flags().Lookup("watch-profile")
+		watchValue, watchChanged := watchFlag.Value.String(), watchFlag.Changed
+		defer func() { _ = watchFlag.Value.Set(watchValue); watchFlag.Changed = watchChanged }()
 		return executeRoot()
 	})
 }
@@ -81,7 +88,7 @@ func withNativeHarness(plugins []engine.HarnessPlugin, run func() error) (runErr
 	}
 	defer nativeInvocation.Unlock()
 	catalog := &nativeCatalog{definitions: map[string]engine.HarnessPlugin{"prompt.service": newServicePrompt()}}
-	names := map[string]bool{"model.command": true, "prompt.reflect": true, "prompt.text": true, "prompt.service": true, "tools.standard": true, "tools.empty": true}
+	names := map[string]bool{"program.off": true, "program.wasm": true, "shell.settings": true, "shell.sandbox": true, "shell.e2b": true, "app.cli": true, "app.web": true, "app.acp": true, "app.headless": true, "model.command": true, "prompt.reflect": true, "prompt.text": true, "prompt.service": true, "tools.standard": true, "tools.empty": true}
 	for _, slot := range engine.HarnessSlots() {
 		names[slot.Plugin] = true
 	}
@@ -103,15 +110,20 @@ func withNativeHarness(plugins []engine.HarnessPlugin, run func() error) (runErr
 		names[provider.Name] = true
 		catalog.providers = append(catalog.providers, provider)
 		catalog.definitions[plugin.Name] = plugin
-		if plugin.Model != nil || plugin.Loop != nil || plugin.Journal != nil {
+		if plugin.Title != nil || plugin.Model != nil || plugin.Loop != nil || plugin.Journal != nil {
 			catalog.plugins = append(catalog.plugins, plugin)
 		}
 	}
+	cleanupCommands, err := registerHarnessCommands(catalog, plugins)
+	if err != nil {
+		return err
+	}
+	defer cleanupCommands()
 	nativeRegistry.Store(catalog)
 	defer nativeRegistry.Store(nil)
 	defer func() {
-		if catalog.runtime != nil {
-			if err := catalog.runtime.Close(); err != nil {
+		if runtime := catalog.runtime.Load(); runtime != nil {
+			if err := runtime.Close(); err != nil {
 				runErr = errors.Join(runErr, err)
 			}
 		}

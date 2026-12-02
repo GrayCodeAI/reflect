@@ -28,6 +28,7 @@ type AgentTool struct{}
 
 // AgentInput is the typed input for AgentTool.
 type AgentInput struct {
+	Persona         string `json:"persona"`
 	Prompt          string `json:"prompt"`
 	Description     string `json:"description"`
 	SubagentType    string `json:"subagent_type"`
@@ -60,6 +61,7 @@ func (AgentTool) Schema() ToolSchema {
 		Properties: map[string]SchemaProperty{
 			"prompt":            {Type: "string", Description: "Task description for the sub-agent"},
 			"description":       {Type: "string", Description: "Short human-readable label for the spawn (3–5 words)."},
+			"persona":           {Type: "string", Description: "Name of an installed Reflect persona for this child."},
 			"subagent_type":     {Type: "string", Enum: []interface{}{"explore", "plan", "general-purpose", "general"}, Description: "explore | plan | general-purpose (alias: general). Default: explore."},
 			"capability_mode":   {Type: "string", Enum: []interface{}{"read-only", "read-write", "execute", "all"}, Description: "read-only | read-write | execute | all. Defaults from subagent_type when omitted."},
 			"isolation":         {Type: "string", Enum: []interface{}{"none", "worktree"}, Description: "none | worktree. Mutually exclusive with cwd when worktree."},
@@ -131,6 +133,7 @@ func (AgentTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 	}
 
 	req := agentcontracts.SpawnRequest{
+		Persona:        p.Persona,
 		Prompt:         p.Prompt,
 		Description:    p.Description,
 		SubagentType:   p.SubagentType,
@@ -232,6 +235,7 @@ func (MultiAgentTool) Schema() ToolSchema {
 							Properties: map[string]SchemaProperty{
 								"prompt":          {Type: "string"},
 								"subagent_type":   {Type: "string"},
+								"persona":         {Type: "string"},
 								"capability_mode": {Type: "string"},
 								"isolation":       {Type: "string"},
 								"thoroughness":    {Type: "string"},
@@ -347,6 +351,7 @@ func parseMultiAgentTask(raw json.RawMessage) (agentcontracts.SpawnRequest, erro
 		return agentcontracts.SpawnRequest{Prompt: asString}, nil
 	}
 	var obj struct {
+		Persona        string `json:"persona"`
 		Prompt         string `json:"prompt"`
 		Description    string `json:"description"`
 		SubagentType   string `json:"subagent_type"`
@@ -360,6 +365,7 @@ func parseMultiAgentTask(raw json.RawMessage) (agentcontracts.SpawnRequest, erro
 		return agentcontracts.SpawnRequest{}, fmt.Errorf("invalid multi-agent task: %w", err)
 	}
 	return agentcontracts.SpawnRequest{
+		Persona:        obj.Persona,
 		Prompt:         obj.Prompt,
 		Description:    obj.Description,
 		SubagentType:   obj.SubagentType,

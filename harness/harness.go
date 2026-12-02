@@ -20,6 +20,12 @@ import (
 // providers receive the session workspace and return a base system prompt.
 type Plugin = engine.HarnessPlugin
 
+type TitleProvider = engine.TitleProvider
+
+type Command = engine.CommandPlugin
+
+type ShellProvider = tool.ShellProvider
+
 // A ServiceFactory exports one value from a mounted row. Its scope provides
 // that row's configuration, dependency lookup and cleanup registration.
 type (
@@ -47,14 +53,16 @@ func MountServices(ctx context.Context, specs ...ServiceSpec) (*ServiceRuntime, 
 }
 
 type (
-	ModelBinding   = engine.ModelBinding
-	ChatClient     = engine.ChatClient
-	TurnDriver     = engine.TurnDriver
-	Session        = engine.Session
-	StreamEvent    = engine.StreamEvent
-	StreamUsage    = engine.StreamUsage
-	PromptProvider = engine.PromptProvider
-	PromptContext  = engine.PromptContext
+	ModelBinding        = engine.ModelBinding
+	ChatClient          = engine.ChatClient
+	TurnDriver          = engine.TurnDriver
+	Session             = engine.Session
+	StreamEvent         = engine.StreamEvent
+	StreamUsage         = engine.StreamUsage
+	PromptProvider      = engine.PromptProvider
+	PromptContext       = engine.PromptContext
+	ApplicationContext  = engine.ApplicationContext
+	ApplicationProvider = engine.ApplicationProvider
 )
 
 // Tool is an executable implementation. Optional Aliases() []string supplies

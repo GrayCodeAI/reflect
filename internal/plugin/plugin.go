@@ -155,6 +155,9 @@ func installPackage(srcDir, expectedName string, overwrite bool) (string, error)
 	if err := validateServiceDeclarations(v2); err != nil {
 		return "", err
 	}
+	if err := validateWebCards(v2); err != nil {
+		return "", err
+	}
 	if _, err := DiscoverComponents(stage); err != nil {
 		return "", err
 	}

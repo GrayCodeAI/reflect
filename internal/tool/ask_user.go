@@ -56,6 +56,9 @@ func (AskUserQuestionTool) Execute(ctx context.Context, input json.RawMessage) (
 		return "", fmt.Errorf("question is required")
 	}
 	tc := GetToolContext(ctx)
+	if tc != nil && tc.AskUserQuestionFn != nil {
+		return tc.AskUserQuestionFn(ctx, p)
+	}
 	if tc == nil || tc.AskUserFn == nil {
 		return "", fmt.Errorf("ask_user not configured")
 	}

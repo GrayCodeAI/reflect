@@ -138,9 +138,6 @@ Run reflect and use /config to set up your first provider.`, registeredProviderC
 			cmd.Println(versionLine())
 			return nil
 		}
-		if promptFlag == "" && len(args) > 0 {
-			promptFlag = strings.Join(args, " ")
-		}
 		toolsFlagSet = cmd.Flags().Changed("tools")
 		if err := validateRootFlags(); err != nil {
 			return err
@@ -149,6 +146,13 @@ Run reflect and use /config to set up your first provider.`, registeredProviderC
 			if err := confirmDangerousSkipPermissions(); err != nil {
 				return err
 			}
+		}
+
+		if handled, err := runProfileApplication(cmd, args); handled || err != nil {
+			return err
+		}
+		if promptFlag == "" && len(args) > 0 {
+			promptFlag = strings.Join(args, " ")
 		}
 
 		if settings, err := loadEffectiveSettings(); err == nil {
@@ -301,6 +305,7 @@ func init() {
 	rootCmd.AddCommand(featuresCmd)
 	rootCmd.AddCommand(execCmd)
 	rootCmd.AddCommand(daemonCmd)
+	rootCmd.AddCommand(webCmd)
 	rootCmd.AddCommand(agentCmd)
 	rootCmd.AddCommand(missionCmd)
 	rootCmd.AddCommand(searchCmd)
@@ -347,6 +352,7 @@ func groupRootCommands() {
 		// Core: the primary product surfaces.
 		"exec":    groupCore,
 		"daemon":  groupCore,
+		"web":     groupCore,
 		"agent":   groupCore,
 		"mission": groupCore,
 		"acp":     groupCore,
@@ -1108,20 +1114,13 @@ func executeRoot() error {
 	// The process entrypoint must make stdout/stderr semantics explicit so
 	// scripts can safely pipe data and diagnostics never corrupt structured
 	// output.
-	setCommandWriters(rootCmd)
+	rootCmd.SetOut(os.Stdout)
+	rootCmd.SetErr(os.Stderr)
 	// Assign help groups after every package init() has registered its
 	// command, so the grouping sees the complete command tree.
 	groupRootCommands()
 	defer mountedHarness.Store(nil)
 	return rootCmd.Execute()
-}
-
-func setCommandWriters(cmd *cobra.Command) {
-	cmd.SetOut(os.Stdout)
-	cmd.SetErr(os.Stderr)
-	for _, child := range cmd.Commands() {
-		setCommandWriters(child)
-	}
 }
 
 var recoverCmd = &cobra.Command{

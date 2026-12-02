@@ -21,12 +21,36 @@ type Manager struct {
 	deliverFn DeliverFn
 	timers    map[string]*time.Timer
 	closed    bool
+	turnBound bool
 }
 
 // NewManager creates an unattached schedule Manager.
 func NewManager() *Manager {
 	return &Manager{
 		timers: make(map[string]*time.Timer),
+	}
+}
+
+// NewTurnManager binds the same reminder operations to a request-scoped
+// journal. A host that unloads sessions between turns calls DeliverDue when it
+// resumes a conversation. No timer can outlive the journal's writer lock.
+func NewTurnManager(journal *eventlog.Log) *Manager {
+	return &Manager{journal: journal, turnBound: true}
+}
+
+// DeliverDue records and delivers each overdue item once under the same rules
+// as a live manager. Missed recurring intervals coalesce into one delivery.
+func (m *Manager) DeliverDue(now time.Time, deliver DeliverFn) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.turnBound || m.closed || m.journal == nil {
+		return
+	}
+	for _, item := range m.listLocked() {
+		if item.DueAt.After(now) {
+			break
+		}
+		m.triggerDueLocked(item, now, deliver)
 	}
 }
 
@@ -47,7 +71,7 @@ func (m *Manager) Attach(journal *eventlog.Log, deliverFn DeliverFn) {
 	m.deliverFn = deliverFn
 	m.closed = false
 
-	if journal == nil {
+	if journal == nil || m.turnBound {
 		return
 	}
 
@@ -58,7 +82,7 @@ func (m *Manager) Attach(journal *eventlog.Log, deliverFn DeliverFn) {
 	for _, item := range active {
 		if !item.DueAt.After(now) {
 			// Overdue work from cold session resume
-			m.triggerDueLocked(item, now)
+			m.triggerDueLocked(item, now, m.deliverFn)
 		} else {
 			// Arm future timer
 			m.armTimerLocked(item)
@@ -99,8 +123,8 @@ func (m *Manager) Create(prompt string, dueAt time.Time, interval string, recurr
 	}
 
 	now := time.Now()
-	if !dueAt.After(now) {
-		m.triggerDueLocked(item, now)
+	if !m.turnBound && !dueAt.After(now) {
+		m.triggerDueLocked(item, now, m.deliverFn)
 	} else {
 		m.armTimerLocked(item)
 	}
@@ -113,17 +137,30 @@ func (m *Manager) List() []Item {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	return m.listLocked()
+}
+
+func (m *Manager) listLocked() []Item {
 	if m.journal == nil {
 		return nil
 	}
 
-	activeMap := Fold(m.journal.Snapshot())
+	return ActiveItems(m.journal.Snapshot())
+}
+
+// ActiveItems returns the active reminders in a single journal snapshot,
+// ordered by due time and then ID.
+func ActiveItems(events []eventlog.Event) []Item {
+	activeMap := Fold(events)
 	items := make([]Item, 0, len(activeMap))
 	for _, item := range activeMap {
 		items = append(items, item)
 	}
 
 	sort.Slice(items, func(i, j int) bool {
+		if items[i].DueAt.Equal(items[j].DueAt) {
+			return items[i].ID < items[j].ID
+		}
 		return items[i].DueAt.Before(items[j].DueAt)
 	})
 	return items
@@ -157,7 +194,7 @@ func (m *Manager) Close() {
 }
 
 func (m *Manager) armTimerLocked(item Item) {
-	if m.closed {
+	if m.closed || m.turnBound {
 		return
 	}
 	dur := time.Until(item.DueAt)
@@ -176,21 +213,21 @@ func (m *Manager) armTimerLocked(item Item) {
 			active := Fold(m.journal.Snapshot())
 			current, exists := active[item.ID]
 			if exists && !current.Deleted {
-				m.triggerDueLocked(current, time.Now())
+				m.triggerDueLocked(current, time.Now(), m.deliverFn)
 			}
 		}
 	})
 	m.timers[item.ID] = timer
 }
 
-func (m *Manager) triggerDueLocked(item Item, triggeredAt time.Time) {
+func (m *Manager) triggerDueLocked(item Item, triggeredAt time.Time, deliver DeliverFn) {
 	if m.closed {
 		return
 	}
 
 	// 1. Deliver in-conversation
-	if m.deliverFn != nil {
-		_ = m.deliverFn(item)
+	if deliver != nil {
+		_ = deliver(item)
 	}
 
 	// 2. Compute next due time if recurring

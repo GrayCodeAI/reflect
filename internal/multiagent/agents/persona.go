@@ -17,6 +17,7 @@ import (
 // Persona represents an enhanced agent definition with specific skills,
 // model preferences, and behavioral configuration.
 type Persona struct {
+	Preset        string   `json:"preset,omitempty"`
 	Name          string   `json:"name"`
 	Description   string   `json:"description"`
 	Model         string   `json:"model"`
@@ -393,6 +394,8 @@ func parsePersonaContent(content, path string) (*Persona, error) {
 			continue
 		}
 		switch key {
+		case "preset":
+			p.Preset = val
 		case "name":
 			p.Name = val
 		case "description":
@@ -463,6 +466,9 @@ func RenderPersonaFile(persona *Persona) string {
 	sb.WriteString(fmt.Sprintf("name: %s\n", persona.Name))
 	if persona.Description != "" {
 		sb.WriteString(fmt.Sprintf("description: %s\n", persona.Description))
+	}
+	if persona.Preset != "" {
+		fmt.Fprintf(&sb, "preset: %s\n", persona.Preset)
 	}
 	if persona.Model != "" {
 		sb.WriteString(fmt.Sprintf("model: %s\n", persona.Model))

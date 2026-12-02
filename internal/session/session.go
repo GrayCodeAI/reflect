@@ -3,6 +3,7 @@ package session
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/types"
 	contracts "github.com/GrayCodeAI/relay/tools"
+	"github.com/klauspost/compress/zstd"
 )
 
 // Message is a persisted conversation message.
@@ -48,15 +50,20 @@ type ToolResult = contracts.ToolResult
 
 // Session is a persisted conversation.
 type Session struct {
-	ID              string    `json:"id"`
-	ParentSessionID string    `json:"parent_session_id,omitempty"`
-	DelegationDepth int       `json:"delegation_depth,omitempty"`
-	Model           string    `json:"model"`
-	Provider        string    `json:"provider"`
-	Agent           string    `json:"agent,omitempty"`
-	CWD             string    `json:"cwd,omitempty"`
-	Name            string    `json:"name,omitempty"`
-	Messages        []Message `json:"messages"`
+	dbRevision          string
+	generationRevision  string
+	generationChunksDir string
+	ID                  string    `json:"id"`
+	ParentSessionID     string    `json:"parent_session_id,omitempty"`
+	DelegationDepth     int       `json:"delegation_depth,omitempty"`
+	Model               string    `json:"model"`
+	Provider            string    `json:"provider"`
+	Agent               string    `json:"agent,omitempty"`
+	WorkMode            string    `json:"work_mode,omitempty"`
+	SpentUSD            float64   `json:"spent_usd,omitempty"`
+	CWD                 string    `json:"cwd,omitempty"`
+	Name                string    `json:"name,omitempty"`
+	Messages            []Message `json:"messages"`
 	// Events carries the append-only event spine for version-1 sessions. Version-0
 	// sessions leave it unset and keep the byte-compatible messages-only shape.
 	Events    []eventlog.WireEvent `json:"events,omitempty"`
@@ -95,11 +102,7 @@ func Save(s *Session) error {
 	return saveWithCompression(s, false)
 }
 
-// saveWithCompression is the implementation of Save, with an optional zstd
-// compression parameter. When compress is true, the event spine is written as
-// concatenated independently-decodable Zstandard frames (ported from DSH's
-// session-persistence-jsonl/src/zstd.ts).
-func saveWithCompression(s *Session, compress bool) error {
+func prepareSessionForSave(s *Session) error {
 	if s == nil {
 		return fmt.Errorf("session is required")
 	}
@@ -119,25 +122,62 @@ func saveWithCompression(s *Session, compress bool) error {
 		s.CreatedAt = time.Now()
 	}
 	s.UpdatedAt = time.Now()
+	return nil
+}
 
+// saveWithCompression is the implementation of Save, with an optional zstd
+// compression parameter. When compress is true, the event spine is written as
+// concatenated independently-decodable Zstandard frames (ported from DSH's
+// session-persistence-jsonl/src/zstd.ts).
+func saveWithCompression(s *Session, compress bool) error {
+	if err := prepareSessionForSave(s); err != nil {
+		return err
+	}
 	dir := sessionsDir()
+	if UsesGenerationStorage() {
+		ctx := context.Background()
+		base, err := loadGenerationState(ctx, dir, s.ID)
+		if err != nil {
+			return err
+		}
+		return writeGeneration(ctx, dir, s.ID, s, compress, base)
+	}
+	sqlite, err := SQLiteEnabled()
+	if err != nil {
+		return err
+	}
+	if sqlite {
+		ctx := context.Background()
+		db, err := openSessionDB(ctx, dir)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = db.Close() }()
+		return sqliteSave(ctx, db, s, false)
+	}
+	return writeJSONLSession(s, dir, compress)
+}
+
+func writeJSONLSession(s *Session, dir string, compress bool) error {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("create sessions directory: %w", err)
 	}
 
-	// Write to temp file, then atomic rename. The temp name is namespaced
-	// with getpid() so two processes (or two saves of the same session from
-	// different reflect instances) don't clobber each other's temp file.
-	target := jsonlPathFor(s.ID)
-	tmp := fmt.Sprintf("%s.tmp.%d", target, os.Getpid())
-
-	// 0600: the session JSONL holds full conversation history (private user
-	// state, matching the WAL and 0750 session dir). os.Create would leave it
-	// group/world-readable (0666 &^ umask).
-	f, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600) // #nosec G304 -- path built from sessionsDir()+session ID, internal session store
+	// A normal save of an existing compressed session must update the file
+	// Load will choose. New sessions retain their requested encoding.
+	if !compress {
+		if _, err := os.Stat(jsonlPathForCompressed(s.ID, true)); err == nil {
+			compress = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	target := jsonlPathForCompressed(s.ID, compress)
+	f, err := os.CreateTemp(dir, filepath.Base(target)+".tmp.*")
 	if err != nil {
 		return fmt.Errorf("create temp session file: %w", err)
 	}
+	tmp := f.Name()
 
 	w := bufio.NewWriter(f)
 
@@ -152,6 +192,12 @@ func saveWithCompression(s *Session, compress bool) error {
 		"name":       s.Name,
 		"created_at": s.CreatedAt.Format(time.RFC3339),
 		"updated_at": s.UpdatedAt.Format(time.RFC3339),
+	}
+	if s.SpentUSD > 0 {
+		meta["spent_usd"] = s.SpentUSD
+	}
+	if s.WorkMode != "" {
+		meta["work_mode"] = s.WorkMode
 	}
 	if s.ParentSessionID != "" {
 		meta["parent_session_id"] = s.ParentSessionID
@@ -427,6 +473,8 @@ func RecoverFromWAL(sessionID string) (*Session, error) {
 	s.Provider = asString(meta["provider"])
 	s.Agent = asString(meta["agent"])
 	s.CWD = asString(meta["cwd"])
+	s.WorkMode = asString(meta["work_mode"])
+	s.SpentUSD, _ = meta["spent_usd"].(float64)
 	if p := asString(meta["parent_session_id"]); p != "" {
 		s.ParentSessionID = p
 	} else if p := asString(meta["parent_session"]); p != "" {
@@ -468,15 +516,52 @@ func CheckForRecovery() []string {
 
 // Load reads a session from disk, supporting both JSONL and legacy JSON formats.
 func Load(id string) (*Session, error) {
+	return LoadFromDir(sessionsDir(), id)
+}
+
+// LoadFromDir loads a session from dir with the same encoding precedence as Load.
+func LoadFromDir(dir, id string) (*Session, error) {
+	return LoadFromDirContext(context.Background(), dir, id)
+}
+
+// LoadFromDirContext allows a session lookup or SQLite import to be canceled.
+func LoadFromDirContext(ctx context.Context, dir, id string) (*Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := ValidateID(id); err != nil {
 		return nil, err
 	}
-	// Try JSONL first
-	s, jsonlErr := loadJSONL(id)
+	if UsesGenerationStorage() {
+		state, err := loadGenerationState(ctx, dir, id)
+		if err != nil {
+			return nil, err
+		}
+		if state.session == nil {
+			return nil, fmt.Errorf("session %s: %w", id, ErrNotFound)
+		}
+		return state.session, nil
+	}
+	sqlite, err := SQLiteEnabled()
+	if err != nil {
+		return nil, err
+	}
+	if sqlite {
+		return loadSQLite(ctx, dir, id)
+	}
+	return loadFileSession(dir, id)
+}
+
+func loadFileSession(dir, id string) (*Session, error) {
+	path := filepath.Join(dir, id+".jsonl")
+	if _, err := os.Stat(path + ".zstd"); err == nil {
+		path += ".zstd"
+	}
+	s, jsonlErr := loadJSONLFile(path, id)
 	if jsonlErr == nil {
 		return s, nil
 	}
-	s, legacyErr := loadLegacyJSON(id)
+	s, legacyErr := loadLegacyJSONFile(filepath.Join(dir, id+".json"))
 	if legacyErr == nil {
 		return s, nil
 	}
@@ -484,16 +569,6 @@ func Load(id string) (*Session, error) {
 		return nil, fmt.Errorf("session %s: %w", id, ErrNotFound)
 	}
 	return nil, fmt.Errorf("load session %s: %w", id, errors.Join(jsonlErr, legacyErr))
-}
-
-func loadJSONL(id string) (*Session, error) {
-	path := jsonlPathFor(id)
-	// Check for zstd-compressed variant
-	zstdPath := jsonlPathForCompressed(id, true)
-	if _, err := os.Stat(zstdPath); err == nil {
-		return loadZstdJSONLFile(zstdPath, id)
-	}
-	return loadJSONLFile(path, id)
 }
 
 // scanJSONLLines reads a JSONL session file tolerantly: lines larger than the
@@ -511,7 +586,18 @@ func scanJSONLLines(r io.Reader, logID string) (meta map[string]any, messages []
 	}
 	lineNo := 0
 	firstLine := true
+	var decoder *zstd.Decoder
 	for {
+		if !firstLine && decoder == nil && startsZstdFrame(reader) {
+			// Older SaveWithZstd versions wrote the same mixed stream under
+			// .jsonl. Detect the frame in the data, independent of the suffix.
+			decoder, err = completeFramesReader(reader)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			defer decoder.Close()
+			reader.Reset(decoder)
+		}
 		line, lpErr := reader.ReadSlice('\n')
 		isPrefix := errors.Is(lpErr, bufio.ErrBufferFull)
 		if isPrefix {
@@ -601,14 +687,42 @@ func scanJSONLLines(r io.Reader, logID string) (meta map[string]any, messages []
 	return meta, messages, events, nil
 }
 
+func startsZstdFrame(reader *bufio.Reader) bool {
+	magic, _ := reader.Peek(4)
+	return len(magic) == 4 && binary.LittleEndian.Uint32(magic) == zstdz.ZstdMagic
+}
+
+// completeFramesReader retains complete event batches if the last append was
+// interrupted. The decoder checks the checksums as scanJSONLLines reads it.
+func completeFramesReader(r io.Reader) (*zstd.Decoder, error) {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	scan := zstdz.ScanFrames(data, 0)
+	end := 0
+	if n := len(scan.Frames); n > 0 {
+		end = scan.Frames[n-1].End
+	}
+	return zstd.NewReader(bytes.NewReader(data[:end]), zstd.WithDecoderConcurrency(1))
+}
+
 func loadJSONLFile(path, id string) (*Session, error) {
+	return readJSONLFile(path, id, true)
+}
+
+func readJSONLFile(path, id string, validate bool) (*Session, error) {
 	f, err := os.Open(path) // #nosec G304 -- path built from sessionsDir()+session ID, internal session store
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 
-	meta, messages, events, err := scanJSONLLines(f, id)
+	return readJSONL(f, id, validate)
+}
+
+func readJSONL(r io.Reader, id string, validate bool) (*Session, error) {
+	meta, messages, events, err := scanJSONLLines(r, id)
 	if err != nil {
 		return nil, fmt.Errorf("read session %s: %w", id, err)
 	}
@@ -617,7 +731,8 @@ func loadJSONLFile(path, id string) (*Session, error) {
 	s.Messages = messages
 	// Fail loud on a version-1 event spine that does not validate, so a record
 	// the build cannot project is never trusted or silently rewritten.
-	if len(events) > 0 {
+	s.Events = events
+	if validate && len(events) > 0 {
 		decoded, derr := eventlog.DecodeWire(events)
 		if derr != nil {
 			return nil, fmt.Errorf("read session %s: %w", id, derr)
@@ -628,13 +743,14 @@ func loadJSONLFile(path, id string) (*Session, error) {
 		if rerr := eventlog.ValidateRelations(decoded); rerr != nil {
 			slog.Warn("session: relational invariant violation", "session", id, "err", rerr)
 		}
-		s.Events = events
 	}
 	if meta != nil {
 		s.Model = asString(meta["model"])
 		s.Provider = asString(meta["provider"])
 		s.Agent = asString(meta["agent"])
 		s.CWD = asString(meta["cwd"])
+		s.WorkMode = asString(meta["work_mode"])
+		s.SpentUSD, _ = meta["spent_usd"].(float64)
 		s.Name = asString(meta["name"])
 		if p := asString(meta["parent_session_id"]); p != "" {
 			s.ParentSessionID = p
@@ -686,18 +802,51 @@ func loadLegacyJSONFile(path string) (*Session, error) {
 
 // Entry is a summary of a saved session for listing.
 type Entry struct {
-	ID         string
-	Preview    string
-	CWD        string
-	Model      string
-	ExportPath string
-	UpdatedAt  time.Time
+	ParentSessionID string
+	Revision        string
+	Deleted         bool
+	ID              string
+	Name            string
+	Preview         string
+	CWD             string
+	Model           string
+	ExportPath      string
+	UpdatedAt       time.Time
+}
+
+// IDFromFilename extracts the session ID from a canonical or legacy artifact name.
+func IDFromFilename(name string) (string, bool) {
+	for _, suffix := range []string{".jsonl.zstd", ".jsonl", ".json"} {
+		if id, found := strings.CutSuffix(name, suffix); found {
+			return id, ValidID(id)
+		}
+	}
+	return "", false
+}
+
+// ReadDir sorts by name, so a preferred encoding (.jsonl.zstd, then .jsonl)
+// follows its fallback for the same ID.
+func preferredSessionFiles(entries []os.DirEntry) map[string]os.DirEntry {
+	files := make(map[string]os.DirEntry)
+	for _, e := range entries {
+		if id, ok := IDFromFilename(e.Name()); ok && !e.IsDir() {
+			files[id] = e
+		}
+	}
+	return files
 }
 
 // List returns all saved sessions, newest first.
 // Uses file modification time for sorting to avoid loading all sessions.
 func List() ([]Entry, error) {
-	dir := sessionsDir()
+	return listFromDir(sessionsDir())
+}
+
+func listFromDir(dir string) ([]Entry, error) {
+	stored, err := StoredInventory(context.Background(), dir)
+	if err != nil {
+		return nil, err
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -707,95 +856,99 @@ func List() ([]Entry, error) {
 	}
 
 	var out []Entry
-	for _, e := range entries {
-		name := e.Name()
-		// Handle compound extension .jsonl.zstd
-		id := name
-		switch {
-		case strings.HasSuffix(name, ".jsonl.zstd"):
-			id = name[:len(name)-len(".jsonl.zstd")]
-		case strings.HasSuffix(name, ".jsonl"):
-			id = name[:len(name)-len(".jsonl")]
-		case strings.HasSuffix(name, ".json"):
-			id = name[:len(name)-len(".json")]
-		default:
+	for _, e := range stored {
+		if !e.Deleted {
+			out = append(out, e)
+		}
+	}
+	for id, e := range preferredSessionFiles(entries) {
+		if _, found := stored[id]; found {
 			continue
 		}
-
 		// Use file info for timestamp (fast, no parsing needed)
 		info, err := e.Info()
 		if err != nil {
 			continue
 		}
 
-		// Only load the first user message for preview (don't parse full file)
 		path := filepath.Join(dir, e.Name())
-		preview := loadPreview(path)
-		out = append(out, Entry{
-			ID:         id,
-			Preview:    preview,
-			Model:      loadModel(path),
-			ExportPath: path,
-			UpdatedAt:  info.ModTime(),
-		})
+		summary := fileSummary(path)
+		summary.ID, summary.ExportPath, summary.UpdatedAt = id, path, info.ModTime()
+		out = append(out, summary)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].UpdatedAt.After(out[j].UpdatedAt)
+	})
 	return out, nil
 }
 
-// loadPreview reads only enough of a session file to extract the first user message.
-func loadPreview(path string) string {
-	f, err := os.Open(path) // #nosec G304 -- path built from sessionsDir() + directory entry name returned by os.ReadDir
-	if err != nil {
-		return ""
+// Label returns the saved title, falling back to the first user message.
+func (e Entry) Label() string {
+	if e.Name != "" {
+		return e.Name
 	}
-	defer func() { _ = f.Close() }()
+	return e.Preview
+}
 
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024) // tolerate long message lines
-	linesRead := 0
+func previewText(text string) string {
+	runes := []rune(text)
+	if len(runes) > 80 {
+		return string(runes[:80]) + "..."
+	}
+	return text
+}
 
-	for scanner.Scan() && linesRead < 10 {
-		linesRead++
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-
-		var msg Message
-		if json.Unmarshal(line, &msg) == nil && msg.Role == "user" && msg.Content != "" {
-			preview := msg.Content
-			if runes := []rune(preview); len(runes) > 80 {
-				preview = string(runes[:80]) + "..."
-			}
-			return preview
+func sessionPreview(messages []Message) string {
+	for _, msg := range messages {
+		if msg.Role == "user" && msg.Content != "" {
+			return previewText(msg.Content)
 		}
 	}
 	return ""
 }
 
-// loadModel reads only the session-meta line (the first line, which is
-// plaintext even for zstd-compressed sessions) and returns the stored model,
-// or "" when it cannot be determined. It is a cheap partial read used by List.
-func loadModel(path string) string {
-	f, err := os.Open(path) // #nosec G304 -- path built from sessionsDir() + directory entry name returned by os.ReadDir
+func fileSummary(path string) Entry {
+	var summary Entry
+	if strings.HasSuffix(path, ".json") {
+		if s, err := loadLegacyJSONFile(path); err == nil {
+			summary.Name, summary.Model, summary.CWD = s.Name, s.Model, s.CWD
+			summary.ParentSessionID = s.ParentSessionID
+			summary.Preview = sessionPreview(s.Messages)
+		}
+		return summary
+	}
+
+	f, err := os.Open(path) // #nosec G304 -- discovered by listing the session directory
 	if err != nil {
-		return ""
+		return summary
 	}
 	defer func() { _ = f.Close() }()
 
+	// Both JSONL encodings leave metadata and messages in plaintext before
+	// the event journal. Bound the read for sessions with no early user text.
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	if !scanner.Scan() {
-		return ""
+	for i := 0; i < 10 && scanner.Scan(); i++ {
+		var row struct {
+			Name, CWD, Model, Role, Content string
+			ParentSessionID                 string `json:"parent_session_id"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &row); err != nil {
+			break
+		}
+		if i == 0 {
+			summary.Name, summary.CWD, summary.Model = row.Name, row.CWD, row.Model
+			summary.ParentSessionID = row.ParentSessionID
+		}
+		if row.Role == "user" && row.Content != "" {
+			summary.Preview = previewText(row.Content)
+			break
+		}
 	}
-	var meta struct {
-		Model string `json:"model"`
-	}
-	if err := json.Unmarshal(scanner.Bytes(), &meta); err != nil {
-		return ""
-	}
-	return meta.Model
+	return summary
 }
 
 // LoadLatestForCWD returns the newest saved session for cwd.
@@ -809,6 +962,25 @@ func LoadLatestForCWD(cwd string) (*Session, error) {
 	}
 	if abs, err := filepath.Abs(cwd); err == nil {
 		cwd = abs
+	}
+	sqlite, err := SQLiteEnabled()
+	if err != nil {
+		return nil, err
+	}
+	if sqlite || UsesGenerationStorage() {
+		entries, err := List()
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			if e.CWD == cwd || e.CWD == "" {
+				s, err := Load(e.ID)
+				if err == nil && (s.CWD == cwd || s.CWD == "") {
+					return s, nil
+				}
+			}
+		}
+		return nil, fmt.Errorf("no saved session for %s", cwd)
 	}
 
 	// Scan files by modification time without loading all sessions
@@ -824,18 +996,7 @@ func LoadLatestForCWD(cwd string) (*Session, error) {
 	}
 	var candidates []candidate
 
-	for _, e := range entries {
-		name := e.Name()
-		var id string
-		if strings.HasSuffix(name, ".jsonl.zstd") {
-			id = name[:len(name)-len(".jsonl.zstd")]
-		} else {
-			ext := filepath.Ext(name)
-			if ext != ".jsonl" && ext != ".json" {
-				continue
-			}
-			id = name[:len(name)-len(ext)]
-		}
+	for id, e := range preferredSessionFiles(entries) {
 		info, err := e.Info()
 		if err != nil {
 			continue
@@ -844,6 +1005,9 @@ func LoadLatestForCWD(cwd string) (*Session, error) {
 	}
 
 	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].time.Equal(candidates[j].time) {
+			return candidates[i].id < candidates[j].id
+		}
 		return candidates[i].time.After(candidates[j].time)
 	})
 
@@ -874,11 +1038,18 @@ func LoadLatest() (*Session, error) {
 
 // MigrateToJSONL converts a legacy JSON session to JSONL format.
 func MigrateToJSONL(id string) error {
+	if err := ValidateID(id); err != nil {
+		return err
+	}
 	s, err := loadLegacyJSON(id)
 	if err != nil {
 		return err
 	}
-	return Save(s)
+	s.ID = id
+	if err := prepareSessionForSave(s); err != nil {
+		return err
+	}
+	return writeJSONLSession(s, sessionsDir(), false)
 }
 
 // JsonlCompression selects the physical encoding for JSONL session artifacts.
@@ -965,13 +1136,12 @@ func detectCompression(path string) JsonlCompression {
 	reader := bufio.NewReaderSize(f, 65536)
 	// Skip all plaintext JSONL lines (header + messages) until we hit binary data
 	for {
+		if startsZstdFrame(reader) {
+			return JsonlCompressionZstd
+		}
 		line, err := reader.ReadString('\n')
 		if err != nil {
 			return JsonlCompressionNone
-		}
-		// Check if this line starts with a zstd magic byte (binary frame)
-		if len(line) >= 4 && binary.LittleEndian.Uint32([]byte(line[:4])) == zstdz.ZstdMagic {
-			return JsonlCompressionZstd
 		}
 		// If the line is not valid JSON (doesn't start with '{'), it's binary
 		trimmed := bytes.TrimSpace([]byte(line))
@@ -984,96 +1154,6 @@ func detectCompression(path string) JsonlCompression {
 		}
 		// Line is JSON — continue to next line
 	}
-}
-
-// loadZstdJSONLFile reads a zstd-compressed JSONL session file. The header
-// line and message lines are plaintext; the event spine is written as
-// concatenated independently-decodable Zstandard frames.
-func loadZstdJSONLFile(path, id string) (*Session, error) {
-	f, err := os.Open(path) // #nosec G304 -- path built from sessionsDir()+session ID
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-
-	// Use SessionLogScanner to read header + messages (plaintext), then
-	// decompress zstd frames for events.
-	scanner := NewSessionLogScanner(f, id)
-	if err := scanner.Scan(); err != nil {
-		return nil, fmt.Errorf("read zstd session %s: %w", id, err)
-	}
-	meta := scanner.Header()
-	messages := scanner.Messages()
-
-	// Read remaining bytes and decompress zstd frames
-	remaining := scanner.Remaining()
-	if len(remaining) > 0 {
-		scan := zstdz.ScanFrames(remaining, 0)
-		dec := zstdz.NewFrameReflect()
-		defer dec.Close()
-		for frameData := range dec.Decode(remaining, scan.Frames) {
-			for _, raw := range bytes.Split(bytes.TrimRight(frameData, "\n"), []byte("\n")) {
-				if len(bytes.TrimSpace(raw)) == 0 {
-					continue
-				}
-				// Decode as chunk row or event line
-				var kind struct {
-					Type string `json:"type"`
-				}
-				_ = json.Unmarshal(raw, &kind)
-				if eventlog.IsStorageRecord(kind.Type) {
-					decoded, derr := eventlog.DecodeStorageRecord(raw)
-					if derr != nil {
-						slog.Warn("session: skipped corrupted chunk row in zstd", "session", id, "err", derr)
-						continue
-					}
-					scanner.events = append(scanner.events, decoded...)
-					continue
-				}
-				if eventlog.Type(kind.Type).Known() {
-					var ev eventlog.WireEvent
-					if jerr := json.Unmarshal(raw, &ev); jerr != nil {
-						slog.Warn("session: skipped corrupted event in zstd", "session", id, "err", jerr)
-						continue
-					}
-					scanner.events = append(scanner.events, ev)
-				}
-			}
-		}
-	}
-
-	var s Session
-	s.ID = id
-	s.Messages = messages
-	events := scanner.Events()
-	if len(events) > 0 {
-		decoded, derr := eventlog.DecodeWire(events)
-		if derr != nil {
-			return nil, fmt.Errorf("read zstd session %s: %w", id, derr)
-		}
-		// Relational validation is best-effort for the same reason as loadJSONLFile.
-		if rerr := eventlog.ValidateRelations(decoded); rerr != nil {
-			slog.Warn("session: relational invariant violation (zstd)", "session", id, "err", rerr)
-		}
-		s.Events = events
-	}
-	if meta != nil {
-		s.Model = asString(meta["model"])
-		s.Provider = asString(meta["provider"])
-		s.Agent = asString(meta["agent"])
-		s.CWD = asString(meta["cwd"])
-		s.Name = asString(meta["name"])
-		if v, ok := meta["created_at"].(string); ok {
-			s.CreatedAt, _ = time.Parse(time.RFC3339, v)
-		}
-		if v, ok := meta["updated_at"].(string); ok {
-			s.UpdatedAt, _ = time.Parse(time.RFC3339, v)
-		}
-	}
-	if len(s.Messages) == 0 && meta == nil {
-		return nil, ErrNotFound
-	}
-	return &s, nil
 }
 
 // SessionLogScanResult is the structured result of scanning a session log.
@@ -1099,7 +1179,6 @@ type SessionLogScanner struct {
 	inputBytes     int64
 	issue          error
 	finished       bool
-	tornStart      bool
 }
 
 // NewSessionLogScanner creates a scanner that reads header + messages from
@@ -1141,6 +1220,10 @@ func (s *SessionLogScanner) Scan() error {
 	lineNo := 0
 	firstLine := true
 	for {
+		if startsZstdFrame(s.reader) {
+			s.finished = true
+			return s.issue
+		}
 		line, lpErr := s.reader.ReadSlice('\n')
 		isPrefix := errors.Is(lpErr, bufio.ErrBufferFull)
 		if isPrefix {
@@ -1151,15 +1234,6 @@ func (s *SessionLogScanner) Scan() error {
 			lineNo++
 			firstLine = false
 			continue
-		}
-		// Check for zstd frame magic after the first line
-		if firstLine && len(line) > 0 {
-			// Check if this is a zstd frame (not a JSON header line)
-			if len(line) >= 4 && binary.LittleEndian.Uint32(line[:4]) == zstdz.ZstdMagic {
-				s.tornStart = true
-				s.finished = true
-				return s.issue
-			}
 		}
 		s.inputBytes += int64(len(line))
 		if lpErr != nil && !(errors.Is(lpErr, io.EOF) && len(line) > 0) {

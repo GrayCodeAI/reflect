@@ -36,6 +36,8 @@ type ManifestV2 struct {
 	HarnessBundle string `json:"harness_bundle,omitempty"`
 	// Services declares package-local executables available to profile service rows.
 	Services []ManifestService `json:"services,omitempty"`
+	// WebCards add plain-text information or optional chat drafts to the browser.
+	WebCards []WebCard `json:"web_cards,omitempty"`
 }
 
 // ManifestService describes a one-shot start command and optional stop command.
@@ -123,7 +125,7 @@ func ParseManifestV2(pluginDir string) (*ManifestV2, error) {
 
 // IsV2 returns true if any V2-specific fields are populated.
 func (m *ManifestV2) IsV2() bool {
-	if m.Components != nil || m.HarnessBundle != "" || len(m.Services) > 0 || (m.Mode != "" && m.Mode != "subprocess") {
+	if m.Components != nil || m.HarnessBundle != "" || len(m.Services) > 0 || len(m.WebCards) > 0 || (m.Mode != "" && m.Mode != "subprocess") {
 		return true
 	}
 	if len(m.Hooks) > 0 {
@@ -174,7 +176,7 @@ func (m *ManifestV2) ValidateV2() []string {
 	if m.Version == "" {
 		issues = append(issues, "version is required")
 	}
-	if len(m.Tools) == 0 && len(m.Hooks) == 0 && len(m.Services) == 0 && m.Components == nil && m.HarnessBundle == "" {
+	if len(m.Tools) == 0 && len(m.Hooks) == 0 && len(m.Services) == 0 && len(m.WebCards) == 0 && m.Components == nil && m.HarnessBundle == "" {
 		issues = append(issues, "at least one plugin contribution is required")
 	}
 
@@ -209,6 +211,9 @@ func (m *ManifestV2) ValidateV2() []string {
 	}
 
 	if err := validateServiceDeclarations(m); err != nil {
+		issues = append(issues, err.Error())
+	}
+	if err := validateWebCards(m); err != nil {
 		issues = append(issues, err.Error())
 	}
 

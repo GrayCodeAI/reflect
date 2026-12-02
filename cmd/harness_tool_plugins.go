@@ -1,6 +1,10 @@
 package cmd
 
 import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
 	"github.com/GrayCodeAI/reflect/internal/harness/profile"
 	"github.com/GrayCodeAI/reflect/internal/lsp"
 	"github.com/GrayCodeAI/reflect/internal/tool"
@@ -191,6 +195,11 @@ func selectedNativeTools(plan profile.Plan) (eager, lazy []tool.Tool) {
 			lazy = append(lazy, p.tool)
 		}
 	}
+	if plan.Choice("tools") == "tools.standard" && plan.Choice("program") == "program.wasm" {
+		if program, err := programTool(plan.Config("program")); err == nil {
+			eager = append(eager, program)
+		}
+	}
 	return eager, lazy
 }
 
@@ -202,4 +211,32 @@ func allTools() []tool.Tool {
 		out = append(out, p.tool)
 	}
 	return out
+}
+
+func programTool(raw json.RawMessage) (tool.RunCodeTool, error) {
+	var cfg struct {
+		Tools    []string `json:"tools"`
+		MaxCalls *int     `json:"max_calls"`
+	}
+	if err := profile.Decode(raw, &cfg); err != nil {
+		return tool.RunCodeTool{}, err
+	}
+	if len(cfg.Tools) == 0 || len(cfg.Tools) > 128 {
+		return tool.RunCodeTool{}, fmt.Errorf("a program must bind 1 to 128 tool names")
+	}
+	seen := make(map[string]bool)
+	for _, name := range cfg.Tools {
+		if name == "" || name != strings.TrimSpace(name) || strings.EqualFold(name, "RunCode") || seen[name] {
+			return tool.RunCodeTool{}, fmt.Errorf("invalid or duplicate program tool %q", name)
+		}
+		seen[name] = true
+	}
+	maxCalls := 32
+	if cfg.MaxCalls != nil {
+		maxCalls = *cfg.MaxCalls
+	}
+	if maxCalls < 1 || maxCalls > 128 {
+		return tool.RunCodeTool{}, fmt.Errorf("program max_calls must be in [1, 128]")
+	}
+	return tool.RunCodeTool{Tools: cfg.Tools, MaxCalls: maxCalls}, nil
 }

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/GrayCodeAI/reflect/internal/harness/profile"
+	"github.com/GrayCodeAI/reflect/internal/plugin"
 	"github.com/spf13/cobra"
 )
 
@@ -83,5 +84,44 @@ func TestProfileCanActivateItsOwnMissingBundle(t *testing.T) {
 	}
 	if err := prepareHarness(pluginActivateCmd); err != nil {
 		t.Fatalf("cannot reactivate package: %v", err)
+	}
+}
+
+func TestInstalledPresetRebasesPackagedModel(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	t.Setenv("REFLECT_CONFIG_DIR", t.TempDir())
+	t.Setenv("REFLECT_MANAGED_PLUGINS", "")
+	t.Chdir(t.TempDir())
+	pkg := t.TempDir()
+	files := map[string]string{
+		"plugin.json":  `{"name":"preset-sample","version":"1.0.0","description":"preset fixture","harness_bundle":"harness.json"}`,
+		"harness.json": `{"presets":{"local":{"plugins":[{"id":"model","plugin":"model.command","config":{"executable":"${plugin_root}/local","model":"fixture"}}]}}}`,
+		"local":        "#!/bin/sh\nexit 0\n",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(pkg, name), []byte(content), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := plugin.Install(pkg); err != nil {
+		t.Fatal(err)
+	}
+	if err := pluginActivateCmd.RunE(pluginActivateCmd, []string{"preset-sample"}); err != nil {
+		t.Fatal(err)
+	}
+	layer, err := installedHarnessBundle("preset-sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindings := layer.Presets["local"].Plugins
+	if len(bindings) != 1 {
+		t.Fatalf("preset bindings %v", bindings)
+	}
+	model, err := commandModel(bindings[0].Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(model.Executable) || filepath.Base(model.Executable) != "local" {
+		t.Fatalf("packaged model %q", model.Executable)
 	}
 }

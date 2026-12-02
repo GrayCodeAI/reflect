@@ -53,6 +53,7 @@ const (
 
 // SpawnRequest is the cross-repo contract for spawning a subagent.
 type SpawnRequest struct {
+	Persona        string `json:"persona,omitempty"`
 	Prompt         string `json:"prompt"`
 	Description    string `json:"description,omitempty"`
 	SubagentType   string `json:"subagent_type,omitempty"`
@@ -155,6 +156,7 @@ func DefaultCapabilityForType(t SubagentType) CapabilityMode {
 
 // Normalized is a validated, alias-resolved spawn request.
 type Normalized struct {
+	Persona        string
 	Prompt         string
 	Description    string
 	SubagentType   SubagentType
@@ -219,6 +221,7 @@ func (r SpawnRequest) Normalize() (Normalized, error) {
 	}
 
 	return Normalized{
+		Persona:        strings.TrimSpace(r.Persona),
 		Prompt:         prompt,
 		Description:    strings.TrimSpace(r.Description),
 		SubagentType:   st,

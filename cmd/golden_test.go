@@ -31,6 +31,10 @@ func TestGoldenHelp(t *testing.T) {
 				rootCmd.SetOut(os.Stdout)
 				rootCmd.SetErr(os.Stderr)
 				rootCmd.SetArgs(nil)
+				if help := rootCmd.Flags().Lookup("help"); help != nil {
+					_ = help.Value.Set("false")
+					help.Changed = false
+				}
 			})
 			buf := new(bytes.Buffer)
 			groupRootCommands()

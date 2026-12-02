@@ -215,3 +215,23 @@ func sameFilePath(a, b string) bool {
 	}
 	return a == b
 }
+
+// ChildDirectory resolves a delegated workspace against the parent's allowed roots.
+func ChildDirectory(ctx context.Context, workspace string, extra []string, requested string) (string, error) {
+	ctx = WithToolContext(ctx, &ToolContext{WorkingDir: workspace, AllowedDirectories: extra})
+	if err := validatePathAllowed(ctx, requested); err != nil {
+		return "", err
+	}
+	path, err := guardedAbs(resolveToolPath(ctx, requested))
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("child workspace %q must be a directory", path)
+	}
+	return path, nil
+}

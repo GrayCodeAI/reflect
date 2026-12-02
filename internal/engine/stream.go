@@ -258,6 +258,27 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 
 	recoveryCount := 0
 	turnCount := 0
+	// Provider retry/turn limits restart with each user prompt. Journal turn
+	// numbers continue across the persisted conversation, including cold resume.
+	journal := s.Persistence().Journal()
+	journalTurn := 0
+	if journal != nil {
+		starts := journal.OfType(eventlog.TurnStart)
+		if len(starts) > 0 {
+			if last, ok := starts[len(starts)-1].Data.(eventlog.BoundaryFact); ok {
+				journalTurn = last.Turn
+			}
+		}
+	}
+	openBoundary := false
+	closeBoundary := func(reason string) {
+		if openBoundary {
+			journal.AppendStepEnd(journalTurn, 1)
+			journal.AppendTurnEnd(journalTurn, reason)
+			openBoundary = false
+		}
+	}
+	defer closeBoundary("interrupted")
 	toolTurns := 0 // turns that used tools (for skill distillation)
 	var toolsUsedSet map[string]bool
 	var filesModifiedSet map[string]bool
@@ -270,19 +291,18 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		// Close the boundary of the previous turn before evaluating whether to
 		// start another. Doing this first keeps the guard-condition exit path
 		// from leaving the prior turn unclosed.
-		if j := s.Persistence().Journal(); j != nil && turnCount > 0 {
-			j.AppendStepEnd(turnCount, 1)
-			j.AppendTurnEnd(turnCount, "completed")
-		}
+		closeBoundary("completed")
 		if !s.checkGuardConditions(ctx, ch, turnCount, snowball, loopDet) {
 			return
 		}
 		s.EnsureSkillCatalogStatement()
 		turnCount++
 
-		if j := s.Persistence().Journal(); j != nil {
-			j.AppendTurnStart(turnCount)
-			j.AppendStepStart(turnCount, 1)
+		if journal != nil {
+			journalTurn++
+			journal.AppendTurnStart(journalTurn)
+			journal.AppendStepStart(journalTurn, 1)
+			openBoundary = true
 		}
 
 		if s.LifecycleSvc().Limits() != nil {
@@ -527,7 +547,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			sawThinking = false
 			// Emit stream block-start lifecycle event (DSH block-start seam).
 			if j := s.Persistence().Journal(); j != nil {
-				j.AppendStreamBlockStart(turnCount, streamAttempt+1)
+				j.AppendStreamBlockStart(journalTurn, 1)
 			}
 		eventLoop:
 			for {
@@ -556,7 +576,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 					case "content":
 						textContent.WriteString(ev.Content)
 						if j := s.Persistence().Journal(); j != nil {
-							j.AppendAssistantChunk(turnCount, 1, ev.Content)
+							j.AppendAssistantChunk(journalTurn, 1, ev.Content)
 						}
 						ch <- StreamEvent{Type: "content", Content: ev.Content}
 					case "thinking":
@@ -564,7 +584,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 							sawThinking = true
 							thinkingContent.WriteString(ev.Thinking)
 							if j := s.Persistence().Journal(); j != nil {
-								j.AppendAssistantThinkingChunk(turnCount, 1, ev.Thinking)
+								j.AppendAssistantThinkingChunk(journalTurn, 1, ev.Thinking)
 							}
 						}
 						ch <- StreamEvent{Type: "thinking", Content: ev.Thinking}
@@ -579,7 +599,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 										deltaArgs = str
 									}
 								}
-								j.AppendToolCallDelta(turnCount, 1, ev.ToolCall.Name, deltaArgs)
+								j.AppendToolCallDelta(journalTurn, 1, ev.ToolCall.Name, deltaArgs)
 							}
 						}
 					case "usage":
@@ -689,8 +709,8 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		}
 		// Emit stream block-end + finish lifecycle events (DSH block-end/finish seam).
 		if j := s.Persistence().Journal(); j != nil {
-			j.AppendStreamBlockEnd(turnCount, 1)
-			j.AppendStreamFinish(turnCount, 1, stopReason)
+			j.AppendStreamBlockEnd(journalTurn, 1)
+			j.AppendStreamFinish(journalTurn, 1, stopReason)
 		}
 		if streamErr != nil {
 			emit(StreamEvent{Type: "error", Content: streamErr.Error()})
@@ -815,10 +835,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		// No tool calls — done
 		if len(toolCalls) == 0 {
 			// This is the end of the stream; close the active boundaries.
-			if j := s.Persistence().Journal(); j != nil {
-				j.AppendStepEnd(turnCount, 1)
-				j.AppendTurnEnd(turnCount, "completed")
-			}
+			closeBoundary("completed")
 			// Integration pipeline: post-response (format, score, redact, cache, learn)
 			if s.LifecycleSvc().Pipeline() != nil && textContent.Len() > 0 {
 				postResult := s.LifecycleSvc().Pipeline().PostResponse(textContent.String(), s.Persistence().RawMessages())
@@ -929,7 +946,17 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			}
 		}
 
+		if journal != nil {
+			for _, call := range toolCalls {
+				journal.Append(eventlog.ToolWorkflowStart, eventlog.ToolWorkflowBounds{Turn: journalTurn, CallID: call.ID, Tool: call.Name})
+			}
+		}
 		results := s.Tools().ExecuteAll(ctx, toolCalls, ch, turnCount, textContent.String())
+		if journal != nil {
+			for _, result := range results {
+				journal.Append(eventlog.ToolWorkflowEnd, eventlog.ToolWorkflowBounds{Turn: journalTurn, CallID: result.tc.ID, Tool: result.tc.Name, Status: string(result.state)})
+			}
+		}
 
 		// Emit command.done events for Bash tool calls after execution (DSH
 		// command.done seam). command.run fires before execution; command.done

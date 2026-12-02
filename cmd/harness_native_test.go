@@ -3,7 +3,9 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -193,5 +195,64 @@ func TestServiceInvocationUnwindsOnCommandErrorAndRestoresSelection(t *testing.T
 	}
 	if calls != 2 || mounted != 1 || closed != 1 {
 		t.Fatalf("unexpected lifetime: calls %d starts %d closes %d", calls, mounted, closed)
+	}
+}
+
+func TestPresetDispatchesNativeApplication(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("REFLECT_CONFIG_DIR", dir)
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	if err := os.MkdirAll(filepath.Join(dir, "harness", "profiles"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := `{"presets":{"sample":{"plugins":[{"id":"application","plugin":"app.sample","config":{"tag":"from preset"}}]}}}`
+	if err := os.WriteFile(filepath.Join(dir, "harness", "profiles", "test-app.json"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	rootCmd.SetOut(&output)
+	rootCmd.SetArgs([]string{"--profile", "test-app", "--preset", "sample", "hello"})
+	t.Cleanup(func() { rootCmd.SetOut(os.Stdout); rootCmd.SetArgs(nil) })
+	app := engine.HarnessPlugin{Name: "app.sample", ValidateConfig: func(raw json.RawMessage) error { var fields struct{ Tag string }; return profile.Decode(raw, &fields) }, Application: func(_ context.Context, in engine.ApplicationContext) error {
+		_, err := fmt.Fprintf(&output, "%s %s", strings.Join(in.Args, " "), in.Config)
+		return err
+	}}
+	if err := ExecuteWithHarnessPlugins(app); err != nil {
+		t.Fatal(err)
+	}
+	if got := output.String(); got != `hello {"tag":"from preset"}` {
+		t.Fatalf("output = %q", got)
+	}
+	if len(harnessPresets) != 0 || harnessProfile == "test-app" {
+		t.Fatal("previous selection escaped invocation")
+	}
+}
+
+func TestNativeCommandUsesProfileAndUnregisters(t *testing.T) {
+	t.Setenv("REFLECT_CONFIG_DIR", t.TempDir())
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	path := filepath.Join(t.TempDir(), "override.json")
+	if err := os.WriteFile(path, []byte(`{"plugins":[{"id":"command.hello","plugin":"hello.second"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var ran string
+	makePlugin := func(name string) engine.HarnessPlugin {
+		return engine.HarnessPlugin{Name: name, Command: &engine.CommandPlugin{Name: "hello", Description: "Greet the caller", Run: func(_ context.Context, in engine.ApplicationContext) error {
+			ran = name + ":" + strings.Join(in.Args, " ")
+			return nil
+		}}}
+	}
+	rootCmd.SetArgs([]string{"--patch", path, "hello", "a", "b"})
+	t.Cleanup(func() { rootCmd.SetArgs(nil) })
+	if err := ExecuteWithHarnessPlugins(makePlugin("hello.first"), makePlugin("hello.second")); err != nil {
+		t.Fatal(err)
+	}
+	if ran != "hello.second:a b" {
+		t.Fatal(ran)
+	}
+	for _, cmd := range rootCmd.Commands() {
+		if cmd.Name() == "hello" {
+			t.Fatal("command survived host shutdown")
+		}
 	}
 }

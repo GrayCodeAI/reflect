@@ -71,7 +71,7 @@ func prepareSession(sess *engine.Session) (string, *session.Session, error) {
 		}
 		id = sessionIDFlag
 	}
-	if sessionIDFlag != "" && (resumeID != "" || continueFlag) {
+	if sessionIDFlag != "" && (resumeID != "" || continueFlag) && !forkSessionFlag {
 		// --session-id is ignored when --resume or --continue is also given.
 		fmt.Fprintf(os.Stderr, "%s\n", auditTint("reflect: --session-id ignored during resume/continue", textMuted))
 	}
@@ -94,9 +94,12 @@ func prepareSession(sess *engine.Session) (string, *session.Session, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if err := sess.RestoreConversation(sessionfeature.Hydrate(saved).Runtime, saved.Events); err != nil {
-		return "", nil, err
+	if saved.WorkMode != "" {
+		if err := sess.SetWorkMode(engine.WorkMode(saved.WorkMode)); err != nil {
+			return "", nil, err
+		}
 	}
+	sess.RestoreSpendUSD(saved.SpentUSD)
 	if forkSessionFlag {
 		if sessionIDFlag != "" {
 			if err := session.ValidateID(sessionIDFlag); err != nil {
@@ -104,7 +107,13 @@ func prepareSession(sess *engine.Session) (string, *session.Session, error) {
 			}
 			id = sessionIDFlag
 		}
-		return id, saved, nil
+		saved, err = session.ForkSnapshotAs(saved, id)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	if err := sess.RestoreConversation(sessionfeature.Hydrate(saved).Runtime, saved.Events); err != nil {
+		return "", nil, err
 	}
 	return saved.ID, saved, nil
 }

@@ -856,6 +856,7 @@ func (pe *PermissionEngine) promptDecisionWithSummary(ctx context.Context, tc To
 	}
 	resp := make(chan bool, 1)
 	pe.PromptFn(PermissionRequest{
+		Context: ctx,
 		PermissionRequest: contracts.PermissionRequest{
 			ToolName: tc.Name,
 			ToolID:   tc.ID,

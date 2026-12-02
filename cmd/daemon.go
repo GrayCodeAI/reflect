@@ -162,14 +162,15 @@ func runDaemonStart(_ *cobra.Command, _ []string) error {
 
 	daemon.SetVersion(version)
 	srv := daemon.New(daemon.Config{
-		Port:        daemonPort,
-		Host:        daemonHost,
-		APIKey:      apiKey,
-		CORSOrigins: daemonCORSOrigins,
-		TLSCertFile: daemonTLSCertFile,
-		TLSKeyFile:  daemonTLSKeyFile,
-		SecurityLog: secLog,
-		MaxAutonomy: daemonAutonomyFromFlag(daemonAutonomy),
+		Port:           daemonPort,
+		Host:           daemonHost,
+		APIKey:         apiKey,
+		CORSOrigins:    daemonCORSOrigins,
+		TLSCertFile:    daemonTLSCertFile,
+		TLSKeyFile:     daemonTLSKeyFile,
+		SecurityLog:    secLog,
+		MaxAutonomy:    daemonAutonomyFromFlag(daemonAutonomy),
+		MaxAutonomySet: true,
 	}, factory)
 	srv.SetGraphFactory(func(ctx context.Context, req daemon.GraphRequest) (executiongraph.Export, error) {
 		if err := ctx.Err(); err != nil {
@@ -426,7 +427,7 @@ func daemonAutonomyFromFlag(s string) safety.AutonomyLevel {
 		s = os.Getenv("REFLECT_DAEMON_AUTONOMY")
 	}
 	if s == "" {
-		return 0 // zero => DefaultMaxAutonomy in the daemon
+		return daemon.DefaultMaxAutonomy
 	}
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "0", "supervised":

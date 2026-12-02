@@ -7,7 +7,7 @@ import (
 	store "github.com/GrayCodeAI/reflect/internal/session"
 )
 
-// FilterEntries ranks saved sessions by ID, preview, and working-directory
+// FilterEntries ranks saved sessions by ID, name, preview, and working-directory
 // relevance while preserving recency as the tie-breaker.
 func FilterEntries(entries []store.Entry, query string) []store.Entry {
 	query = strings.ToLower(strings.TrimSpace(query))
@@ -22,6 +22,7 @@ func FilterEntries(entries []store.Entry, query string) []store.Entry {
 	results := make([]scored, 0, len(entries))
 	for i, entry := range entries {
 		id := strings.ToLower(entry.ID)
+		name := strings.ToLower(entry.Name)
 		preview := strings.ToLower(entry.Preview)
 		cwd := strings.ToLower(entry.CWD)
 		score := 0
@@ -30,13 +31,17 @@ func FilterEntries(entries []store.Entry, query string) []store.Entry {
 			score = 1000
 		case strings.Contains(id, query):
 			score = 800
+		case strings.HasPrefix(name, query):
+			score = 750
+		case strings.Contains(name, query):
+			score = 700
 		case strings.HasPrefix(preview, query):
 			score = 600
 		case strings.Contains(preview, query):
 			score = 500
 		case strings.Contains(cwd, query):
 			score = 400
-		case subsequenceMatch(preview, query):
+		case subsequenceMatch(name, query), subsequenceMatch(preview, query):
 			score = 300
 		case subsequenceMatch(id, query):
 			score = 200
@@ -71,11 +76,4 @@ func subsequenceMatch(target, query string) bool {
 		}
 	}
 	return index == len(queryRunes)
-}
-
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }

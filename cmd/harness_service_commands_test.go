@@ -70,6 +70,21 @@ func TestPluginServicesSlashCommand(t *testing.T) {
 		if err := mountCommandHarness(execCmd, plan, specs); err != nil {
 			return err
 		}
+		checkBrowserServices := func(wantPool bool) {
+			t.Helper()
+			inventory, err := browserInventory()
+			if err != nil {
+				t.Fatal(err)
+			}
+			active := make(map[string]bool)
+			for _, row := range inventory.Bindings {
+				active[row.Slot] = true
+			}
+			if active["app.pool"] != wantPool || active["app.client"] != wantPool || !active["app.clock"] {
+				t.Fatalf("browser inventory during service lifecycle: %v", active)
+			}
+		}
+		checkBrowserServices(true)
 		dispatch("/plugins", "system", pluginsSummary(nil))
 		list := dispatch("/plugins services", "system", "app.pool (pool)")
 		if !strings.Contains(list, "app.clock (clock)") || strings.Contains(list, "model.custom") {
@@ -84,6 +99,7 @@ func TestPluginServicesSlashCommand(t *testing.T) {
 			t.Fatalf("rejected unload ran disposers: %v", closed)
 		}
 		dispatch("/plugin unload app.pool", "system", "app.pool, app.client")
+		checkBrowserServices(false)
 		if !slices.Equal(closed, []string{"client", "pool"}) {
 			t.Fatalf("independent services closed in wrong order: %v", closed)
 		}

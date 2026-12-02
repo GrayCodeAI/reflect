@@ -216,6 +216,35 @@ func TestDuplicateWriteRejected(t *testing.T) {
 	}
 }
 
+func TestReusableStoreChecksPolicyAndConcurrentDuplicate(t *testing.T) {
+	dir := t.TempDir()
+	s := NewReusableFSStore(dir)
+	data := rasterFixture(t, MediaTypePNG)
+	ctx := t.Context()
+	results := make(chan error, 4)
+	for range 4 {
+		go func() {
+			_, err := s.SaveImage(ctx, SaveImage{Data: data, MediaType: MediaTypePNG})
+			results <- err
+		}()
+	}
+	for range 4 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("duplicate objects: %v, %v", entries, err)
+	}
+	limits := DefaultLimits()
+	limits.MediaTypes = []ImageMediaType{MediaTypeJPEG}
+	strict := NewFSStoreWithLimits(dir, limits)
+	if _, err := strict.SaveImage(ctx, SaveImage{Data: data, MediaType: MediaTypePNG}); CodeOf(err) != CodeUnsupportedType {
+		t.Fatalf("image MIME policy: %v", err)
+	}
+}
+
 func TestReadMissingAndCorrupt(t *testing.T) {
 	ctx := context.Background()
 	s := newTestStore(t)

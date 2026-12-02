@@ -9,6 +9,7 @@ import (
 func TestSubprocessEnv_ScrubsCredentials(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-secret")
 	t.Setenv("OPENAI_API_KEY", "sk-openai-secret")
+	t.Setenv("E2B_API_KEY", "account-secret")
 	t.Setenv("HOME", "/Users/test")
 	t.Setenv("PATH", "/usr/bin:/bin")
 	t.Setenv("REFLECT_SESSION_ID", "abc123")
@@ -28,6 +29,9 @@ func TestSubprocessEnv_ScrubsCredentials(t *testing.T) {
 	}
 	if _, ok := values["OPENAI_API_KEY"]; ok {
 		t.Fatal("OPENAI_API_KEY leaked into subprocess env")
+	}
+	if _, ok := values["E2B_API_KEY"]; ok {
+		t.Fatal("E2B_API_KEY leaked into subprocess env")
 	}
 	if values["HOME"] != "/Users/test" {
 		t.Fatalf("HOME should pass through, got %q", values["HOME"])

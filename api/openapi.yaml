@@ -125,6 +125,22 @@ components:
         tool_calls:
           type: integer
 
+    SavedSession:
+      type: object
+      required: [id, updated_at]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        preview:
+          type: string
+        model:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+
     GraphScope:
       type: object
       properties:
@@ -354,6 +370,11 @@ components:
           type: string
         tool_use: {}
         tool_results: {}
+        images:
+          type: array
+          description: Indices available for authenticated preview in the browser server.
+          items:
+            type: integer
 
     PaginatedMessages:
       type: object
@@ -607,6 +628,26 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/ChatRequest"
+          application/vnd.reflect.image-chat+json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ChatRequest"
+                - type: object
+                  required: [images]
+                  properties:
+                    images:
+                      type: array
+                      description: Browser server only. An image-capable model is required. The prompt can be empty.
+                      items:
+                        type: object
+                        required: [media_type, data]
+                        properties:
+                          media_type:
+                            type: string
+                            enum: [image/png, image/jpeg, image/webp, image/gif]
+                          data:
+                            type: string
+                            contentEncoding: base64
       responses:
         "200":
           description: Agent response (or SSE stream)
@@ -705,7 +746,15 @@ paths:
     get:
       operationId: listSessions
       tags: [sessions]
-      summary: List active daemon sessions
+      summary: List active daemon sessions or saved session history
+      parameters:
+        - name: scope
+          in: query
+          description: Use saved for all persisted sessions, sorted by most recently updated.
+          schema:
+            type: string
+            enum: [active, saved]
+            default: active
       responses:
         "200":
           description: Array of session records (no pagination envelope)
@@ -714,7 +763,9 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/Session"
+                  anyOf:
+                    - $ref: "#/components/schemas/Session"
+                    - $ref: "#/components/schemas/SavedSession"
         "401":
           description: Unauthorized
           content:

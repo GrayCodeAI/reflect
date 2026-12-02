@@ -29,12 +29,15 @@ func handlePluginServices(m *chatModel, args []string, _ string) (tea.Model, tea
 }
 
 func livePluginServices(args []string) (string, error) {
+	if len(args) != 0 && (args[0] == "reload" || args[0] == "realms") {
+		return managePluginRealm(args)
+	}
 	list := len(args) == 1 && args[0] == "services"
 	if !list && (len(args) != 2 || args[0] != "unload") {
-		return "", fmt.Errorf("use /plugins services or /plugins unload ID")
+		return "", fmt.Errorf("use /plugins services, /plugins unload ID, /plugins reload ID or /plugins realms")
 	}
-	catalog, plan := nativeRegistry.Load(), mountedHarness.Load()
-	if catalog == nil || catalog.runtime == nil || plan == nil {
+	runtime, plan := invocationServices(), mountedHarness.Load()
+	if runtime == nil || plan == nil {
 		if list {
 			return "No harness services are active.", nil
 		}
@@ -44,7 +47,7 @@ func livePluginServices(args []string) (string, error) {
 	if list {
 		var lines []string
 		for _, row := range rows {
-			if row.Kind == "service" && catalog.runtime.Active(row.ID) {
+			if row.Kind == "service" && runtime.Active(row.ID) {
 				lines = append(lines, fmt.Sprintf("  %s (%s)", row.ID, row.Plugin))
 			}
 		}
@@ -53,7 +56,7 @@ func livePluginServices(args []string) (string, error) {
 		}
 		return "Active harness services\n" + strings.Join(lines, "\n"), nil
 	}
-	return unloadPluginService(catalog.runtime, rows, args[1])
+	return unloadPluginService(runtime, rows, args[1])
 }
 
 func unloadPluginService(runtime *services.Runtime, rows []profile.Row, id string) (string, error) {

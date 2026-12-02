@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Reflect · Chat</title>
+  <link rel="stylesheet" href="/web/chat.css">
+  <script src="/web/chat.js" type="module"></script>
+</head>
+<body>
+  <main id="connect">
+    <section class="login">
+      <span class="brand">Reflect</span>
+      <h1>Connect to your workspace</h1>
+      <p>Paste the key from the browser key file shown by <code>reflect web</code>.</p>
+      <form id="login">
+        <label for="key">Browser key</label>
+        <input id="key" type="password" autocomplete="off" spellcheck="false" required>
+        <button class="primary">Connect</button>
+      </form>
+      <p id="login-status" role="status"></p>
+    </section>
+  </main>
+  <main id="workspace" hidden>
+    <aside>
+      <div class="brand">Reflect</div>
+      <button id="new-chat" class="primary">New session</button>
+      <span class="section-label">Session history</span>
+      <nav id="sessions" aria-label="Session history"></nav>
+      <button id="show-plugins" class="quiet">Harness plugins</button>
+      <button id="disconnect" class="quiet">Disconnect browser</button>
+    </aside>
+    <section id="chat" aria-label="Chat">
+      <header>
+        <h1 id="title">New session</h1><p id="metadata"></p>
+        <p id="readiness" role="status"></p>
+        <details id="session-options">
+          <summary>Session settings</summary>
+          <div class="options">
+            <label>Workspace directory<input id="cwd" placeholder="Current directory" spellcheck="false"></label>
+            <label>Model<input id="model" placeholder="Profile default" spellcheck="false"></label>
+            <label>Agent<input id="agent" placeholder="Profile default" spellcheck="false"></label>
+          </div>
+        </details>
+        <details id="session-activity" hidden>
+          <summary>Session activity</summary>
+          <button type="button" id="refresh-activity">Refresh</button>
+          <button type="button" id="new-reminder" hidden>Add reminder</button>
+          <div id="activity-list" aria-live="polite"></div>
+          <form id="reminder-form" hidden>
+            <label>Reminder<input id="reminder-prompt" required maxlength="4000" autocomplete="off"></label>
+            <label>Due (local time)<input id="reminder-due" type="datetime-local" step="1" required></label>
+            <label id="repeat-label">Repeat interval (optional)<input id="reminder-interval" placeholder="For example, 30m or 24h"></label>
+            <small>Due reminders appear on the next chat turn.</small>
+            <div><button class="primary" id="save-reminder">Save reminder</button>
+              <button type="button" id="cancel-reminder">Cancel</button></div>
+          </form>
+          <p id="reminder-status" role="status"></p>
+        </details>
+      </header>
+      <div id="timeline" tabindex="0" aria-label="Conversation history">
+        <button id="earlier" hidden>Load earlier messages</button>
+        <div id="messages"></div>
+      </div>
+      <footer>
+        <section id="interactions" aria-label="Requests from Reflect" aria-live="polite"></section>
+        <div id="image-tools" hidden>
+          <label class="choose-images">Attach images<input id="images" type="file" multiple></label>
+          <div id="selected-images"></div>
+        </div>
+        <p id="status" role="status"></p>
+        <form id="composer">
+          <label for="prompt" class="sr-only">Message</label>
+          <textarea id="prompt" rows="2" placeholder="Message Reflect…" required></textarea>
+          <button class="primary" id="send">Send</button>
+          <button type="button" id="stop" hidden>Stop</button>
+        </form>
+      </footer>
+    </section>
+  </main>
+  <dialog id="plugins" aria-labelledby="plugins-heading">
+    <div class="dialog-header"><h2 id="plugins-heading">Harness plugins</h2><button id="close-plugins">Close</button></div>
+    <p id="plugins-status" role="status"></p>
+    <div id="package-cards"></div>
+    <details id="bindings">
+      <summary id="bindings-title">Active bindings</summary>
+      <label for="filter-bindings" class="sr-only">Filter by slot or plugin</label>
+      <input id="filter-bindings" type="search" placeholder="Filter by slot or plugin" autocomplete="off">
+      <ul id="binding-rows"></ul>
+    </details>
+  </dialog>
+</body>
+</html>

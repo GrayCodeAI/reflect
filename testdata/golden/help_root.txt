@@ -38,6 +38,7 @@ Core:
   init        Interactive onboarding wizard for first-time setup
   mission     Run a multi-agent mission (parallel feature execution)
   setup       Run first-time setup again
+  web         Chat with Reflect in a local browser
 
 Workflow:
   checkpoint  Save and restore named session checkpoints
@@ -135,6 +136,7 @@ Flags:
       --output-format string               output format for --print: "text", "json", "stream-json", or "transcript" (default "text")
       --patch stringArray                  Apply a harness profile patch from a JSON file (repeatable)
       --power int                          power level 1-10 (auto-configures model, context, review depth) (default 5)
+      --preset stringArray                 Apply a named harness preset (repeatable)
   -p, --print                              print response and exit
       --profile string                     Harness profile name (default: REFLECT_PROFILE or default)
       --prompt string                      send a single prompt and exit (legacy alias for --print)
