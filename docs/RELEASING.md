@@ -7,9 +7,9 @@ that sets `VERSION` and the `CHANGELOG.md` section, then pushes the matching
 builds, signs and publishes the GitHub release. There is no release-please or
 other bot: nothing bumps `VERSION` or writes `CHANGELOG.md` automatically.
 
-The next release version comes from [`VERSION`](../VERSION). The new Reflect
-series restarts below the historical hawk versions; use explicit tags for
-Go installation rather than assuming `@latest` selects this series.
+The next release version comes from [`VERSION`](../VERSION). `@latest`
+currently resolves to `v1.0.0`; pin an explicit tag for reproducible Go
+installs.
 
 ## Tag protection
 
@@ -110,9 +110,9 @@ plainly when it is not, and refuses to install without cosign when
 
 | Channel | Status |
 |---|---|
-| GitHub release archives | Pending a Reflect release with matching archives. |
-| `install.sh` | Pending a Reflect release; refuses known hawk-era tags. |
-| `go install github.com/GrayCodeAI/reflect/cmd/reflect@latest` | Use an explicit Reflect tag or `@main`; historical higher tags affect `@latest`. |
+| GitHub release archives | Published for v1.0.0: six `reflect_<version>_<os>_<arch>` archives (linux/darwin/windows × amd64/arm64), `reflect_<version>_source.tar.gz`, one SPDX SBOM per archive, `checksums.txt` and `checksums.txt.sigstore.json`. |
+| `install.sh` | Available: downloads and verifies the published archives; refuses known hawk-era tags. |
+| `go install github.com/GrayCodeAI/reflect/cmd/reflect@latest` | Available; `@latest` resolves to v1.0.0. Pin an explicit version for reproducible installs. |
 | GitHub Action (`.github/actions/reflect`) | Requires Reflect release archives; installs through `install.sh` with cosign required. |
 | systemd unit (`packaging/systemd/reflect-daemon.service`) | Template for running `reflect daemon`; see the troubleshooting guide. |
 | Homebrew | **Not available.** Needs a `GrayCodeAI/homebrew-tap` repository, a fine-grained token with write access to it stored as a secret, and a `homebrew_casks` stanza in `.goreleaser.yml`. |
@@ -132,6 +132,6 @@ release.
 - Because no earlier tag is reachable from `main`, the release notes come only
   from the `CHANGELOG.md` section and the "Full changelog" compare link is
   omitted.
-- The historical higher-numbered hawk releases must not be confused with the
-  reset Reflect series. Publishing a lower version does not automatically make
-  it the Go proxy's `@latest`. Use explicit tags; do not rewrite existing tags.
+- The historical hawk releases must not be confused with the reset Reflect
+  series. `@latest` now resolves to `v1.0.0`; pin an explicit tag for
+  reproducible installs, and never rewrite existing tags.

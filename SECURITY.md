@@ -2,9 +2,8 @@
 
 ## Supported versions
 
-We support the latest minor version on each `0.x` line, and the latest two
-minor versions once `1.x` ships. Older versions receive critical-severity
-fixes only on a best-effort basis.
+We support the latest minor version on the current `1.x` line. Older
+versions receive critical-severity fixes only on a best-effort basis.
 
 The current canonical version is the contents of the [`VERSION`](./VERSION)
 file at the repo root. See [`docs/versioning.md`](https://github.com/GrayCodeAI/reflect/blob/main/docs/versioning.md)

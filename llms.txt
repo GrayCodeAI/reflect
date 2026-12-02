@@ -1,6 +1,6 @@
 # reflect
 
-> reflect is an independent, open-source AI coding agent from GrayCodeAI that lives in your terminal: a Go CLI and Bubble Tea TUI that reads and edits code, runs tests, and manages git through natural language, on any machine with a shell. Model routing goes through Relay, a separate, independently released model runtime consumed via its published public API — no sibling checkout is needed to build, test, or run this repo. Status: active development; contributor source builds are the primary path (see README "Status"). Install and quick-start instructions live in [README.md](README.md) — building from source requires Go 1.27.2+. This file is the agent-facing index: verification, repository map, docs, extension points, and boundaries.
+> reflect is an independent, open-source AI coding agent from GrayCodeAI that lives in your terminal: a Go CLI and Bubble Tea TUI that reads and edits code, runs tests, and manages git through natural language, on any machine with a shell. Model routing goes through Relay, a separate, independently released model runtime consumed via its published public API — no sibling checkout is needed to build, test, or run this repo. Status: 1.0.0 released; signed prebuilt archives are the primary install path (see README "Status"). Install and quick-start instructions live in [README.md](README.md) — building from source requires Go 1.27.2+. This file is the agent-facing index: verification, repository map, docs, extension points, and boundaries.
 
 ## Verification
 
@@ -96,7 +96,7 @@ From AGENTS.md; deeper detail in docs/user-guide/ and docs/plugin-development.md
 
 - Go 1.27.2+. Release builds are `CGO_ENABLED=0` static binaries for linux/darwin/windows on amd64/arm64 (Makefile `build`/`build-all`).
 - Conventional Commits. Signed commits are required. No `Co-authored-by:` trailers — the CI commit policy enforces both.
-- VERSION (currently 0.0.1) is the single source of truth. `make version-sync` (scripts/sync-version.py) regenerates package/OpenAPI metadata; `make version-check` rejects stale metadata and runs in `make ci`.
+- VERSION (currently 1.0.0) is the single source of truth. `make version-sync` (scripts/sync-version.py) regenerates package/OpenAPI metadata; `make version-check` rejects stale metadata and runs in `make ci`.
 - Tests live next to the source (`foo_test.go` beside `foo.go`), table-driven where practical; the race detector is standard (`make test-race`); golden help fixtures regenerate via `make update-golden`.
 - Formatting is gofumpt + goimports (`make fmt`), not plain gofmt.
 - Feature branches off `main`; never commit directly; merge only with green CI.
