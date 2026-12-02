@@ -20,6 +20,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ### Added
 
+- Profiles can add service rows from native Go plugins and installed packages. Reflect checks dependencies before startup, rolls back failures and closes consumers before providers. In chat, `/plugins services` and `/plugins unload ID` manage live services.
 - Reflect sessions can select model, prompt, turn loop, journal, tools and extensions through ordered plugin profiles. `reflect plugin tree` shows the effective configuration. Installed packages can supply profile bundles and custom Go launchers can register native services.
 - `reflect eval loop` can grade single-file Go repairs, run a credential-free smoke task, and save the submitted source, transcript, tool events and verdict for each trial.
 

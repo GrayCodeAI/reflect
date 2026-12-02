@@ -1,0 +1,7 @@
+{
+  "plugins": [
+    {"id": "prompt", "plugin": "prompt.service", "config": {"service": "review.prompt"}},
+    {"id": "review.prompt", "plugin": "package.service-prompt.prompt"},
+    {"id": "review.style", "plugin": "package.service-prompt.style", "config": {"style": "concise"}}
+  ]
+}

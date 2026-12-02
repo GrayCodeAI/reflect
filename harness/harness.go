@@ -1,21 +1,50 @@
-// Package harness exposes Reflect's native model, turn-loop, tool, prompt and journal
-// contracts to custom CLI launchers. Plugins run as trusted Go code. Register
-// each implementation in Run and select it by name in a harness profile.
+// Package harness exposes Reflect's service runtime and the native model,
+// turn-loop, tool, prompt and journal contracts. Register trusted plugins with
+// Run and select implementations in a harness profile.
 package harness
 
 import (
+	"context"
+
 	"github.com/GrayCodeAI/reflect/cmd"
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
+	"github.com/GrayCodeAI/reflect/internal/harness/services"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
-// Plugin supplies exactly one implementation. Model factories receive the
+// Plugin supplies one implementation and may require services by slot ID. Model factories receive the
 // host's transport selection. Turn drivers own one user turn. Journal providers
 // construct the live audit log and control its serialized representation. Prompt
 // providers receive the session workspace and return a base system prompt.
 type Plugin = engine.HarnessPlugin
+
+// A ServiceFactory exports one value from a mounted row. Its scope provides
+// that row's configuration, dependency lookup and cleanup registration.
+type (
+	ServiceScope   = services.Scope
+	ServiceFactory = services.Factory
+	ServiceSpec    = services.Spec
+	ServiceRuntime = services.Runtime
+)
+
+// LookupService retrieves a dependency by row ID and checks its Go type.
+func LookupService[T any](scope *ServiceScope, id string) (T, bool) {
+	if scope != nil {
+		if value, ok := scope.Lookup(id); ok {
+			dependency, matches := value.(T)
+			return dependency, matches
+		}
+	}
+	var zero T
+	return zero, false
+}
+
+// MountServices starts a standalone graph. Call Close to release its effects.
+func MountServices(ctx context.Context, specs ...ServiceSpec) (*ServiceRuntime, error) {
+	return services.Mount(ctx, specs)
+}
 
 type (
 	ModelBinding   = engine.ModelBinding
@@ -72,8 +101,8 @@ func ExportJournal(log *Journal) ([]WireEvent, error) {
 }
 
 // Run executes Reflect using the process's command-line arguments. Every call
-// releases its plugin registrations when the CLI returns. The launcher owns
-// resources supplied by its plugins and can close them after Run.
+// closes the selected plugin scopes and runs their registered cleanup functions
+// when the CLI returns.
 func Run(plugins ...Plugin) error {
 	return cmd.ExecuteWithHarnessPlugins(plugins...)
 }

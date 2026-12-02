@@ -25,15 +25,22 @@ type Slot struct {
 type Provider struct {
 	Name, Kind string
 	Validate   func(json.RawMessage) error
+	// Dynamic permits a service provider to supply new profile rows.
+	Dynamic bool
+	// Requires lists plugin row IDs used by this implementation.
+	Requires []string
+	// ConfigRequires derives additional dependencies from the final row config.
+	ConfigRequires func(json.RawMessage) ([]string, error)
 }
 
 // Row is one resolved binding in a profile.
 type Row struct {
-	ID      string          `json:"id"`
-	Kind    string          `json:"kind"`
-	Plugin  string          `json:"plugin"`
-	Enabled bool            `json:"enabled"`
-	Config  json.RawMessage `json:"config,omitempty"`
+	ID       string          `json:"id"`
+	Kind     string          `json:"kind"`
+	Plugin   string          `json:"plugin"`
+	Enabled  bool            `json:"enabled"`
+	Config   json.RawMessage `json:"config,omitempty"`
+	Requires []string        `json:"requires,omitempty"`
 }
 
 // Plan is immutable after resolution and can be shared by sessions.
@@ -62,12 +69,13 @@ func (p Plan) Rows() []Row {
 	rows := slices.Clone(p.rows)
 	for i := range rows {
 		rows[i].Config = bytes.Clone(rows[i].Config)
+		rows[i].Requires = slices.Clone(rows[i].Requires)
 	}
 	return rows
 }
 
-// Binding replaces selected fields of an existing slot. A new implementation
-// resets its configuration. An explicit config replaces the whole old object.
+// Binding patches a slot or introduces a named instance of a dynamic service.
+// Changing the implementation resets its config. An explicit config replaces it.
 type Binding struct {
 	ID      string          `json:"id"`
 	Plugin  string          `json:"plugin,omitempty"`
@@ -98,6 +106,7 @@ func Decode(data []byte, out any) error {
 func Resolve(slots []Slot, alternatives []Provider, layers []Layer) (Plan, error) {
 	p := Plan{index: make(map[string]int)}
 	providers := make(map[string]Provider)
+	hostNamespaces := make(map[string]bool)
 	for i, s := range slots {
 		if s.ID == "" || s.Kind == "" || s.Plugin == "" {
 			return Plan{}, fmt.Errorf("incomplete plugin slot %q", s.ID)
@@ -109,12 +118,17 @@ func Resolve(slots []Slot, alternatives []Provider, layers []Layer) (Plan, error
 			return Plan{}, fmt.Errorf("plugin %q has conflicting contracts", s.Plugin)
 		}
 		providers[s.Plugin] = Provider{Name: s.Plugin, Kind: s.Kind}
+		namespace, _, _ := strings.Cut(s.ID, ".")
+		hostNamespaces[strings.ToLower(namespace)] = true
 		p.index[s.ID] = i
 		p.rows = append(p.rows, Row{ID: s.ID, Kind: s.Kind, Plugin: s.Plugin, Enabled: true})
 	}
 	for _, impl := range alternatives {
 		if impl.Name == "" || impl.Kind == "" {
 			return Plan{}, fmt.Errorf("incomplete provider declaration")
+		}
+		if impl.Dynamic && impl.Kind != "service" {
+			return Plan{}, fmt.Errorf("dynamic provider %q must implement a service", impl.Name)
 		}
 		if _, dup := providers[impl.Name]; dup {
 			return Plan{}, fmt.Errorf("duplicate provider %q", impl.Name)
@@ -125,12 +139,22 @@ func Resolve(slots []Slot, alternatives []Provider, layers []Layer) (Plan, error
 		for _, b := range layer.Plugins {
 			i, ok := p.index[b.ID]
 			if !ok {
-				return Plan{}, fmt.Errorf("unknown plugin slot %q", b.ID)
+				impl := providers[b.Plugin]
+				if !impl.Dynamic {
+					return Plan{}, fmt.Errorf("unknown plugin slot %q: new rows require a registered service provider", b.ID)
+				}
+				namespace, _, _ := strings.Cut(b.ID, ".")
+				if !serviceIDPattern.MatchString(b.ID) || hostNamespaces[namespace] {
+					return Plan{}, fmt.Errorf("invalid or reserved service ID %q", b.ID)
+				}
+				i = len(p.rows)
+				p.index[b.ID] = i
+				p.rows = append(p.rows, Row{ID: b.ID, Kind: impl.Kind, Plugin: impl.Name, Enabled: true})
 			}
 			r := &p.rows[i]
 			if b.Plugin != "" && b.Plugin != r.Plugin {
 				impl, ok := providers[b.Plugin]
-				if !ok || impl.Kind != r.Kind {
+				if !ok || impl.Kind != r.Kind || (i >= len(slots) && !impl.Dynamic) {
 					return Plan{}, fmt.Errorf("slot %s requires a %s plugin, got %q", r.ID, r.Kind, b.Plugin)
 				}
 				r.Plugin, r.Config = b.Plugin, nil
@@ -144,22 +168,35 @@ func Resolve(slots []Slot, alternatives []Provider, layers []Layer) (Plan, error
 		}
 	}
 	for i, r := range p.rows {
-		if !r.Enabled && !slots[i].Optional {
+		if i < len(slots) && !r.Enabled && !slots[i].Optional {
 			return Plan{}, fmt.Errorf("required slot %q cannot be disabled", r.ID)
 		}
-		validate := providers[r.Plugin].Validate
+		impl := providers[r.Plugin]
+		p.rows[i].Requires = slices.Clone(impl.Requires)
+		validate := impl.Validate
 		if validate != nil {
-			if err := validate(r.Config); err != nil {
+			if err := validate(bytes.Clone(r.Config)); err != nil {
 				return Plan{}, fmt.Errorf("config for %s (%s): %w", r.ID, r.Plugin, err)
 			}
-		} else if len(r.Config) != 0 && string(r.Config) != "{}" {
+		} else if impl.ConfigRequires == nil && len(r.Config) != 0 && string(r.Config) != "{}" {
 			return Plan{}, fmt.Errorf("plugin %q does not accept configuration", r.Plugin)
+		}
+		if impl.ConfigRequires != nil {
+			deps, err := impl.ConfigRequires(bytes.Clone(r.Config))
+			if err != nil {
+				return Plan{}, fmt.Errorf("dependencies for %s (%s): %w", r.ID, r.Plugin, err)
+			}
+			p.rows[i].Requires = append(p.rows[i].Requires, deps...)
 		}
 	}
 	return p, nil
 }
 
 var namePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
+
+// A service instance is qualified by its namespace. Host-provided slot
+// namespaces are reserved even when the requested ID differs from every slot.
+var serviceIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$`)
 
 // DecodeLayer parses one JSON object and rejects unknown fields.
 func DecodeLayer(data []byte) (Layer, error) {

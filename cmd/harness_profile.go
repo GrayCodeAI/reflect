@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/harness/profile"
+	"github.com/GrayCodeAI/reflect/internal/harness/services"
 	"github.com/GrayCodeAI/reflect/internal/plugin"
 	"github.com/GrayCodeAI/reflect/internal/provider/commandmodel"
 	"github.com/GrayCodeAI/reflect/internal/storage"
@@ -69,10 +71,16 @@ func commandModel(raw json.RawMessage) (commandmodel.Config, error) {
 }
 
 func resolveHarnessPlan() (profile.Plan, error) {
-	return resolveHarnessPlanWith(installedHarnessBundle)
+	boot, err := composeHarness(installedHarnessBundle, false)
+	return boot.plan, err
 }
 
-func resolveHarnessPlanWith(loadBundle func(string) (profile.Layer, error)) (profile.Plan, error) {
+type harnessBoot struct {
+	plan     profile.Plan
+	services []services.Spec
+}
+
+func composeHarness(loadBundle func(string) (profile.Layer, error), recoverPackages bool) (harnessBoot, error) {
 	slots := engine.HarnessSlots()
 	slots = append(slots, toolPluginSlots()...)
 	slots = append(slots, profile.Slot{ID: "prompt", Kind: "prompt", Plugin: "prompt.reflect"})
@@ -92,6 +100,7 @@ func resolveHarnessPlanWith(loadBundle func(string) (profile.Layer, error)) (pro
 	alternatives := append(engine.HarnessAlternatives(), toolPluginAlternatives()...)
 	alternatives = append(alternatives, nativeHarnessProviders()...)
 	alternatives = append(alternatives, profile.Provider{Name: "prompt.text", Kind: "prompt", Validate: validatePrompt},
+		profile.Provider{Name: "prompt.service", Kind: "prompt", ConfigRequires: servicePromptDependencies},
 		profile.Provider{Name: "model.command", Kind: "model", Validate: func(raw json.RawMessage) error { _, err := commandModel(raw); return err }})
 	off := false
 	minimal := []profile.Binding{
@@ -109,9 +118,38 @@ func resolveHarnessPlanWith(loadBundle func(string) (profile.Layer, error)) (pro
 	}
 	layers, err := profile.LoadLayers(filepath.Join(storage.ConfigDir(), "harness"), harnessName(), templates, harnessPatches, loadBundle)
 	if err != nil {
-		return profile.Plan{}, err
+		return harnessBoot{}, err
 	}
-	return profile.Resolve(slots, alternatives, layers)
+	definitions := make(map[string]engine.HarnessPlugin)
+	if c := nativeRegistry.Load(); c != nil {
+		maps.Copy(definitions, c.definitions)
+	} else {
+		definitions["prompt.service"] = newServicePrompt()
+	}
+	installed, err := packageServicePlugins(layers, recoverPackages)
+	if err != nil {
+		return harnessBoot{}, err
+	}
+	for _, impl := range installed {
+		p, err := impl.Provider()
+		if err != nil {
+			return harnessBoot{}, err
+		}
+		alternatives = append(alternatives, p)
+		definitions[impl.Name] = impl
+	}
+	plan, err := profile.Resolve(slots, alternatives, layers)
+	if err != nil {
+		return harnessBoot{}, err
+	}
+	specs, err := nativeServiceSpecs(plan, definitions)
+	if err != nil {
+		return harnessBoot{}, err
+	}
+	if err := services.Validate(specs); err != nil {
+		return harnessBoot{}, err
+	}
+	return harnessBoot{plan: plan, services: specs}, nil
 }
 
 func activeHarnessPlan() (profile.Plan, error) {
@@ -125,7 +163,8 @@ func prepareHarness(cmd *cobra.Command) error {
 	loadBundle := installedHarnessBundle
 	// A freshly restored profile may reference a package the operator is
 	// installing or reactivating. Only management can omit unavailable bundles.
-	if cmd.CommandPath() == "reflect plugin activate" || cmd.CommandPath() == "reflect plugin install" || cmd.CommandPath() == "reflect plugin marketplace install" {
+	recoverPackages := cmd.CommandPath() == "reflect plugin activate" || cmd.CommandPath() == "reflect plugin install" || cmd.CommandPath() == "reflect plugin marketplace install"
+	if recoverPackages {
 		loadBundle = func(name string) (profile.Layer, error) {
 			layer, err := installedHarnessBundle(name)
 			if errors.Is(err, plugin.ErrBundleUnavailable) {
@@ -134,11 +173,11 @@ func prepareHarness(cmd *cobra.Command) error {
 			return layer, err
 		}
 	}
-	plan, err := resolveHarnessPlanWith(loadBundle)
+	boot, err := composeHarness(loadBundle, recoverPackages)
 	if err != nil {
 		return fmt.Errorf("harness profile %q: %w", harnessName(), err)
 	}
-	return mountCommandHarness(cmd, plan)
+	return mountCommandHarness(cmd, boot.plan, boot.services)
 }
 
 func harnessCommandEnabled(cmd *cobra.Command, plan *profile.Plan) bool {
@@ -152,12 +191,48 @@ func harnessCommandEnabled(cmd *cobra.Command, plan *profile.Plan) bool {
 	return top.Parent() == nil || top.Name() == "help" || top.Name() == "completion" || strings.HasPrefix(top.Name(), "__complete") || plan.Enabled("command."+top.Name())
 }
 
-func mountCommandHarness(cmd *cobra.Command, plan profile.Plan) error {
+func mountCommandHarness(cmd *cobra.Command, plan profile.Plan, specs []services.Spec) error {
 	if !harnessCommandEnabled(cmd, &plan) {
 		return fmt.Errorf("command %q is disabled by harness profile %q", cmd.CommandPath(), harnessName())
 	}
+	if len(specs) != 0 && startsNativeServices(cmd) {
+		c := nativeRegistry.Load()
+		if c == nil {
+			return fmt.Errorf("service startup requires an active harness invocation")
+		}
+		if c.runtime != nil {
+			return fmt.Errorf("native services are already mounted")
+		}
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		r, err := services.Mount(ctx, specs)
+		if err != nil {
+			return err
+		}
+		c.runtime = r
+	}
 	mountedHarness.Store(&plan)
 	return nil
+}
+
+func startsNativeServices(cmd *cobra.Command) bool {
+	if cmd.Parent() == nil {
+		return !dumpHarness && !versionFlag
+	}
+	for parent := cmd; parent != nil; parent = parent.Parent() {
+		switch parent.Name() {
+		case "plugin", "help", "completion", "__complete", "__completeNoDesc", "version":
+			return false
+		}
+	}
+	if cmd.CommandPath() == "reflect eval loop" {
+		smoke, _ := cmd.Flags().GetBool("smoke")
+		list, _ := cmd.Flags().GetBool("list")
+		return !smoke && !list
+	}
+	return true
 }
 
 func printHarnessPlan(cmd *cobra.Command) error {

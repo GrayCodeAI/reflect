@@ -94,6 +94,65 @@ printf '%s\n' '{"plugins":[{"id":"loop","plugin":"loop.transcript-length"}]}' > 
 go run ./examples/plugins/native-launcher --profile offline --patch loop.json exec --ephemeral "Hello"
 ```
 
+### Add a service and depend on it
+
+An activated package can ship executable services for the standard Reflect
+binary. The sample package builds a code-review prompt from two services.
+Run it from the Reflect checkout with Python 3 available.
+
+```bash
+reflect plugin install ./examples/plugins/service-prompt
+reflect plugin activate service-prompt
+printf '%s\n' '{"bundles":["plugin:service-prompt"]}' > review-services.json
+reflect --profile offline --patch review-services.json plugin tree
+reflect --profile offline --patch review-services.json exec --ephemeral "Inspect this session"
+```
+
+The tree shows the prompt depending on `review.prompt`, which depends on
+`review.style`. The offline diagnostic exercises setup without an API key.
+Use your inference profile to generate a review. [Sample manifest and bundle](../../examples/plugins/service-prompt/plugin.json)
+
+Each row binds a namespaced instance ID to a registered implementation.
+An ID such as `review.style` can be introduced directly in a profile. Use
+lowercase dot-separated names outside Reflect's built-in namespaces.
+`package.<package-name>.<service-name>` selects a service declared in an active
+package. Higher layers can reconfigure, replace, or disable its row. A
+`requires` declaration names the **row ID**, so its consumers follow a
+replacement automatically. `prompt.service` uses the string supplied by the
+row named in its `config.service` field.
+
+Package service declarations take `name`, a package-relative `command`,
+optional `args`, and optional `requires`. Reflect starts the executable with
+one JSON object on stdin. The fields are `version` (1), `phase` (`"start"`),
+`config`, and `dependencies` keyed by the declared row IDs. One JSON value
+on stdout becomes the service value. An optional `stop_args` array runs the
+same executable on teardown with `phase: "stop"` and the started `value`.
+An empty array invokes it without arguments. Services that acquire external
+resources should handle a stop with a null value following a failed start.
+Package executables run with the operator's environment and OS permissions.
+Each process has a 30-second deadline, a 1 MiB stdout limit and an 8 KiB stderr
+limit. A service instance lives for one invocation. A daemon shares its
+invocation services across its client sessions.
+
+Go code can provide a service directly with `harness.Plugin.Service`. Consumers
+declare `Requires` and call `harness.LookupService[T](scope, id)` during
+`Setup` or service startup. Register cleanup with `scope.OnClose` immediately
+after acquiring a resource. The native launcher example includes a
+`prompt.greeting` provider that consumes an `example.greeting` service.
+[Go example](../../examples/plugins/native-launcher/main.go)
+
+Reflect checks for missing dependencies and cycles before invoking a factory.
+Inspection with `--dump-config` or `plugin tree` does not start services.
+A failed start releases the resources already acquired. On shutdown, consumers
+close before providers. Cleanup functions within one service run in reverse
+registration order.
+
+In chat, `/plugins services` lists live services. `/plugins unload ID` releases
+that service and its dependents for the current invocation. Services backing
+an active model, loop, journal, prompt or tool registry live until the host
+exits. Edit the profile to change the next launch. Embedded Go hosts can use
+`harness.MountServices`, `Unload`, and `Close` to manage their own graph.
+
 Evaluation trials honor the selected model, prompt, turn loop and journal.
 Their tool registry is limited to the evaluation workspace. `eval loop --smoke`
 uses its scripted model and fixed tools so it can check the grader independently.
@@ -243,6 +302,7 @@ reflect plugin marketplace install go-review
 | `version` | Plugin version |
 | `mode` | `subprocess` (default) or `daemon` |
 | `entrypoint` | Binary path for daemon mode |
+| `services` | Lifecycle-managed package executables with optional service dependencies and stop arguments |
 | `harness_bundle` | Optional package-relative JSON bundle selected by `plugin:<name>` in a profile |
 | `tools` | Tool definitions with `name`, `description`, `command`, `args`, `input_schema`, `timeout_seconds` |
 | `hooks` | `event`, `command`, `async`, `priority` |

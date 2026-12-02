@@ -148,7 +148,11 @@ func installPackage(srcDir, expectedName string, overwrite bool) (string, error)
 	if issues := ValidateManifestIdentity(m.Name, m.Version); len(issues) > 0 {
 		return "", fmt.Errorf("invalid plugin identity: %s", strings.Join(issues, "; "))
 	}
-	if _, err := ParseManifestV2(stage); err != nil {
+	v2, err := ParseManifestV2(stage)
+	if err != nil {
+		return "", err
+	}
+	if err := validateServiceDeclarations(v2); err != nil {
 		return "", err
 	}
 	if _, err := DiscoverComponents(stage); err != nil {

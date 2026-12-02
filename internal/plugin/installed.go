@@ -161,6 +161,9 @@ func SetInstalledEnabled(cwd, name string, enabled bool) error {
 		}
 		state := StateDisabled
 		if enabled {
+			if err := validateServiceDeclarations(p.manifest); err != nil {
+				return err
+			}
 			if err := p.validateTools(); err != nil {
 				return err
 			}

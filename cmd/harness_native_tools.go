@@ -38,14 +38,14 @@ func replacementTools(ctx context.Context, p profile.Plan, workspace string) ([]
 		return nil, nil
 	}
 	catalog := nativeRegistry.Load()
-	if catalog == nil || catalog.tools[name] == nil {
+	if catalog == nil || catalog.definitions[name].Tools == nil {
 		return nil, fmt.Errorf("tools provider %q unavailable", name)
 	}
 	dir, err := filepath.Abs(workspace)
 	if err != nil {
 		return nil, err
 	}
-	provided, err := catalog.tools[name](ctx, engine.ToolsContext{Workspace: dir})
+	provided, err := catalog.definitions[name].Tools(ctx, engine.ToolsContext{Workspace: dir})
 	if err != nil {
 		return nil, fmt.Errorf("mount %s: %w", name, err)
 	}

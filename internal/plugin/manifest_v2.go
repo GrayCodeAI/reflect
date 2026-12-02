@@ -34,6 +34,19 @@ type ManifestV2 struct {
 	// HarnessBundle is the package-relative JSON file selected by a profile's
 	// explicit "plugin:<name>" bundle reference.
 	HarnessBundle string `json:"harness_bundle,omitempty"`
+	// Services declares package-local executables available to profile service rows.
+	Services []ManifestService `json:"services,omitempty"`
+}
+
+// ManifestService describes a one-shot start command and optional stop command.
+// Both use the same package-local executable. An explicit empty stop_args array
+// requests a stop invocation with no arguments.
+type ManifestService struct {
+	Name     string   `json:"name"`
+	Command  string   `json:"command"`
+	Args     []string `json:"args,omitempty"`
+	Requires []string `json:"requires,omitempty"`
+	StopArgs []string `json:"stop_args,omitzero"`
 }
 
 // Components describes optional multi-component package layout (PACK-05).
@@ -110,7 +123,7 @@ func ParseManifestV2(pluginDir string) (*ManifestV2, error) {
 
 // IsV2 returns true if any V2-specific fields are populated.
 func (m *ManifestV2) IsV2() bool {
-	if m.Components != nil || m.HarnessBundle != "" || (m.Mode != "" && m.Mode != "subprocess") {
+	if m.Components != nil || m.HarnessBundle != "" || len(m.Services) > 0 || (m.Mode != "" && m.Mode != "subprocess") {
 		return true
 	}
 	if len(m.Hooks) > 0 {
@@ -161,8 +174,8 @@ func (m *ManifestV2) ValidateV2() []string {
 	if m.Version == "" {
 		issues = append(issues, "version is required")
 	}
-	if len(m.Tools) == 0 && len(m.Hooks) == 0 && m.Components == nil && m.HarnessBundle == "" {
-		issues = append(issues, "at least one tool or hook is required")
+	if len(m.Tools) == 0 && len(m.Hooks) == 0 && len(m.Services) == 0 && m.Components == nil && m.HarnessBundle == "" {
+		issues = append(issues, "at least one plugin contribution is required")
 	}
 
 	// V2-specific validation
@@ -193,6 +206,10 @@ func (m *ManifestV2) ValidateV2() []string {
 		if hook.Command == "" {
 			issues = append(issues, fmt.Sprintf("hooks[%d]: command is required", i))
 		}
+	}
+
+	if err := validateServiceDeclarations(m); err != nil {
+		issues = append(issues, err.Error())
 	}
 
 	validPerms := map[string]bool{"network": true, "filesystem": true, "env": true}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/daemon"
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/harness/profile"
+	"github.com/GrayCodeAI/reflect/internal/harness/services"
 	"github.com/spf13/cobra"
 )
 
@@ -136,5 +138,60 @@ func TestOfflineStartupAndDaemonReady(t *testing.T) {
 	chat := chatModel{session: s}
 	if text := chat.chatConnectionStatus(); !strings.Contains(text, "offline") || !strings.Contains(text, "diagnostic") {
 		t.Fatalf("missing model identity in footer: %q", text)
+	}
+}
+
+func TestServiceInvocationUnwindsOnCommandErrorAndRestoresSelection(t *testing.T) {
+	// Run both launches in the same isolated process. The production entrypoint
+	// configures process-wide Cobra output and should not modify other tests.
+	const child = "REFLECT_TEST_SERVICE_REPEATED_INVOCATION"
+	if os.Getenv(child) != "1" {
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), executable, "-test.run=^TestServiceInvocationUnwindsOnCommandErrorAndRestoresSelection$")
+		cmd.Env = append(os.Environ(), child+"=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("repeated invocation: %v\n%s", err, out)
+		}
+		return
+	}
+	t.Setenv("REFLECT_CONFIG_DIR", t.TempDir())
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	t.Setenv("REFLECT_PROFILE", "offline")
+	patch := filepath.Join(t.TempDir(), "service.json")
+	if err := os.WriteFile(patch, []byte(`{"plugins":[{"id":"probe.resource","plugin":"service.probe"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	commandFailure, closeFailure := errors.New("command failed"), errors.New("close failed")
+	var mounted, closed, calls int
+	impl := engine.HarnessPlugin{Name: "service.probe", Service: func(_ context.Context, scope *services.Scope) (any, error) {
+		mounted++
+		return "data", scope.OnClose(func() error { closed++; return closeFailure })
+	}}
+	probe := &cobra.Command{Use: "service-invocation-test", RunE: func(*cobra.Command, []string) error {
+		calls++
+		if calls == 1 {
+			return commandFailure
+		}
+		return nil
+	}}
+	rootCmd.AddCommand(probe)
+	t.Cleanup(func() { rootCmd.RemoveCommand(probe); rootCmd.SetArgs(nil) })
+	rootCmd.SetArgs([]string{"--patch", patch, probe.Name()})
+	err := ExecuteWithHarnessPlugins(impl)
+	if !errors.Is(err, commandFailure) || !errors.Is(err, closeFailure) {
+		t.Fatalf("lost command or cleanup error: %v", err)
+	}
+	if nativeRegistry.Load() != nil || mounted != 1 || closed != 1 {
+		t.Fatalf("first invocation: mounted %d closed %d", mounted, closed)
+	}
+	rootCmd.SetArgs([]string{probe.Name()})
+	if err := ExecuteWithHarnessPlugins(impl); err != nil {
+		t.Fatalf("bare invocation reused service: %v", err)
+	}
+	if calls != 2 || mounted != 1 || closed != 1 {
+		t.Fatalf("unexpected lifetime: calls %d starts %d closes %d", calls, mounted, closed)
 	}
 }

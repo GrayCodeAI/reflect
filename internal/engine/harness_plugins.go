@@ -2,11 +2,13 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
 	"github.com/GrayCodeAI/reflect/internal/harness/profile"
+	"github.com/GrayCodeAI/reflect/internal/harness/services"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
@@ -55,6 +57,15 @@ type HarnessPlugin struct {
 	Journal JournalProvider
 	Prompt  PromptProvider
 	Tools   ToolsProvider
+	// Service supplies a named capability declared by a profile row.
+	Service services.Factory
+	// Requires names the profile rows available to Setup and Service.
+	Requires []string
+	// Setup acquires resources for the selected implementation before use.
+	// Register release functions on the scope as resources are acquired.
+	Setup func(context.Context, *services.Scope) error
+	// ValidateConfig checks a row's complete config during profile resolution.
+	ValidateConfig func(json.RawMessage) error
 }
 
 func (p HarnessPlugin) kind() (string, error) {
@@ -74,6 +85,9 @@ func (p HarnessPlugin) kind() (string, error) {
 	if p.Tools != nil {
 		kinds = append(kinds, "tools")
 	}
+	if p.Service != nil {
+		kinds = append(kinds, "service")
+	}
 	if p.Name == "" || len(kinds) != 1 {
 		return "", fmt.Errorf("native harness plugin %q must name exactly one service", p.Name)
 	}
@@ -83,7 +97,7 @@ func (p HarnessPlugin) kind() (string, error) {
 // Provider describes this plugin to the profile resolver.
 func (p HarnessPlugin) Provider() (profile.Provider, error) {
 	kind, err := p.kind()
-	return profile.Provider{Name: p.Name, Kind: kind}, err
+	return profile.Provider{Name: p.Name, Kind: kind, Dynamic: kind == "service", Requires: slices.Clone(p.Requires), Validate: p.ValidateConfig}, err
 }
 
 type memoryJournal struct{ transient bool }

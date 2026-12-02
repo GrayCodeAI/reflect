@@ -506,26 +506,20 @@ func init() {
 		},
 	})
 
-	// /plugins — list installed plugins
+	// /plugins — installed packages and the current invocation's services.
 	subcommandRegistry.Register(&delegatingCommand{
 		name:        "plugins",
-		description: "list installed plugins",
-		usage:       "",
-		handler: func(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
-			m.messages = append(m.messages, displayMsg{role: "system", content: pluginsSummary(m.pluginRuntime)})
-			return m, nil
-		},
+		description: "list installed plugins and manage live services",
+		usage:       "[services | unload ID]",
+		handler:     handlePluginServices,
 	})
 
 	// /plugin — alias for /plugins
 	subcommandRegistry.Register(&delegatingCommand{
 		name:        "plugin",
 		description: "list installed plugins (alias for /plugins)",
-		usage:       "",
-		handler: func(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
-			m.messages = append(m.messages, displayMsg{role: "system", content: pluginsSummary(m.pluginRuntime)})
-			return m, nil
-		},
+		usage:       "[services | unload ID]",
+		handler:     handlePluginServices,
 	})
 
 	// /upgrade — check for updates
