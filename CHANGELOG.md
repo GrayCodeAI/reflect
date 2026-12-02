@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASING.md).
 
-> **Version history.** The next release, versioned by [`VERSION`](./VERSION), is the first published
+> **Version history.** Version 1.0.0, versioned by [`VERSION`](./VERSION), is the first published
 > under the `reflect` name and module path `github.com/GrayCodeAI/reflect`. Sections
 > labelled `hawk` below are kept as the historical record of the project
 > before the rename: `hawk 0.2.0` is the `v0.2.0` tag, which (like `v0.1.0`
@@ -36,7 +36,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - **`make release` no longer publishes** from a workstation; releases come only from the tag-triggered workflow.
 - **npm scaffolding kept unpublished**: packages are marked `"private": true` with the correct MIT license, and assembly stamps the meta package and its `optionalDependencies` and reads GoReleaser v2's output paths. Nothing is published to npm.
 - **Dependency renamed eyrie → relay**: reflect now depends on
-  `github.com/GrayCodeAI/relay v0.0.1` (the provider runtime was renamed).
+  `github.com/GrayCodeAI/relay v1.0.0` (the provider runtime was renamed).
   All imports, env vars (`EYRIE_CONFIG_DIR` → `RELAY_CONFIG_DIR`,
   `EYRIE_MODEL_CATALOG_PATH` → `RELAY_MODEL_CATALOG_PATH`), boundary-guard
   scripts, ecosystem manifest entries, docs, and internal identifiers were

@@ -23,9 +23,9 @@ Platform/provider capability metadata is separate: [`platform-capabilities.json`
 
 Supported matrix names:
 
-- **`stable`** — reserved for the most recent combination of released versions
-  tested end-to-end. It is currently omitted because the existing tags declare
-  different module paths; add it after both renamed modules have releases.
+- **`stable`** — the most recent combination of released versions tested
+  end-to-end: `reflect` 1.0.0 with the Relay version pinned in `go.mod`
+  (`relay` 1.0.0).
 - **`next`** — the bleeding edge: the latest commit on each repo's `main`
   branch. CI runs the integration tests against this matrix on every PR to
   any eco repo.

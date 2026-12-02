@@ -81,11 +81,10 @@ bash reflect/scripts/check-relay-client-imports.sh
 bash reflect/scripts/check-no-replace-directives.sh
 ```
 
-## Phase 3: Published-module cutover — pending external release
+## Phase 3: Published-module cutover — complete
 
-The local Relay source already uses Eagle contracts. Reflect's current published
-Relay pseudo-version still declares the retired compatibility contract
-transitively, so this phase requires publishing the compatible Relay revision.
+Reflect pins the published `github.com/GrayCodeAI/relay v1.0.0`; the retired
+compatibility module is no longer in the module graph.
 
 1. Publish the current Eagle-compatible Relay revision.
 2. Resolve its canonical Go pseudo-version from the published commit.

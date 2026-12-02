@@ -55,17 +55,17 @@ at [graycodeai.com](https://graycodeai.com/changelog).
 
 ## Install
 
-Install v1.0.0 on linux or macOS (amd64/arm64):
+Install v1.0.0 on linux, macOS or Windows (amd64/arm64; on Windows run `install.sh` from Git Bash, MSYS2 or Cygwin):
 
 ```bash
 # Script: installs ~/.reflect/bin/reflect-<version> and links it as ~/.reflect/bin/reflect.
 # Always checks the archive's SHA-256 against checksums.txt; also verifies the
 # cosign signature of checksums.txt when cosign is installed (it says so when
 # it is not). Set REFLECT_REQUIRE_COSIGN=1 to refuse installing without cosign.
-curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/v1.0.0/install.sh | sh
 
 # Pin a version or choose the install prefix (see: sh install.sh --help)
-curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/main/install.sh | sh -s -- --version 1.0.0 --prefix "$HOME/.reflect"
+curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/v1.0.0/install.sh | sh -s -- --version 1.0.0 --prefix "$HOME/.reflect"
 
 # Go toolchain (Go 1.27.2+): build the tagged module from source
 go install github.com/GrayCodeAI/reflect/cmd/reflect@v1.0.0
@@ -142,9 +142,9 @@ calls. Use `--auto full` when the agent needs shell tools and you trust the
 ticket and repository. See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full
 local workflow and its current limits.
 
-Optional: install the current `main` with the Go toolchain. Historical
-higher-numbered hawk tags mean `@latest` cannot be relied on for the reset
-version series. Use `@main` or an explicit Reflect release tag.
+Optional: install the current `main` with the Go toolchain. `@latest`
+resolves to the newest Reflect release (v1.0.0 today); pin an explicit version
+for reproducible installs.
 ```bash
 go install github.com/GrayCodeAI/reflect/cmd/reflect@main
 ```
