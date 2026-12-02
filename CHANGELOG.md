@@ -18,6 +18,10 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ## [Unreleased]
 
+### Added
+
+- `reflect eval loop` can grade single-file Go repairs, run a credential-free smoke task, and save the submitted source, transcript, tool events and verdict for each trial.
+
 ## [1.0.0] — 2026-12-01
 
 ### Added

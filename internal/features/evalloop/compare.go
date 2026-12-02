@@ -17,7 +17,11 @@ type Inputs struct {
 	Prompt   string `json:"prompt"`
 	// ConfigVersion is bumped whenever loop limits/system-prompt semantics
 	// change, so a change in configuration invalidates cached hashes.
-	ConfigVersion int `json:"config_version"`
+	ConfigVersion int    `json:"config_version"`
+	SystemPrompt  string `json:"system_prompt,omitempty"`
+	MaxTurns      int    `json:"max_turns,omitempty"`
+	ToolSchemas   string `json:"tool_schemas,omitempty"`
+	Error         string `json:"error,omitempty"`
 }
 
 // ReproHashOf returns a deterministic SHA-256 over the run inputs and the
@@ -65,13 +69,19 @@ type Comparison struct {
 // stable ordering (by reproducibility hash) so identical runs are adjacent.
 func Compare(results []Result) Comparison {
 	cmp := Comparison{Runs: make([]RunRecord, 0, len(results))}
-	for _, r := range results {
+	for i, r := range results {
 		rec := RunRecord{
 			Model: r.Model, Provider: r.Provider, Output: truncate(r.Output, 200),
 			Tokens: r.TokensUsed, CostUSD: r.CostUSD,
 			Duration: r.Duration.String(), Repro: r.ReproHash,
 		}
 		cmp.Runs = append(cmp.Runs, rec)
+		if i == 0 {
+			cmp.MinTokens, cmp.MinCostUSD, cmp.MinDuration = r.TokensUsed, r.CostUSD, r.Duration
+		}
+		cmp.MinTokens, cmp.MaxTokens = min(cmp.MinTokens, r.TokensUsed), max(cmp.MaxTokens, r.TokensUsed)
+		cmp.MinCostUSD, cmp.MaxCostUSD = min(cmp.MinCostUSD, r.CostUSD), max(cmp.MaxCostUSD, r.CostUSD)
+		cmp.MinDuration, cmp.MaxDuration = min(cmp.MinDuration, r.Duration), max(cmp.MaxDuration, r.Duration)
 	}
 	sort.SliceStable(cmp.Runs, func(i, j int) bool { return cmp.Runs[i].Repro < cmp.Runs[j].Repro })
 
@@ -79,18 +89,6 @@ func Compare(results []Result) Comparison {
 	for _, rec := range cmp.Runs {
 		if rec.Repro != "" {
 			unique[rec.Repro] = true
-		}
-		if cmp.MinTokens == 0 || rec.Tokens < cmp.MinTokens {
-			cmp.MinTokens = rec.Tokens
-		}
-		if rec.Tokens > cmp.MaxTokens {
-			cmp.MaxTokens = rec.Tokens
-		}
-		if cmp.MinCostUSD == 0 || rec.CostUSD < cmp.MinCostUSD {
-			cmp.MinCostUSD = rec.CostUSD
-		}
-		if rec.CostUSD > cmp.MaxCostUSD {
-			cmp.MaxCostUSD = rec.CostUSD
 		}
 	}
 	cmp.TotalRuns = len(cmp.Runs)
@@ -102,7 +100,7 @@ func Compare(results []Result) Comparison {
 func FormatComparison(cmp Comparison) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Runs: %d (unique repro hashes: %d)\n", cmp.TotalRuns, cmp.UniqueHashes)
-	fmt.Fprintf(&b, "Tokens: %d..%d | Cost USD: %.6f..%.6f\n", cmp.MinTokens, cmp.MaxTokens, cmp.MinCostUSD, cmp.MaxCostUSD)
+	fmt.Fprintf(&b, "Tokens: %d..%d | Cost USD: %.6f..%.6f | Duration: %s..%s\n", cmp.MinTokens, cmp.MaxTokens, cmp.MinCostUSD, cmp.MaxCostUSD, cmp.MinDuration, cmp.MaxDuration)
 	for _, rec := range cmp.Runs {
 		fmt.Fprintf(&b, "- %s/%s tokens=%d cost=%.6f dur=%s repro=%s\n", rec.Provider, rec.Model, rec.Tokens, rec.CostUSD, rec.Duration, shortHash(rec.Repro))
 	}
@@ -110,10 +108,13 @@ func FormatComparison(cmp Comparison) string {
 }
 
 func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
+	for byteIndex := range s {
+		if n == 0 {
+			return s[:byteIndex]
+		}
+		n--
 	}
-	return s[:n]
+	return s
 }
 
 func shortHash(h string) string {

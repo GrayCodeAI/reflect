@@ -30,6 +30,8 @@ import (
 // and the per-tool timeout. Extracted from Session in Phase 6 of the
 // god-object decomposition (see docs/session-decomposition.md).
 type ToolService struct {
+	// Evaluation sessions retain bounded results inline without writing personal cache files.
+	inlineOutputLimit int
 	registry          *tool.Registry
 	tracer            *oteltrace.Tracer
 	agentSpawn        tool.AgentSpawnFn
@@ -641,6 +643,12 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 // tool service makes output limits consistent for agent-loop and slash-command
 // execution paths.
 func (s *ToolService) NormalizeOutput(output, canonicalTool, toolID string, contextWindow int) string {
+	if s.inlineOutputLimit > 0 {
+		if len(output) > s.inlineOutputLimit {
+			return truncateOutputStructurally(output, s.inlineOutputLimit)
+		}
+		return output
+	}
 	maxChars := 50000
 	if contextWindow > 0 {
 		dynamic := contextWindow * 20 / 100 * 4

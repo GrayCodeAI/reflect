@@ -1,0 +1,44 @@
+{
+  "id": "stable-unique",
+  "prompt": "Fix StableUnique in unique.go. Return distinct strings in first-seen order. Preserve case and empty strings. Return an empty slice for empty input.",
+  "file": "unique.go",
+  "source": "package main\n\nimport \"slices\"\n\nfunc StableUnique(items []string) []string {\n\treturn slices.Compact(items)\n}\n",
+  "function": "StableUnique",
+  "inputs": [
+    [
+      "b",
+      "a",
+      "b",
+      "c",
+      "a"
+    ],
+    [
+      "",
+      "B",
+      "b",
+      "",
+      "B"
+    ],
+    [],
+    [
+      "z",
+      "z"
+    ]
+  ],
+  "expected": [
+    [
+      "b",
+      "a",
+      "c"
+    ],
+    [
+      "",
+      "B",
+      "b"
+    ],
+    [],
+    [
+      "z"
+    ]
+  ]
+}

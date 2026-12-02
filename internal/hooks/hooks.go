@@ -204,31 +204,48 @@ func sortHooks(hooks []Hook) {
 // Global registry instance.
 var global = NewRegistry()
 
+type registryKey struct{}
+
+// WithRegistry scopes lifecycle hook dispatch and draining to this context.
+// Tool permission decisions continue to use the process policy.
+func WithRegistry(ctx context.Context, registry *Registry) context.Context {
+	return context.WithValue(ctx, registryKey{}, registry)
+}
+
+func registryFor(ctx context.Context) *Registry {
+	if ctx != nil {
+		if registry, ok := ctx.Value(registryKey{}).(*Registry); ok && registry != nil {
+			return registry
+		}
+	}
+	return global
+}
+
 // Register adds a hook to the global registry.
 func Register(h Hook) { global.Register(h) }
 
-// Execute runs all hooks for an event on the global registry.
+// Execute runs all hooks for an event on the context registry, defaulting to the global registry.
 func Execute(ctx context.Context, event EventType, data map[string]interface{}) error {
-	return global.Execute(ctx, event, data)
+	return registryFor(ctx).Execute(ctx, event, data)
 }
 
-// ExecuteAsync runs hooks asynchronously on the global registry.
+// ExecuteAsync runs hooks asynchronously on the context registry.
 func ExecuteAsync(ctx context.Context, event EventType, data map[string]interface{}) {
-	global.ExecuteAsync(ctx, event, data)
+	registryFor(ctx).ExecuteAsync(ctx, event, data)
 }
 
-// ExecuteEnvelope runs all hooks for an event on the global registry using a typed envelope.
+// ExecuteEnvelope runs all hooks for an event on the context registry using a typed envelope.
 func ExecuteEnvelope(ctx context.Context, env EventEnvelope) error {
-	return global.ExecuteEnvelope(ctx, env)
+	return registryFor(ctx).ExecuteEnvelope(ctx, env)
 }
 
-// ExecuteAsyncEnvelope runs hooks asynchronously on the global registry using a typed envelope.
+// ExecuteAsyncEnvelope runs hooks asynchronously on the context registry using a typed envelope.
 func ExecuteAsyncEnvelope(ctx context.Context, env EventEnvelope) {
-	global.ExecuteAsyncEnvelope(ctx, env)
+	registryFor(ctx).ExecuteAsyncEnvelope(ctx, env)
 }
 
-// WaitAsync waits for currently queued package-level asynchronous hooks.
-func WaitAsync(ctx context.Context) error { return global.WaitAsync(ctx) }
+// WaitAsync waits for queued asynchronous hooks on the context registry.
+func WaitAsync(ctx context.Context) error { return registryFor(ctx).WaitAsync(ctx) }
 
 // AdaptLegacyFn wraps a legacy hook function into an EnvelopeFn.
 // The legacy function receives only the payload from the envelope.

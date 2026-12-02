@@ -138,6 +138,9 @@ func (s *Session) buildTurnOptions(tc turnContext) types.ChatOptions {
 
 // Stream runs the agentic loop: LLM → tool_use → execute → loop.
 func (s *Session) Stream(ctx context.Context) (<-chan StreamEvent, error) {
+	if s.evalStateDir != "" {
+		ctx = hooks.WithRegistry(ctx, hooks.NewRegistry())
+	}
 	ch := make(chan StreamEvent, 64)
 	go s.agentLoop(ctx, ch)
 	return ch, nil
@@ -564,7 +567,7 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 						if ev.Usage != nil {
 							lastUsage = ev.Usage
 							if usageLedger.shouldRecord(ev.Usage, false) {
-								s.recordStreamUsage(ch, ev.Usage, resolvedProvider, resolvedModel, taskType, apiStart)
+								s.recordStreamUsage(ch, ev.Usage, resolvedProvider, resolvedModel, taskType, apiStart, false)
 							}
 						}
 					case "error":
@@ -582,7 +585,7 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 						if ev.Usage != nil {
 							lastUsage = ev.Usage
 							if usageLedger.shouldRecord(ev.Usage, true) {
-								s.recordStreamUsage(ch, ev.Usage, resolvedProvider, resolvedModel, taskType, apiStart)
+								s.recordStreamUsage(ch, ev.Usage, resolvedProvider, resolvedModel, taskType, apiStart, false)
 							}
 						}
 					}
@@ -605,7 +608,7 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 					}
 					if resp.Usage != nil {
 						lastUsage = resp.Usage
-						s.recordStreamUsage(ch, resp.Usage, resolvedProvider, resolvedModel, taskType, apiStart)
+						s.recordStreamUsage(ch, resp.Usage, resolvedProvider, resolvedModel, taskType, apiStart, false)
 					}
 					streamErr = nil
 					break
@@ -683,7 +686,7 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 					PromptTokens:     inputTokens,
 					CompletionTokens: completionEst,
 				}
-				s.recordStreamUsage(ch, lastUsage, resolvedProvider, resolvedModel, taskType, apiStart)
+				s.recordStreamUsage(ch, lastUsage, resolvedProvider, resolvedModel, taskType, apiStart, true)
 			}
 		}
 

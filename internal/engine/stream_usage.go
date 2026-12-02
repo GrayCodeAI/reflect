@@ -73,7 +73,7 @@ func updateResolvedRoute(provider, model string, route *types.ResolvedRoute) (st
 // recordStreamUsage updates session billing/context counters and notifies the TUI.
 // Provider and model are the concrete route selected by Relay, not merely the
 // user's preference, so fallback usage is attributed to the transport that ran.
-func (s *Session) recordStreamUsage(ch chan<- StreamEvent, providerUsage *types.RelayUsage, provider, model, taskType string, apiStart time.Time) {
+func (s *Session) recordStreamUsage(ch chan<- StreamEvent, providerUsage *types.RelayUsage, provider, model, taskType string, apiStart time.Time, estimated bool) {
 	if providerUsage == nil {
 		return
 	}
@@ -102,18 +102,20 @@ func (s *Session) recordStreamUsage(ch chan<- StreamEvent, providerUsage *types.
 	// Record this generation in the persistent usage ledger (fx `usage`
 	// parity). TaskType/subagent/mission attribution enable per-helper
 	// spend reports.
-	attrib := s.usageAttribution()
-	_ = usage.Append(usage.Record{
-		CreatedAtMS:  apiStart.UnixMilli(),
-		Model:        model,
-		Provider:     provider,
-		InputTokens:  prompt,
-		OutputTokens: completion,
-		TotalCost:    requestCost,
-		TaskType:     taskType,
-		SubagentID:   attrib.SubagentID,
-		MissionID:    attrib.MissionID,
-	})
+	if s.evalStateDir == "" {
+		attrib := s.usageAttribution()
+		_ = usage.Append(usage.Record{
+			CreatedAtMS:  apiStart.UnixMilli(),
+			Model:        model,
+			Provider:     provider,
+			InputTokens:  prompt,
+			OutputTokens: completion,
+			TotalCost:    requestCost,
+			TaskType:     taskType,
+			SubagentID:   attrib.SubagentID,
+			MissionID:    attrib.MissionID,
+		})
+	}
 
 	s.recordUsageBudgetObservation(
 		prompt+completion,
@@ -125,6 +127,7 @@ func (s *Session) recordStreamUsage(ch chan<- StreamEvent, providerUsage *types.
 		ch <- StreamEvent{
 			Type: "usage",
 			Usage: &StreamUsage{
+				Estimated:        estimated,
 				PromptTokens:     prompt,
 				CompletionTokens: completion,
 				CacheReadTokens:  providerUsage.CacheReadTokens,

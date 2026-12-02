@@ -16,6 +16,7 @@ type securityLog struct {
 	mu   sync.Mutex
 	log  *securitylog.Log
 	warn bool
+	dir  string
 }
 
 // record opens the log on first use and appends an event.
@@ -26,7 +27,11 @@ func (sl *securityLog) record(severity securitylog.EventSeverity, eventType, det
 	sl.mu.Lock()
 	defer sl.mu.Unlock()
 	if sl.log == nil {
-		l, err := securitylog.New(securitylog.DefaultDir())
+		dir := sl.dir
+		if dir == "" {
+			dir = securitylog.DefaultDir()
+		}
+		l, err := securitylog.New(dir)
 		if err != nil {
 			if !sl.warn {
 				sl.warn = true

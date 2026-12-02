@@ -26,6 +26,64 @@ recorded interactions. Provider protocol and behavioral conformance belongs in
 Relay's verification package; Reflect owns host-level UX, permissions, persistence,
 and review contracts.
 
+### Running a coding-agent evaluation
+
+Run the credential-free smoke from a source checkout.
+
+```sh
+go run ./cmd/reflect eval loop --smoke --artifacts-dir ./.tmp/eval-results
+```
+
+The scripted client reads `label.go`, derives an edit from the tool result, writes
+the file, and receives the write result through Reflect's session loop. A passing
+smoke verifies this path and the grader. Use a configured Relay provider to
+measure a model's ability to solve the tasks.
+
+```sh
+reflect eval loop --list
+reflect eval loop --task all --artifacts-dir ./.tmp/eval-results
+reflect eval loop --task page-window,stable-unique --model MODEL
+```
+
+Each task starts with a new session and a private working directory. The model
+receives the prompt and two tools, `read_file` and `write_file`, scoped to that
+directory. After the session ends, the host compiles the submitted Go file and
+a trusted driver for `wasip1/wasm`, then runs the module in wazero with no
+mounted files, guest environment or network. The driver calls the named
+function for each JSON input. The host compares every returned value with the
+expected array, which stays outside the agent workspace. Grading requires a
+local Go toolchain on PATH (Go 1.22 or newer with WASI support) and a writable
+Go build cache. Candidate programs may use the Go standard library.
+
+The JSON summary counts passed, failed, and errored tasks. Wrong answers,
+candidate compilation errors and guest traps fail a task. Provider errors and
+host setup failures produce a nonzero exit. Each invocation allocates a fresh
+run directory. Inside it, `summary.json` links to each trial's transcript,
+timestamped events, submitted code, case definition and verdict. Trial records include the model,
+provider, agent and grading durations, token count, estimated cost, task digest
+and transcript fingerprint. Usage events identify the route Relay selected
+when the provider reports it. The files remain after the trial workspace is
+removed. The artifact parent defaults to the system temporary directory.
+`--timeout` sets the deadline for each trial. An ad hoc `--prompt` produces a
+transcript and an ungraded result.
+
+### Adding a task
+
+Copy one of the [built-in case files](../../internal/features/evalloop/cases/).
+Give the case a unique ID, name the starter file in the prompt, and set
+`function` to a Go function with one JSON-decodable argument and one
+JSON-encodable result. The arrays `inputs` and `expected` pair by index.
+Task source is limited to 64 KiB and each JSON array to 1 MiB. Load and run
+your case with `reflect eval loop --task-file ./my-case.json --task my-case`.
+Run the same case with another model and compare records with matching
+`task_hash` values.
+
+The case/verifier split follows Harbor's task format. Keeping the transcript
+alongside each verdict follows the trial-inspection workflows in SWE-bench and
+mini-SWE-agent. [Harbor](https://github.com/harbor-framework/harbor) ·
+[SWE-bench](https://github.com/SWE-bench/SWE-bench) ·
+[mini-SWE-agent](https://github.com/SWE-agent/mini-swe-agent)
+
 ## Security Rule
 
 Personalized preferences may influence ranking or suggestions, but they cannot

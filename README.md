@@ -565,6 +565,13 @@ make ci                       # Run full CI suite (lint, test, security)
 make cover                    # Generate coverage report
 ```
 
+### Coding-agent evaluation
+
+Run `go run ./cmd/reflect eval loop --smoke` for a credential-free coding task.
+With a configured model, `reflect eval loop --task all` grades three Go repairs
+and saves the submitted code, transcript and verdict for each trial.
+[Run the harness and add a task](docs/architecture/reflect-harness.md#running-a-coding-agent-evaluation).
+
 ### Performance & Benchmarks
 
 Published, reproducible CPU benchmarks (session save/load, repo-map size/tokens)

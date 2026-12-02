@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/cost"
+	"github.com/GrayCodeAI/reflect/internal/engine/workflow"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/streaming"
 	"github.com/GrayCodeAI/reflect/internal/engine/validation"
@@ -106,6 +108,8 @@ type Session struct {
 	// sec is the session's tamper-evident security event log, opened lazily on
 	// the first recorded event (see security_events.go).
 	sec *securityLog
+	// evalStateDir scopes an evaluation session's audit and learning artifacts.
+	evalStateDir string
 	// GLMThinkingEnabled toggles GLM/Z.ai extended reasoning on outgoing requests
 	// (applied only when provider is zai_payg or zai_coding). nil leaves the model default.
 
@@ -293,6 +297,32 @@ func NewSessionWithClient(chat ChatClient, provider, model, systemPrompt string,
 	// Enqueue without racing the loop.
 	s.persist.SetSteering(streaming.NewSteeringQueue())
 	s.announcements = NewAnnouncementFeed()
+	return s
+}
+
+// NewEvaluationSession drives the regular model/tool loop with fresh project
+// context and private session state. Both directories belong to the trial.
+func NewEvaluationSession(chat ChatClient, provider, model, systemPrompt string, registry *tool.Registry, workDir, stateDir string, inlineOutputLimit int) *Session {
+	s := NewSessionWithClient(chat, provider, model, systemPrompt, registry, false)
+	s.evalStateDir = stateDir
+	s.sec = &securityLog{dir: filepath.Join(stateDir, "security")}
+	s.tools.SetWorkingDir(workDir)
+	s.tools.inlineOutputLimit = inlineOutputLimit
+	s.SetAllowedDirs([]string{workDir})
+	s.life.SetAgentsAccumulator(nil)
+	s.life.smartSkills = []plugin.SmartSkill{}
+	p := s.life.Pipeline()
+	p.WorkspaceState = workflow.NewWorkspaceState(workDir)
+	// Interactive path discovery and error suggestions consult the host filesystem.
+	p.FileMentionDetector = nil
+	p.ErrorRecovery = nil
+	p.ExperienceStore.Dir = filepath.Join(stateDir, "experience")
+	p.KnowledgeBase.Dir = filepath.Join(stateDir, "knowledge")
+	p.FeedbackCollector.Dir = filepath.Join(stateDir, "feedback")
+	// Trial verifiers own validation. The interactive lint loop invokes host
+	// commands from the process directory and cannot be scoped to the trial.
+	p.LintLoop.Enabled = false
+	s.life.SetLintLoop(nil)
 	return s
 }
 
@@ -1016,7 +1046,7 @@ func (s *Session) Cwd() string {
 // EnsureSkillCatalogStatement computes the current digest over model-invocable skills
 // and emits a durable catalog message (or tombstone) on digest change. Unchanged requests add nothing.
 func (s *Session) EnsureSkillCatalogStatement() string {
-	if s == nil || s.tools == nil || s.tools.Registry() == nil {
+	if s == nil || s.evalStateDir != "" || s.tools == nil || s.tools.Registry() == nil {
 		return ""
 	}
 	_, hasSkillTool := s.tools.Registry().Get("Skill")
@@ -1185,6 +1215,7 @@ type StreamEvent struct {
 
 // StreamUsage tracks token usage for a single stream event.
 type StreamUsage struct {
+	Estimated        bool   `json:"estimated,omitempty"`
 	PromptTokens     int    `json:"prompt_tokens"`
 	CompletionTokens int    `json:"completion_tokens"`
 	CacheReadTokens  int    `json:"cache_read_tokens,omitempty"`

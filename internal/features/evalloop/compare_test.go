@@ -66,3 +66,14 @@ func TestFormatComparison(t *testing.T) {
 		}
 	}
 }
+
+func TestCompareZeroAndDurationRanges(t *testing.T) {
+	out := Compare([]Result{{}, {Duration: 3, CostUSD: 0.5, TokensUsed: 20}})
+	if out.MinDuration != 0 || out.MaxDuration != 3 || out.MinCostUSD != 0 || out.MinTokens != 0 {
+		t.Fatalf("unexpected range: %+v", out)
+	}
+	out = Compare([]Result{{Duration: 2}, {Duration: 1}})
+	if out.MinDuration != 1 || out.MaxDuration != 2 {
+		t.Fatalf("wrong duration range: %+v", out)
+	}
+}
