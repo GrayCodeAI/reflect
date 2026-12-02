@@ -182,6 +182,35 @@ func (w StartupWarning) String() string {
 func validateStartup(settings reflectconfig.Settings) []StartupWarning {
 	var warnings []StartupWarning
 
+	if usingRelayModel() {
+		warnings = append(warnings, startupProviderWarnings(settings)...)
+	}
+
+	// 2. Check sessions directory is writable
+	sessDir := storage.SessionsDir()
+	if err := os.MkdirAll(sessDir, 0o750); err != nil {
+		warnings = append(warnings, StartupWarning{
+			Check:   "sessions_dir",
+			Message: fmt.Sprintf("Cannot create sessions directory %s: %v", sessDir, err),
+		})
+	} else {
+		// Try writing a temp file to verify writability
+		tmpPath := filepath.Join(sessDir, ".write_test")
+		if err := os.WriteFile(tmpPath, []byte("ok"), 0o600); err != nil {
+			warnings = append(warnings, StartupWarning{
+				Check:   "sessions_dir",
+				Message: fmt.Sprintf("Sessions directory %s is not writable: %v", sessDir, err),
+			})
+		} else {
+			_ = os.Remove(tmpPath)
+		}
+	}
+
+	return warnings
+}
+
+func startupProviderWarnings(settings reflectconfig.Settings) []StartupWarning {
+	var warnings []StartupWarning
 	// 1. Check API key for configured provider.
 	// Reflect reads credentials from the OS secret store (macOS Keychain /
 	// Linux Keyring), not just env vars — so we must check there too.
@@ -207,26 +236,6 @@ func validateStartup(settings reflectconfig.Settings) []StartupWarning {
 				message = fmt.Sprintf("No API key found for %s. Set %s in your environment or run /config.", providerName, envKey)
 			}
 			warnings = append(warnings, StartupWarning{Check: "api_key", Message: message})
-		}
-	}
-
-	// 2. Check sessions directory is writable
-	sessDir := storage.SessionsDir()
-	if err := os.MkdirAll(sessDir, 0o750); err != nil {
-		warnings = append(warnings, StartupWarning{
-			Check:   "sessions_dir",
-			Message: fmt.Sprintf("Cannot create sessions directory %s: %v", sessDir, err),
-		})
-	} else {
-		// Try writing a temp file to verify writability
-		tmpPath := filepath.Join(sessDir, ".write_test")
-		if err := os.WriteFile(tmpPath, []byte("ok"), 0o600); err != nil {
-			warnings = append(warnings, StartupWarning{
-				Check:   "sessions_dir",
-				Message: fmt.Sprintf("Sessions directory %s is not writable: %v", sessDir, err),
-			})
-		} else {
-			_ = os.Remove(tmpPath)
 		}
 	}
 

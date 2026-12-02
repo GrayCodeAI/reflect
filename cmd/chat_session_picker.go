@@ -236,15 +236,18 @@ func (m *chatModel) resumeSessionByID(id string) (tea.Model, tea.Cmd) {
 		m.updateViewportContent()
 		return m, nil
 	}
+	hydrated := sessionfeature.Hydrate(saved)
+	if err := m.session.RestoreConversation(hydrated.Runtime, saved.Events); err != nil {
+		m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
+		return m, nil
+	}
 	m.sessionID = saved.ID
 	m.invalidateViewportCache()
 	m.messages = []displayMsg{{role: "welcome", content: m.welcomeCache}}
 	m.toolResultExpanded = nil
-	hydrated := sessionfeature.Hydrate(saved)
 	for _, message := range hydrated.Display {
 		m.messages = append(m.messages, displayFromHydrated(message))
 	}
-	m.session.LoadMessages(hydrated.Runtime)
 	m.messages = append(m.messages, displayMsg{role: "system", content: "Resumed session " + saved.ID})
 	m.viewDirty = true
 	m.autoScroll = false

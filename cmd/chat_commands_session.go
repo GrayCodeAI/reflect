@@ -26,7 +26,7 @@ func (m *chatModel) saveSession() {
 	}
 	err := sessionfeature.Save(sessionfeature.Snapshot{
 		ID: m.sessionID, Model: m.session.Model(), Provider: m.session.Provider(),
-		Messages: raw, Created: time.Now(), Arc: m.session.Arc(),
+		Messages: raw, Events: m.session.JournalWire(), Created: time.Now(), Arc: m.session.Arc(),
 	})
 	// On successful save, WAL is no longer needed (session file has everything)
 	if err == nil && m.wal != nil {
@@ -57,10 +57,11 @@ func (m *chatModel) saveSessionCmd() tea.Cmd {
 	createdAt := time.Now()
 	seq := m.walSeq
 	arc := m.session.Arc()
+	events := m.session.JournalWire()
 	return func() tea.Msg {
 		err := sessionfeature.Save(sessionfeature.Snapshot{
 			ID: id, Model: modelName, Provider: provider,
-			Messages: raw, Created: createdAt, Arc: arc,
+			Messages: raw, Events: events, Created: createdAt, Arc: arc,
 		})
 		return sessionSaveResultMsg{id: id, seq: seq, err: err}
 	}
@@ -140,15 +141,18 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 				m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 				return m, nil
 			}
+			hydrated := sessionfeature.Hydrate(s)
+			if err := m.session.RestoreConversation(hydrated.Runtime, s.Events); err != nil {
+				m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
+				return m, nil
+			}
 			m.sessionID = s.ID
 			m.invalidateViewportCache()
 			m.messages = []displayMsg{{role: "welcome", content: m.welcomeCache}}
 			m.toolResultExpanded = nil
-			hydrated := sessionfeature.Hydrate(s)
 			for _, message := range hydrated.Display {
 				m.messages = append(m.messages, displayFromHydrated(message))
 			}
-			m.session.LoadMessages(hydrated.Runtime)
 			m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Recovered: %s\nSession %s ready (%d msgs)", note, s.ID, len(s.Messages))})
 			m.viewDirty = true
 			m.autoScroll = false
@@ -167,15 +171,18 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 			return m, nil
 		}
+		hydrated := sessionfeature.Hydrate(saved)
+		if err := m.session.RestoreConversation(hydrated.Runtime, saved.Events); err != nil {
+			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
+			return m, nil
+		}
 		m.sessionID = saved.ID
 		m.invalidateViewportCache()
 		m.messages = []displayMsg{{role: "welcome", content: m.welcomeCache}}
 		m.toolResultExpanded = nil
-		hydrated := sessionfeature.Hydrate(saved)
 		for _, message := range hydrated.Display {
 			m.messages = append(m.messages, displayFromHydrated(message))
 		}
-		m.session.LoadMessages(hydrated.Runtime)
 		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Resumed session %s", saved.ID)})
 		m.viewDirty = true
 		m.autoScroll = false
@@ -404,7 +411,10 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 		m.watcherStop = nil
 		m.invalidateViewportCache()
 		m.messages = []displayMsg{{role: "welcome", content: m.welcomeCache}}
-		m.session.LoadMessages(nil)
+		if err := m.session.RestoreConversation(nil, nil); err != nil {
+			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
+			return m, nil
+		}
 		sid := genID()
 		m.sessionID = sid
 		if wal, err := session.NewWAL(sid); err == nil {

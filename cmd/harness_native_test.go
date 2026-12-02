@@ -1,0 +1,140 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
+	"github.com/GrayCodeAI/reflect/internal/daemon"
+	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/harness/profile"
+	"github.com/spf13/cobra"
+)
+
+func TestNativeHarnessInvocationScope(t *testing.T) {
+	model := engine.HarnessPlugin{Name: "model.example", Model: func(b engine.ModelBinding) engine.ModelBinding { return b }}
+	wantErr := errors.New("cli failed")
+	err := withNativeHarness([]engine.HarnessPlugin{model}, func() error {
+		if !nativeHarnessModel(model.Name) || len(nativeHarnessPlugins()) != 1 || len(nativeHarnessProviders()) != 1 {
+			t.Fatal("native registrations unavailable during execution")
+		}
+		if err := withNativeHarness(nil, func() error { return nil }); err == nil {
+			t.Fatal("concurrent execution accepted")
+		}
+		return wantErr
+	})
+	if !errors.Is(err, wantErr) || nativeHarnessModel(model.Name) || len(nativeHarnessPlugins()) != 0 || len(nativeHarnessProviders()) != 0 {
+		t.Fatalf("invocation did not unwind: %v", err)
+	}
+	for _, invalid := range [][]engine.HarnessPlugin{
+		{model, model},
+		{{Name: "model.relay", Model: model.Model}},
+		{{Name: "model.command", Model: model.Model}},
+		{{Name: "missing"}},
+	} {
+		if err := withNativeHarness(invalid, func() error { t.Fatal("invalid plugin reached CLI"); return nil }); err == nil {
+			t.Fatal("invalid plugin registered")
+		}
+	}
+}
+
+func TestNativePromptBuildsOnlyWhenSelected(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	calls := 0
+	fail := false
+	wantErr := errors.New("prompt failed")
+	prompt := engine.HarnessPlugin{Name: "prompt.workspace", Prompt: func(_ context.Context, input engine.PromptContext) (string, error) {
+		calls++
+		if input.Workspace != cwd || input.Evaluation {
+			t.Fatalf("wrong session prompt context: %+v", input)
+		}
+		if fail {
+			return "", wantErr
+		}
+		return "generated", nil
+	}}
+	err := withNativeHarness([]engine.HarnessPlugin{prompt}, func() error {
+		slots := append(engine.HarnessSlots(), profile.Slot{ID: "prompt", Kind: "prompt", Plugin: "prompt.reflect"})
+		plan, err := profile.Resolve(slots, nativeHarnessProviders(), []profile.Layer{{Plugins: []profile.Binding{{ID: "prompt", Plugin: prompt.Name}}}})
+		if err != nil {
+			return err
+		}
+		oldPlan := mountedHarness.Swap(&plan)
+		defer mountedHarness.Store(oldPlan)
+		tree := &cobra.Command{}
+		output := new(bytes.Buffer)
+		tree.SetOut(output)
+		if err := printHarnessPlan(tree); err != nil || !strings.Contains(output.String(), prompt.Name) || calls != 0 {
+			t.Fatalf("inspecting prompt plugin: calls=%d output=%s err=%v", calls, output, err)
+		}
+		oldText, oldFile, oldAppend := systemPromptFlag, systemPromptFile, appendSystemPromptFlag
+		defer func() { systemPromptFlag, systemPromptFile, appendSystemPromptFlag = oldText, oldFile, oldAppend }()
+		systemPromptFlag, systemPromptFile, appendSystemPromptFlag = "", "", "extra"
+		text, err := buildStartupSystemPrompt()
+		if err != nil || text != "generated\n\nextra" || calls != 1 {
+			t.Fatalf("build: text=%q err=%v calls=%d", text, err, calls)
+		}
+		session := engine.NewSessionWithClient(engine.OfflineChatClient(), "offline", "diagnostic", text, nil, false)
+		if err := applySessionHarness(session, plan); err != nil || calls != 1 || buildDeferredWorkspacePromptContext() != "" {
+			t.Fatalf("mount reran or expanded prompt: calls=%d err=%v", calls, err)
+		}
+		fail = true
+		if _, err := buildSystemPrompt(); !errors.Is(err, wantErr) || calls != 2 {
+			t.Fatalf("build error lost: %v, calls=%d", err, calls)
+		}
+		systemPromptFlag = "inline"
+		if text, err := buildSystemPrompt(); err != nil || text != "inline\n\nextra" || calls != 2 {
+			t.Fatalf("inline override: %q err=%v calls=%d", text, err, calls)
+		}
+		systemPromptFlag, systemPromptFile = "", filepath.Join(cwd, "prompt.txt")
+		if err := os.WriteFile(systemPromptFile, []byte("from file"), 0o600); err != nil {
+			return err
+		}
+		if text, err := buildSystemPrompt(); err != nil || text != "from file\n\nextra" || calls != 2 {
+			t.Fatalf("file override: %q err=%v calls=%d", text, err, calls)
+		}
+		return nil
+	})
+	if err != nil || nativeHarnessPrompt(prompt.Name) != nil {
+		t.Fatalf("native prompt registration did not unwind: %v", err)
+	}
+	for _, name := range []string{"prompt.text", "prompt.reflect", "model.command"} {
+		prompt.Name = name
+		if err := withNativeHarness([]engine.HarnessPlugin{prompt}, func() error { return nil }); err == nil {
+			t.Fatalf("accepted reserved name %q", name)
+		}
+	}
+}
+
+func TestOfflineStartupAndDaemonReady(t *testing.T) {
+	p, err := profile.Resolve(engine.HarnessSlots(), engine.HarnessAlternatives(), []profile.Layer{
+		{Plugins: []profile.Binding{{ID: "model", Plugin: "model.offline"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := mountedHarness.Swap(&p)
+	t.Cleanup(func() { mountedHarness.Store(old) })
+	factory := func(daemon.ChatRequest) (*engine.Session, error) {
+		t.Fatal("probe ran inference setup")
+		return nil, nil
+	}
+	if ok, reason := daemonReadyProbe(factory)(); !ok {
+		t.Fatal(reason)
+	}
+	selection := startupSelection(reflectconfig.Settings{Provider: "ignored", Model: "ignored"})
+	if selection.Provider != "offline" || selection.Model != "diagnostic" || loadWelcomeStatusSnapshot().setup.NeedsSetup {
+		t.Fatal("offline startup consulted Relay model selection or credentials")
+	}
+	s := engine.NewSessionWithClient(engine.OfflineChatClient(), "offline", "diagnostic", "", nil, false)
+	chat := chatModel{session: s}
+	if text := chat.chatConnectionStatus(); !strings.Contains(text, "offline") || !strings.Contains(text, "diagnostic") {
+		t.Fatalf("missing model identity in footer: %q", text)
+	}
+}

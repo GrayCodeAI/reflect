@@ -38,6 +38,7 @@ type turnContext struct {
 	activeModel string
 	maxTok      int
 	smallTalk   bool
+	noTools     bool
 	lastUserMsg string
 	taskType    string
 }
@@ -60,7 +61,11 @@ func (s *Session) buildTurnOptions(tc turnContext) types.ChatOptions {
 		// schemas. Those instructions can turn a greeting into repository work.
 		// Omit tool choice along with tools: strict gateways reject even
 		// "none" when no tool definitions are supplied.
-		return s.ChatLLM().BuildOptions(prompt.System(), activeModel, maxTok, nil)
+		system := prompt.System()
+		if fixed := s.operatorPrompt(); fixed != nil {
+			system = *fixed
+		}
+		return s.ChatLLM().BuildOptions(system, activeModel, maxTok, nil)
 	}
 	baseOpts := s.ChatLLM().BuildOptions(baseSystem, activeModel, maxTok, nil)
 	opts := baseOpts
@@ -123,7 +128,7 @@ func (s *Session) buildTurnOptions(tc turnContext) types.ChatOptions {
 	if addon := s.workModeSystemAddon(); addon != "" {
 		opts.System += "\n\n" + addon
 	}
-	if s.Tools() != nil && s.Tools().Registry() != nil {
+	if !tc.noTools && s.Tools() != nil && s.Tools().Registry() != nil {
 		// Promote only the small set of registered tools that match the
 		// current request. This keeps the default schema compact while
 		// making URL, verification, git, and code-intelligence requests
@@ -141,13 +146,26 @@ func (s *Session) Stream(ctx context.Context) (<-chan StreamEvent, error) {
 	if s.evalStateDir != "" {
 		ctx = hooks.WithRegistry(ctx, hooks.NewRegistry())
 	}
+	s.mu.Lock()
+	ctx = hooks.WithAdditionalHooks(ctx, s.pluginHooks)
+	s.harnessStarted = true
+	driver, err := s.harness.driver, s.harnessErr
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if driver == nil {
+		driver = agentDriver
+	}
 	ch := make(chan StreamEvent, 64)
-	go s.agentLoop(ctx, ch)
+	go func() {
+		defer close(ch)
+		driver(ctx, s, ch)
+	}()
 	return ch, nil
 }
 
-func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
-	defer close(ch)
+func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowTools bool) {
 	// emit sends an event to the consumer, but abandons the send (instead of
 	// blocking forever) if the context is already done — e.g. the consumer
 	// exited early after an error. This bounds the agentLoop goroutine and
@@ -236,7 +254,7 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 	}
 
 	// Auto-skill: load smart skills once at session start for per-turn matching
-	s.LifecycleSvc().LoadSmartSkills()
+	s.LifecycleSvc().LoadSmartSkills(s.WorkingDir())
 
 	recoveryCount := 0
 	turnCount := 0
@@ -322,7 +340,7 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 					})
 				}
 				// Apply adaptive system prompt if generated
-				if preResult.SystemPrompt != "" {
+				if preResult.SystemPrompt != "" && s.operatorPrompt() == nil {
 					s.Persistence().SetSystem(preResult.SystemPrompt)
 				}
 			}
@@ -436,6 +454,7 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 			activeModel: activeModel,
 			maxTok:      maxTok,
 			smallTalk:   smallTalk,
+			noTools:     !allowTools,
 			lastUserMsg: lastUserMsg,
 			taskType:    taskType,
 		})
@@ -739,10 +758,13 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 		// Tool-free turns are authoritative even if a provider emits unsolicited
 		// tool calls. Do not inspect the repository or render tool activity just
 		// because a model returned tools that were not offered for this turn.
-		if smallTalk && len(toolCalls) > 0 {
+		if (smallTalk || !allowTools) && len(toolCalls) > 0 {
 			toolCalls = nil
 			if strings.TrimSpace(textContent.String()) == "" {
 				reply := "I'm Reflect, developed by GrayCodeAI. How can I help?"
+				if !allowTools {
+					reply = "This chat profile has tool calls disabled."
+				}
 				textContent.WriteString(reply)
 				emit(StreamEvent{Type: "content", Content: reply})
 			}
@@ -779,7 +801,7 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 		// continuation and exposes one normalized stream to Reflect. Legacy clients
 		// retain the historical synthetic turn so injected integrations do not
 		// change behavior while they migrate to the facade.
-		if !managesResilience && stopReason == "max_tokens" && len(toolCalls) == 0 && recoveryCount < maxRecoveryRetries {
+		if allowTools && !managesResilience && stopReason == "max_tokens" && len(toolCalls) == 0 && recoveryCount < maxRecoveryRetries {
 			recoveryCount++
 			assistantThinking := thinkingContent.String()
 			if strings.TrimSpace(assistantThinking) == "" {

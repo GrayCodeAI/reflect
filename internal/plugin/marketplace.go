@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -206,19 +205,6 @@ func (mc *MarketplaceClient) Install(entry MarketplaceEntry) (string, error) {
 	if entry.Repo == "" {
 		return "", fmt.Errorf("marketplace entry %q has no repo", entry.Name)
 	}
-	destRoot := filepath.Join(storage.StateDir(), "plugins")
-	if err := os.MkdirAll(destRoot, 0o750); err != nil {
-		return "", err
-	}
-	name := entry.Name
-	if name == "" {
-		name = filepath.Base(entry.Repo)
-	}
-	pluginDir := filepath.Join(destRoot, sanitizeName(name))
-	if _, err := os.Stat(pluginDir); err == nil {
-		return "", fmt.Errorf("plugin directory already exists: %s", pluginDir)
-	}
-
 	url := entry.Repo
 	if strings.HasPrefix(url, "git@") {
 		// scp-style URLs (git@host:user/repo.git) bypass the HTTPS transport
@@ -229,24 +215,7 @@ func (mc *MarketplaceClient) Install(entry MarketplaceEntry) (string, error) {
 		url = "https://github.com/" + strings.TrimSuffix(entry.Repo, ".git") + ".git"
 	}
 
-	cmd := exec.CommandContext(context.Background(), "git", "clone", "--depth", "1", "--single-branch", "--", url, pluginDir) // #nosec G204
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		_ = os.RemoveAll(pluginDir)
-		return "", fmt.Errorf("git clone: %w\n%s", err, string(out))
-	}
-
-	// Security scan: a plugin without a plugin.json manifest cannot be
-	// verified, so fail closed rather than install unverifiable code.
-	if _, err := os.Stat(filepath.Join(pluginDir, "plugin.json")); err != nil {
-		_ = os.RemoveAll(pluginDir)
-		return "", fmt.Errorf("plugin %q has no plugin.json manifest; refusing to install unverifiable plugin", entry.Name)
-	}
-	if issues := criticalPluginIssues(ScanPlugin(pluginDir)); len(issues) > 0 {
-		_ = os.RemoveAll(pluginDir)
-		return "", fmt.Errorf("plugin security scan failed: %s", strings.Join(issues, "; "))
-	}
-	return pluginDir, nil
+	return cloneAndInstallPlugin(url, entry.Name)
 }
 
 func sanitizeName(s string) string {

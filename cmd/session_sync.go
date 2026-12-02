@@ -40,7 +40,7 @@ func explicitSelection(ctx context.Context) (provider, model string) {
 // It intentionally avoids runtime defaults so Reflect can preserve the
 // "gateway selected, model still missing" setup state.
 func syncSessionFromPersistedSelection(sess *engine.Session) {
-	if sess == nil {
+	if sess == nil || !usingRelayModel() {
 		return
 	}
 	provider, model := explicitSelection(context.Background())
@@ -67,6 +67,11 @@ func (m *chatModel) bootstrapSessionForChat() error {
 		return nil
 	}
 
+	if !usingRelayModel() {
+		configureSessionHeavy(m.session)
+		m.sessionBootstrapDone = true
+		return nil
+	}
 	selection := resolveSelection(m.settings)
 	if strings.TrimSpace(selection.Provider) == "" || strings.TrimSpace(selection.Model) == "" {
 		return fmt.Errorf("no model selected — open /config, go to Models, and pick one")

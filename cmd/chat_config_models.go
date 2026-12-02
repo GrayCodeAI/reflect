@@ -221,6 +221,9 @@ func applyModelOptionToSession(sess *engine.Session, opt configModelOption) {
 }
 
 func applyLiveModelMetadata(sess *engine.Session, provider, modelID string) {
+	if !usingRelayModel() {
+		return
+	}
 	if opt, ok := lookupModelOption(provider, modelID); ok {
 		applyModelOptionToSession(sess, opt)
 		cw := 0

@@ -95,7 +95,26 @@ func (o evalLoopOptions) run(cmd *cobra.Command) error {
 	}
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 	defer stop()
-	client, providerID, modelID, err := o.backend(ctx)
+	var harness *evalloop.TrialHarness
+	if !o.smoke {
+		plan, err := activeHarnessPlan()
+		if err != nil {
+			return err
+		}
+		harness = &evalloop.TrialHarness{Plan: plan, BuildPrompt: func(ctx context.Context, workspace string) (string, error) {
+			input := engine.PromptContext{Workspace: workspace, Evaluation: true}
+			return buildSelectedSystemPrompt(ctx, plan, input, func() string { return evalloop.DefaultConfig().SystemPrompt })
+		}, Mount: func(s *engine.Session) error {
+			if err := applySessionHarness(s, plan); err != nil {
+				return err
+			}
+			if plan.Choice("model") != "model.relay" && o.model != "" && o.model != s.Model() {
+				return fmt.Errorf("%s supplies model %q, conflicting with --model %q", plan.Choice("model"), s.Model(), o.model)
+			}
+			return nil
+		}}
+	}
+	client, providerID, modelID, err := o.backend(ctx, harness)
 	if err != nil {
 		return err
 	}
@@ -115,7 +134,7 @@ func (o evalLoopOptions) run(cmd *cobra.Command) error {
 	summary := evalLoopSummary{Artifacts: dir, Requested: len(trials)}
 	for _, c := range trials {
 		trialCtx, cancel := context.WithTimeout(ctx, o.timeout)
-		t, err := evalloop.RunTrial(trialCtx, client, providerID, modelID, o.prompt, c, dir)
+		t, err := evalloop.RunTrial(trialCtx, client, providerID, modelID, o.prompt, c, dir, harness)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("eval artifacts in %s: %w", dir, err)
@@ -164,9 +183,12 @@ func (o evalLoopOptions) run(cmd *cobra.Command) error {
 	return nil
 }
 
-func (o evalLoopOptions) backend(ctx context.Context) (engine.ChatClient, string, string, error) {
+func (o evalLoopOptions) backend(ctx context.Context, harness *evalloop.TrialHarness) (engine.ChatClient, string, string, error) {
 	if o.smoke {
 		return evalloop.NewScriptedClient(), "scripted", "normalize-label-v1", nil
+	}
+	if harness.Plan.Choice("model") != "model.relay" {
+		return customHarnessBackend(harness.Plan)
 	}
 	settings, err := loadEffectiveSettings()
 	if err != nil {

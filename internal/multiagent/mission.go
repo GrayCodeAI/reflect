@@ -54,6 +54,9 @@ type Config struct {
 	// RetryBaseBackoff controls the exponential retry delay between failed worker
 	// attempts. Defaults to 1s when unset (2^attempt * base).
 	RetryBaseBackoff time.Duration `json:"retry_base_backoff,omitempty"`
+	// SessionFactory binds the invocation's harness to each worker or validator.
+	// The role supplies its own maximum tool set to this host callback.
+	SessionFactory WorkerSessionFactory `json:"-"`
 	// OutputValidator, when set, validates a successful worker handoff. A failed
 	// validation is treated as a retryable worker failure and feeds the
 	// RetryCount/backoff machinery.

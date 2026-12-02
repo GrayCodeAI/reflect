@@ -94,7 +94,9 @@ func prepareSession(sess *engine.Session) (string, *session.Session, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	sess.LoadMessages(sessionfeature.Hydrate(saved).Runtime)
+	if err := sess.RestoreConversation(sessionfeature.Hydrate(saved).Runtime, saved.Events); err != nil {
+		return "", nil, err
+	}
 	if forkSessionFlag {
 		if sessionIDFlag != "" {
 			if err := session.ValidateID(sessionIDFlag); err != nil {
@@ -153,7 +155,6 @@ func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflec
 
 	startup.MarkPhase("newChatModel:effectiveModelAndProvider")
 	selection := startupSelection(settings)
-	effectiveModel, effectiveProvider := selection.Model, selection.Provider
 	startup.EndPhase("newChatModel:effectiveModelAndProvider")
 
 	startup.MarkPhase("newChatModel:defaultRegistry")
@@ -205,6 +206,7 @@ func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflec
 	// Create a cancel function for background goroutines that gets called on quit.
 	_, bgCancel := context.WithCancel(context.Background())
 	m := chatModel{input: ta, configInput: ci, spinner: sp, viewport: vp, session: sess, registry: registry, settings: settings, ref: ref, sessionID: sid, partial: &strings.Builder{}, spinnerVerb: spinnerVerbs[rand.Intn(len(spinnerVerbs))], width: initWidth, height: initHeight, history: chatfeature.NewHistory(nil, chatfeature.DefaultHistoryLimit), autoScroll: true, streamFollow: true, uiFocus: focusPrompt, startedAt: now, sessionStartedAt: now, activeSkills: make(map[string]plugin.SmartSkill), toolResultExpanded: make(map[int]bool), bgCancel: bgCancel, mascotEnabled: reflectMascotEnabled()} // #nosec G404 -- non-cryptographic use: non-cryptographic spinner selection
+	effectiveModel, effectiveProvider := sess.Model(), sess.Provider()
 	applyLiveModelMetadata(sess, effectiveProvider, effectiveModel)
 
 	startup.MarkPhase("newChatModel:commandPalette")
@@ -288,7 +290,10 @@ func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflec
 	startup.EndPhase("newChatModel:wal")
 
 	// Prefetch live models for the active provider so footer ctx/pricing stay current.
-	go func() {
+	go func(relay bool) {
+		if !relay {
+			return
+		}
 		providerName := effectiveProvider
 		entries, _ := reflectconfig.ListEngineModels(context.Background(), providerName, false)
 		opts := configModelOptionsFromRelay(entries)
@@ -300,7 +305,7 @@ func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflec
 				ref.Send(modelsFetchedMsg{options: opts, provider: providerName})
 			}
 		}
-	}()
+	}(usingRelayModel())
 
 	// Start with an empty plugin runtime so first paint stays fast.
 	startup.MarkPhase("newChatModel:plugin-runtime")
@@ -406,11 +411,11 @@ func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflec
 	// Warm footer data and the model catalog after the first frame.
 	go func(model chatModel) {
 		startup.MarkPhase("newChatModel:ui-cache-warm")
-		reflectconfig.RefreshConfigCredSnapshot(context.Background())
-		// Network reachability runs off the startup critical path: an offline
-		// machine stalls here (background) instead of before first paint.
-		if msg := checkNetworkReachability(model.settings); msg != "" {
-			model.ref.Send(displayMsg{role: "warning", content: "Startup check:\n  ! " + msg})
+		if usingRelayModel() {
+			reflectconfig.RefreshConfigCredSnapshot(context.Background())
+			if msg := checkNetworkReachability(model.settings); msg != "" {
+				model.ref.Send(displayMsg{role: "warning", content: "Startup check:\n  ! " + msg})
+			}
 		}
 		welcomeSnapshot := loadWelcomeStatusSnapshot()
 		_, _ = model.refreshStatusBarLeft(true)
@@ -436,13 +441,17 @@ func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflec
 
 	// Load plugins/skills after startup and refresh welcome indicators when ready.
 	go func() {
+		components := installedRuntimeComponents()
+		if !components.Commands && !components.Skills && !components.Hooks {
+			return
+		}
 		runtime := plugin.NewRuntime()
-		if err := runtime.LoadAll(); err != nil {
+		if err := runtime.LoadComponents("", components); err != nil {
 			// Surface plugin load failure so users know plugins are missing.
 			fmt.Fprintf(os.Stderr, "%s\n", auditTint(fmt.Sprintf("Warning: failed to load plugins: %v", err), warnAmber))
 			return
 		}
-		runtime.RegisterHooks()
+		// Lifecycle hooks are mounted on the session during configureSessionStartup.
 		if ref != nil {
 			ref.Send(pluginRuntimeReadyMsg{runtime: runtime})
 		}

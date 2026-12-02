@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/harness/profile"
 	"github.com/GrayCodeAI/reflect/internal/hooks"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/tool"
@@ -198,5 +199,39 @@ func TestTrialContextExcludesCallerHooksAndLearnings(t *testing.T) {
 	}
 	if called || !strings.Contains(client.system, DefaultConfig().SystemPrompt) || strings.Contains(client.system, "Personal project learning marker") {
 		t.Fatalf("wrong trial context: hook invoked=%t system=%q", called, client.system)
+	}
+}
+
+func TestTrialReportsMountedModelAndHashesServices(t *testing.T) {
+	storage.SetTestDirs(t, t.TempDir())
+	model := engine.HarnessPlugin{Name: "model.fixture", Model: func(engine.ModelBinding) engine.ModelBinding {
+		return engine.ModelBinding{Client: engine.OfflineChatClient(), Provider: "offline", Model: "mounted"}
+	}}
+	provider, err := model.Provider()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(host, journal string) Trial {
+		t.Helper()
+		plan, err := profile.Resolve(engine.HarnessSlots(), append(engine.HarnessAlternatives(), provider), []profile.Layer{{Plugins: []profile.Binding{
+			{ID: "model", Plugin: model.Name},
+			{ID: "journal", Plugin: journal},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		harness := &TrialHarness{Plan: plan, Mount: func(s *engine.Session) error { return engine.ApplyHarnessPlan(s, plan, model) }}
+		trial, err := RunTrial(t.Context(), engine.NewMockClientForTest(), host, "placeholder", "Check the trial", nil, t.TempDir(), harness)
+		if err != nil || trial.Status != "completed" || trial.Model != "mounted" || trial.Provider != "offline" || trial.CostUSD != 0 {
+			t.Fatalf("wrong mounted trial: %+v, %v", trial, err)
+		}
+		return trial
+	}
+	first := run("host-a", "journal.memory")
+	if run("host-b", "journal.memory").ReproHash != first.ReproHash {
+		t.Fatal("unmounted host identity changed the reproducibility hash")
+	}
+	if run("host-a", "journal.transient").ReproHash == first.ReproHash {
+		t.Fatal("changing the journal binding did not change the reproducibility hash")
 	}
 }

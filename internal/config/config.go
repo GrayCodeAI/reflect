@@ -118,7 +118,13 @@ func BuildContext() string {
 // BuildStartupContextWithDirs assembles only the cheap context needed before
 // the first UI paint. Expensive repository scans are deferred.
 func BuildStartupContextWithDirs(addDirs []string) string {
-	cwd, extras := normalizeContextDirs(addDirs)
+	cwd, _ := os.Getwd()
+	return BuildWorkspaceStartupContext(cwd, addDirs)
+}
+
+// BuildWorkspaceStartupContext describes an explicit session workspace.
+func BuildWorkspaceStartupContext(cwd string, addDirs []string) string {
+	cwd, extras := WorkspaceContextDirs(cwd, addDirs)
 	parts := []string{"Working directory: " + cwd}
 	for _, dir := range extras {
 		parts = append(parts, "Additional directory: "+dir)
@@ -129,7 +135,8 @@ func BuildStartupContextWithDirs(addDirs []string) string {
 // BuildDeferredContextWithDirs assembles the heavier repository-specific
 // context that can safely be appended after the initial UI render.
 func BuildDeferredContextWithDirs(addDirs []string) string {
-	cwd, extras := normalizeContextDirs(addDirs)
+	cwd, _ := os.Getwd()
+	cwd, extras := WorkspaceContextDirs(cwd, addDirs)
 	var parts []string
 	if git := GitContext(); git != "" {
 		parts = append(parts, git)
@@ -160,8 +167,10 @@ func BuildContextWithDirs(addDirs []string) string {
 	}
 }
 
-func normalizeContextDirs(addDirs []string) (string, []string) {
-	cwd, _ := os.Getwd()
+// WorkspaceContextDirs normalizes the session root and operator-supplied
+// additional directories. Relative flags are resolved from the host's launch
+// directory, independently of workspaces selected by protocol clients.
+func WorkspaceContextDirs(cwd string, addDirs []string) (string, []string) {
 	if abs, err := filepath.Abs(cwd); err == nil {
 		cwd = abs
 	}

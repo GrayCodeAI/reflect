@@ -47,5 +47,5 @@ func ResolveInvocation(invoke, fullText string, active map[string]plugin.SmartSk
 // ResolveInstalledInvocation loads installed skills and resolves an
 // invocation for normal CLI use.
 func ResolveInstalledInvocation(invoke, fullText string, active map[string]plugin.SmartSkill) (*Activation, error) {
-	return ResolveInvocation(invoke, fullText, active, plugin.LoadSmartSkills(plugin.DefaultSkillDirs()))
+	return ResolveInvocation(invoke, fullText, active, plugin.AvailableSmartSkills(""))
 }

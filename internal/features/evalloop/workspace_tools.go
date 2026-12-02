@@ -15,6 +15,10 @@ import (
 // eval trial. Each operation resolves paths beneath the trial directory with
 // os.Root, independently of the current directory or session settings.
 func NewWorkspaceRegistry(dir string) (*tool.Registry, error) {
+	return newWorkspaceRegistry(dir, nil)
+}
+
+func newWorkspaceRegistry(dir string, harness *TrialHarness) (*tool.Registry, error) {
 	if dir == "" {
 		return nil, fmt.Errorf("eval workspace directory is required")
 	}
@@ -29,7 +33,14 @@ func NewWorkspaceRegistry(dir string) (*tool.Registry, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("eval workspace %q must be a directory", dir)
 	}
-	return tool.NewRegistry(workspaceFileTool{dir: abs}, workspaceFileTool{dir: abs, write: true}), nil
+	var tools []tool.Tool
+	if harness.fileToolEnabled("tool.Read") {
+		tools = append(tools, workspaceFileTool{dir: abs})
+	}
+	if harness.fileToolEnabled("tool.Write") {
+		tools = append(tools, workspaceFileTool{dir: abs, write: true})
+	}
+	return tool.NewRegistry(tools...), nil
 }
 
 // allowWorkspaceFileTools grants this trial's confined file operations in

@@ -18,10 +18,12 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/engine/branching"
 	"github.com/GrayCodeAI/reflect/internal/engine/lifecycle"
+	"github.com/GrayCodeAI/reflect/internal/harness/profile"
 	"github.com/GrayCodeAI/reflect/internal/intelligence/memory"
 	"github.com/GrayCodeAI/reflect/internal/intelligence/repomap"
 	"github.com/GrayCodeAI/reflect/internal/observability/logger"
 	"github.com/GrayCodeAI/reflect/internal/permissions"
+	"github.com/GrayCodeAI/reflect/internal/plugin"
 	"github.com/GrayCodeAI/reflect/internal/prompt"
 	"github.com/GrayCodeAI/reflect/internal/prompts"
 	reflectmodel "github.com/GrayCodeAI/reflect/internal/provider/routing"
@@ -30,26 +32,86 @@ import (
 )
 
 func buildSystemPrompt() (string, error) {
-	return buildSystemPromptWithOptions(true, true)
+	return buildSystemPromptWithOptions("", true, true)
 }
 
 func buildStartupSystemPrompt() (string, error) {
-	return buildSystemPromptWithOptions(false, false)
+	return buildSystemPromptWithOptions("", false, false)
 }
 
-func buildSystemPromptWithOptions(includeWorkspaceContext, includeRepoMap bool) (string, error) {
-	if systemPromptFlag != "" && systemPromptFile != "" {
+func buildSystemPromptWithOptions(workspace string, includeWorkspaceContext, includeRepoMap bool) (string, error) {
+	plan, err := activeHarnessPlan()
+	if err != nil {
+		return "", err
+	}
+	if workspace == "" {
+		workspace, err = os.Getwd()
+		if err != nil {
+			return "", err
+		}
+	}
+	base, err := buildSelectedSystemPrompt(context.Background(), plan, engine.PromptContext{Workspace: workspace}, func() string {
+		return reflectSystemPrompt(workspace, includeWorkspaceContext)
+	})
+	if err == nil && includeRepoMap && !fixedSystemPrompt(plan) {
+		base = injectRepoMap(base, workspace)
+	}
+	return base, err
+}
+
+func explicitSystemPrompt() bool {
+	return systemPromptFlag != "" || (harnessRoot != nil && harnessRoot.PersistentFlags().Changed("system-prompt"))
+}
+
+func buildSelectedSystemPrompt(ctx context.Context, plan profile.Plan, input engine.PromptContext, fallback func() string) (string, error) {
+	if explicitSystemPrompt() && systemPromptFile != "" {
 		return "", fmt.Errorf("cannot use both --system-prompt and --system-prompt-file")
 	}
 	if appendSystemPromptFlag != "" && appendSystemPromptFile != "" {
 		return "", fmt.Errorf("cannot use both --append-system-prompt and --append-system-prompt-file")
 	}
 
-	// Build modular template-based system prompt
+	// An explicit override replaces the provider before it acquires resources.
+	var base string
+	if systemPromptFile != "" {
+		data, err := os.ReadFile(systemPromptFile)
+		if err != nil {
+			return "", fmt.Errorf("read --system-prompt-file: %w", err)
+		}
+		base = string(data)
+	} else if explicitSystemPrompt() {
+		base = systemPromptFlag
+	} else {
+		text, err := profilePrompt(ctx, plan, input, fallback)
+		if err != nil {
+			return "", err
+		}
+		base = text
+	}
+
+	appendPrompt := appendSystemPromptFlag
+	if appendSystemPromptFile != "" {
+		data, err := os.ReadFile(appendSystemPromptFile)
+		if err != nil {
+			return "", fmt.Errorf("read --append-system-prompt-file: %w", err)
+		}
+		appendPrompt = string(data)
+	}
+	if appendPrompt != "" {
+		if base != "" {
+			base += "\n\n"
+		}
+		base += appendPrompt
+	}
+
+	return base, nil
+}
+
+func reflectSystemPrompt(cwd string, includeWorkspaceContext bool) string {
 	ctx := prompts.DefaultContext()
+	ctx.WorkDir = cwd
 
 	var ws *prompts.WorkspaceContext
-	cwd, _ := os.Getwd()
 	if includeWorkspaceContext {
 		// Gather workspace context and inject into prompt context
 		ws = prompts.GatherWorkspaceContext(cwd)
@@ -74,7 +136,7 @@ func buildSystemPromptWithOptions(includeWorkspaceContext, includeRepoMap bool) 
 		modularPrompt = ""
 	}
 
-	base := prompt.System() + "\n\n" + reflectconfig.BuildStartupContextWithDirs(addDirs)
+	base := prompt.System() + "\n\n" + reflectconfig.BuildWorkspaceStartupContext(cwd, addDirs)
 	if modularPrompt != "" {
 		base += "\n\n" + modularPrompt
 	}
@@ -85,40 +147,13 @@ func buildSystemPromptWithOptions(includeWorkspaceContext, includeRepoMap bool) 
 		}
 	}
 
-	if systemPromptFile != "" {
-		data, err := os.ReadFile(systemPromptFile)
-		if err != nil {
-			return "", fmt.Errorf("read --system-prompt-file: %w", err)
-		}
-		base = string(data)
-	} else if systemPromptFlag != "" {
-		base = systemPromptFlag
-	}
-
-	appendPrompt := appendSystemPromptFlag
-	if appendSystemPromptFile != "" {
-		data, err := os.ReadFile(appendSystemPromptFile)
-		if err != nil {
-			return "", fmt.Errorf("read --append-system-prompt-file: %w", err)
-		}
-		appendPrompt = string(data)
-	}
-	if appendPrompt != "" {
-		if base != "" {
-			base += "\n\n"
-		}
-		base += appendPrompt
-	}
-
-	// Inject repo map into system prompt if enabled in settings.
-	if includeRepoMap {
-		base = injectRepoMap(base)
-	}
-
-	return base, nil
+	return base
 }
 
 func buildDeferredWorkspacePromptContext() string {
+	if p := mountedHarness.Load(); p != nil && fixedSystemPrompt(*p) {
+		return ""
+	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return ""
@@ -133,7 +168,7 @@ func buildDeferredWorkspacePromptContext() string {
 		}
 	}
 	// Repo map remains opt-in and is appended after first paint for chat startup.
-	base := injectRepoMap("")
+	base := injectRepoMap("", cwd)
 	if trimmed := strings.TrimSpace(base); trimmed != "" {
 		sections = append(sections, trimmed)
 	}
@@ -144,12 +179,11 @@ const startupPlaceholderProvider = "anthropic"
 
 // injectRepoMap generates a repo map of the current directory and appends
 // it to the system prompt when the repo_map setting is enabled.
-func injectRepoMap(base string) string {
+func injectRepoMap(base, cwd string) string {
 	// --repo-map opts into the AST-ranked, PageRank-weighted overview (Aider
 	// parity) at the --map-tokens budget, independent of the settings toggle.
 	if repoMapFlag {
-		cwd, err := os.Getwd()
-		if err == nil {
+		if cwd != "" {
 			budget := mapTokensFlag
 			if budget <= 0 {
 				budget = ctxrepomap.DefaultBudget
@@ -168,10 +202,6 @@ func injectRepoMap(base string) string {
 	maxTokens := settings.RepoMapMaxTokens
 	if maxTokens <= 0 {
 		maxTokens = 2000
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return base
 	}
 	rm, err := repomap.Generate(cwd, repomap.Options{
 		MaxFiles:  500,
@@ -199,6 +229,10 @@ func resolveSelection(settings reflectconfig.Settings) reflectconfig.Selection {
 }
 
 func startupSelection(settings reflectconfig.Settings) reflectconfig.Selection {
+	if p := mountedHarness.Load(); p != nil && p.Choice("model") != "model.relay" {
+		_, provider, model, _ := customHarnessBackend(*p)
+		return reflectconfig.Selection{Model: model, Provider: provider}
+	}
 	providerOverride := firstNonEmptyTrimmed(provider, settings.Provider)
 	modelOverride := firstNonEmptyTrimmed(model, settings.Model)
 
@@ -224,6 +258,10 @@ func startupSelection(settings reflectconfig.Settings) reflectconfig.Selection {
 }
 
 func effectiveModelAndProvider(settings reflectconfig.Settings) (string, string) {
+	if p := mountedHarness.Load(); p != nil && p.Choice("model") != "model.relay" {
+		_, provider, model, _ := customHarnessBackend(*p)
+		return model, provider
+	}
 	selection := resolveSelection(settings)
 	if !selection.HasConfiguredDeployment {
 		return "", ""
@@ -232,6 +270,13 @@ func effectiveModelAndProvider(settings reflectconfig.Settings) (string, string)
 }
 
 func newStartupReflectSession(selection reflectconfig.Selection, systemPrompt string, registry *tool.Registry) *engine.Session {
+	if p := mountedHarness.Load(); p != nil && p.Choice("model") != "model.relay" {
+		client, provider, model, err := customHarnessBackend(*p)
+		if err != nil {
+			client = engine.NewUnavailableChatClient(err)
+		}
+		return engine.NewSessionWithClient(client, provider, model, systemPrompt, registry, false)
+	}
 	providerID := strings.TrimSpace(selection.Provider)
 	if providerID == "" {
 		providerID = startupPlaceholderProvider
@@ -255,7 +300,27 @@ func newReflectSession(settings reflectconfig.Settings, effectiveProvider, effec
 // Interactive chat intentionally keeps its lightweight startup and deferred
 // heavy configuration split; batch/daemon/ACP callers use this atomic path.
 func newConfiguredReflectSession(settings reflectconfig.Settings, effectiveProvider, effectiveModel, systemPrompt string, registry *tool.Registry, sessionLogger *logger.Logger, maxTurnsOverride ...int) (*engine.Session, error) {
-	sess := newReflectSession(settings, effectiveProvider, effectiveModel, systemPrompt, registry)
+	return newConfiguredSessionInWorkspace("", settings, effectiveProvider, effectiveModel, systemPrompt, registry, sessionLogger, maxTurnsOverride...)
+}
+
+func newConfiguredSessionInWorkspace(cwd string, settings reflectconfig.Settings, effectiveProvider, effectiveModel, systemPrompt string, registry *tool.Registry, sessionLogger *logger.Logger, maxTurnsOverride ...int) (*engine.Session, error) {
+	p, err := activeHarnessPlan()
+	if err != nil {
+		return nil, err
+	}
+	var sess *engine.Session
+	if p.Choice("model") == "model.relay" {
+		sess = newReflectSession(settings, effectiveProvider, effectiveModel, systemPrompt, registry)
+	} else {
+		client, provider, model, err := customHarnessBackend(p)
+		if err != nil {
+			return nil, err
+		}
+		sess = engine.NewSessionWithClient(client, provider, model, systemPrompt, registry, false)
+	}
+	if cwd != "" {
+		sess.SetWorkingDir(cwd)
+	}
 	if sessionLogger != nil {
 		sess.SetLogger(sessionLogger)
 	}
@@ -269,9 +334,19 @@ func newConfiguredReflectSession(settings reflectconfig.Settings, effectiveProvi
 // non-interactive protocol/server entry points. It owns registry creation and
 // settings-based model selection while allowing each protocol to provide its
 // own prompt and optional model override.
-func newConfiguredReflectSessionFactory(settings reflectconfig.Settings, sessionLogger *logger.Logger) func(string, string, ...int) (*engine.Session, error) {
-	return func(systemPrompt, modelOverride string, maxTurnsOverride ...int) (*engine.Session, error) {
-		registry, err := defaultRegistry(settings)
+func newConfiguredReflectSessionFactory(settings reflectconfig.Settings, sessionLogger *logger.Logger) func(string, string, string, ...int) (*engine.Session, error) {
+	return func(cwd, systemPrompt, modelOverride string, maxTurnsOverride ...int) (*engine.Session, error) {
+		plan, err := activeHarnessPlan()
+		if err != nil {
+			return nil, err
+		}
+		if cwd == "" {
+			cwd, err = os.Getwd()
+			if err != nil {
+				return nil, err
+			}
+		}
+		registry, err := registryForWorkspace(plan, settings, cwd)
 		if err != nil {
 			return nil, err
 		}
@@ -279,7 +354,7 @@ func newConfiguredReflectSessionFactory(settings reflectconfig.Settings, session
 		if strings.TrimSpace(modelOverride) != "" {
 			effectiveModel = modelOverride
 		}
-		return newConfiguredReflectSession(settings, effectiveProvider, effectiveModel, systemPrompt, registry, sessionLogger, maxTurnsOverride...)
+		return newConfiguredSessionInWorkspace(cwd, settings, effectiveProvider, effectiveModel, systemPrompt, registry, sessionLogger, maxTurnsOverride...)
 	}
 }
 
@@ -310,11 +385,29 @@ func configureSession(sess *engine.Session, settings reflectconfig.Settings, max
 }
 
 func configureSessionStartup(sess *engine.Session, settings reflectconfig.Settings, maxTurnsOverride ...int) error {
-	sess.WireAgentTool()
-	sess.SetAllowedDirs(addDirs)
-	projectDir, err := os.Getwd()
+	p, err := activeHarnessPlan()
 	if err != nil {
-		return fmt.Errorf("resolve project directory for permission rules: %w", err)
+		return err
+	}
+	if err := applySessionHarness(sess, p); err != nil {
+		return err
+	}
+	sess.WireAgentTool()
+	projectDir := sess.WorkingDir()
+	if projectDir == "" {
+		projectDir, err = os.Getwd()
+		if err != nil {
+			return fmt.Errorf("resolve project directory for permission rules: %w", err)
+		}
+	}
+	_, extraDirs := reflectconfig.WorkspaceContextDirs(projectDir, addDirs)
+	sess.SetAllowedDirs(extraDirs)
+	if p.Enabled("extensions.hooks") {
+		runtime := plugin.NewRuntime()
+		if err := runtime.LoadComponents(projectDir, plugin.RuntimeComponents{Hooks: true}); err != nil {
+			return fmt.Errorf("mount plugin hooks: %w", err)
+		}
+		sess.SetPluginHooks(runtime.LifecycleHooks())
 	}
 	exactRules := permissions.NewStableRuleStore(permissions.DefaultStableRulesPath(projectDir))
 	if err := exactRules.Load(); err != nil {
@@ -425,14 +518,22 @@ func configureSessionStartup(sess *engine.Session, settings reflectconfig.Settin
 }
 
 func configureSessionHeavy(sess *engine.Session) {
-	cwd, _ := os.Getwd()
-
-	// Snapshot git repo setup is useful, but it should not block the first TUI frame.
-	snap := snapshot.New(cwd)
-	if err := snap.Init(); err == nil {
-		sess.SetSnapshots(snap)
+	cwd := sess.WorkingDir()
+	if cwd == "" {
+		cwd, _ = os.Getwd()
 	}
 
+	// Snapshot git repo setup is useful, but it should not block the first TUI frame.
+	if harnessEnabled("snapshots.git") {
+		snap := snapshot.New(cwd)
+		if err := snap.Init(); err == nil {
+			sess.SetSnapshots(snap)
+		}
+	}
+
+	if !harnessEnabled("memory.project") {
+		return
+	}
 	// Memory initialization touches persisted local state.
 	enhancedMem := memory.NewEnhancedMemoryManager(cwd)
 	sess.MemorySvc().SetMemory(enhancedMem)
@@ -476,7 +577,7 @@ func validateRootFlags() error {
 	if maxBudgetUSD < 0 {
 		return fmt.Errorf("--max-budget-usd must be non-negative")
 	}
-	if systemPromptFlag != "" && systemPromptFile != "" {
+	if explicitSystemPrompt() && systemPromptFile != "" {
 		return fmt.Errorf("cannot use both --system-prompt and --system-prompt-file")
 	}
 	if appendSystemPromptFlag != "" && appendSystemPromptFile != "" {

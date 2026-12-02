@@ -278,12 +278,16 @@ func (m *chatModel) handleSkillsCommand(parts []string, text string) (tea.Model,
 			return m, nil
 
 		case "use":
+			if !harnessEnabled("extensions.skill-invocations") {
+				m.messages = append(m.messages, displayMsg{role: "error", content: "Skill invocations are disabled by the harness profile."})
+				return m, nil
+			}
 			if len(parts) < 3 {
 				m.messages = append(m.messages, displayMsg{role: "error", content: "Usage: /skills use <name>"})
 				return m, nil
 			}
 			name := parts[2]
-			skills := plugin.LoadSmartSkills(plugin.DefaultSkillDirs())
+			skills := plugin.AvailableSmartSkills("")
 			for _, s := range skills {
 				if strings.EqualFold(s.Name, name) {
 					if m.activeSkills == nil {

@@ -2,7 +2,6 @@ package plugin
 
 import (
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -11,30 +10,23 @@ import (
 // trust-gated scope order. A higher-priority plugin shadows the whole package.
 func InstalledComponents(projectRoot string) []DiscoveredComponents {
 	var out []DiscoveredComponents
-	seen := map[string]bool{}
-	for _, scope := range DiscoverScopeDirs(projectRoot) {
-		entries, err := os.ReadDir(scope.Path)
-		if err != nil {
+	packages, err := installedPackages(projectRoot)
+	if err != nil {
+		slog.Warn("plugin components unavailable", "error", err)
+		return nil
+	}
+	for _, p := range packages {
+		if p.state == StateDisabled {
 			continue
 		}
-		for _, entry := range entries {
-			if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
-				continue
-			}
-			dir := filepath.Join(scope.Path, entry.Name())
-			manifest, err := ParseManifestV2(dir)
-			if err != nil || len(ValidateManifestIdentity(manifest.Name, manifest.Version)) > 0 || seen[manifest.Name] {
-				continue
-			}
-			seen[manifest.Name] = true
-			components, err := DiscoverComponents(dir)
-			if err != nil {
-				slog.Warn("plugin components unavailable", "plugin", manifest.Name, "error", err)
-				continue
-			}
-			out = append(out, components)
+		components, err := DiscoverComponents(p.dir)
+		if err != nil {
+			slog.Warn("plugin components unavailable", "plugin", p.manifest.Name, "error", err)
+			continue
 		}
+		out = append(out, components)
 	}
+
 	return out
 }
 

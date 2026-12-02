@@ -3,11 +3,13 @@ package plugin
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/hooks"
 )
@@ -17,6 +19,7 @@ type Runtime struct {
 	plugins     []*Manifest
 	commands    map[string]CommandDef
 	hooks       map[string][]HookDef
+	fileHooks   []hooks.Hook
 	SmartSkills []SmartSkill
 }
 
@@ -30,17 +33,111 @@ func NewRuntime() *Runtime {
 
 // LoadAll loads all installed plugins.
 func (r *Runtime) LoadAll() error {
-	plugins, err := List()
+	return r.LoadForProject("")
+}
+
+// RuntimeComponents controls which installed contributions this runtime loads.
+type RuntimeComponents struct {
+	Commands bool
+	Hooks    bool
+	Skills   bool
+}
+
+// LoadForProject resolves all runtime contributions for a single session.
+func (r *Runtime) LoadForProject(cwd string) error {
+	return r.LoadComponents(cwd, RuntimeComponents{Commands: true, Hooks: true, Skills: true})
+}
+
+// LoadComponents replaces this runtime's active contributions on success.
+func (r *Runtime) LoadComponents(cwd string, enabled RuntimeComponents) error {
+	if !enabled.Commands && !enabled.Hooks {
+		*r = *NewRuntime()
+		if enabled.Skills {
+			r.SmartSkills = AvailableSmartSkills(cwd)
+		}
+		return nil
+	}
+	packages, err := installedPackages(cwd)
 	if err != nil {
 		return err
+	}
+	var plugins []*Manifest
+	var fileHooks []hooks.Hook
+	for _, p := range packages {
+		// Existing user slash commands and hooks historically load upon install.
+		// Other scopes contribute executable hooks only after explicit activation.
+		if p.state == StateDisabled || (p.scope != ScopeUser && p.state != StateActive) {
+			continue
+		}
+		m := &Manifest{Name: p.manifest.Name, Version: p.manifest.Version}
+		if enabled.Commands {
+			m, err = LoadManifest(p.dir)
+			if err != nil {
+				return err
+			}
+			if !enabled.Hooks {
+				m.Hooks = nil
+			}
+		} else {
+			for _, h := range p.manifest.Hooks {
+				m.Hooks = append(m.Hooks, HookDef{Event: h.Event, Command: h.Command, Priority: h.Priority, Async: h.Async})
+			}
+		}
+		m.root = p.dir
+		plugins = append(plugins, m)
+		if enabled.Hooks && p.state == StateActive {
+			owned, err := p.packagedHooks()
+			if err != nil {
+				return fmt.Errorf("plugin %q: %w", m.Name, err)
+			}
+			fileHooks = append(fileHooks, owned...)
+		}
 	}
 	if err := r.rebuildIndexes(plugins); err != nil {
 		return err
 	}
 	r.plugins = plugins
-	// Load smart skills from standard directories
-	r.SmartSkills = LoadSmartSkills(DefaultSkillDirs())
+	r.fileHooks = fileHooks
+	r.SmartSkills = nil
+	if enabled.Skills {
+		r.SmartSkills = AvailableSmartSkills(cwd)
+	}
 	return nil
+}
+
+func (p installedPackage) packagedHooks() ([]hooks.Hook, error) {
+	components, err := DiscoverComponents(p.dir)
+	if err != nil || len(components.HookFiles) == 0 {
+		return nil, err
+	}
+	root, err := os.OpenRoot(p.dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	var out []hooks.Hook
+	for _, path := range components.HookFiles {
+		if filepath.Ext(path) != ".md" {
+			continue
+		}
+		rel, err := filepath.Rel(p.dir, path)
+		if err != nil {
+			return nil, err
+		}
+		data, err := root.ReadFile(rel)
+		if err != nil {
+			return nil, err
+		}
+		hook, err := hooks.ParseCommandHook(path, data, p.dir)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", rel, err)
+		}
+		if hook != nil {
+			hook.Name = fmt.Sprintf("plugin:%s:file:%s", p.manifest.Name, filepath.ToSlash(rel))
+			out = append(out, *hook)
+		}
+	}
+	return out, nil
 }
 
 func (r *Runtime) rebuildIndexes(plugins []*Manifest) error {
@@ -57,9 +154,11 @@ func (r *Runtime) rebuildIndexes(plugins []*Manifest) error {
 			if owner, exists := commands[cmd.Name]; exists {
 				return fmt.Errorf("plugin command %q is declared more than once (already registered as %q)", cmd.Name, owner.Name)
 			}
+			cmd.root = p.root
 			commands[cmd.Name] = cmd
 		}
 		for _, h := range p.Hooks {
+			h.root, h.owner = p.root, p.Name
 			hooks[h.Event] = append(hooks[h.Event], h)
 		}
 	}
@@ -88,9 +187,9 @@ func (r *Runtime) ExecuteCommand(name string, args []string) (string, error) {
 		return "", fmt.Errorf("command %s has no script", name)
 	}
 	ctx := context.Background()
-	c := exec.CommandContext(ctx, "bash", "-c", cmd.Script) // #nosec G204 -- cmd.Script comes from a locally installed plugin's own manifest, trusted like other plugin config
+	c := exec.CommandContext(ctx, "bash", "-c", cmd.Script, cmd.Name) // #nosec G204 -- cmd.Script comes from a locally installed plugin's own manifest, trusted like other plugin config
 	c.Args = append(c.Args, args...)
-	c.Dir = filepath.Join(pluginsDir(), cmd.Name)
+	c.Dir = cmd.root
 	out, err := c.CombinedOutput()
 	if err != nil {
 		return string(out), fmt.Errorf("command failed: %w", err)
@@ -98,7 +197,6 @@ func (r *Runtime) ExecuteCommand(name string, args []string) (string, error) {
 	return string(out), nil
 }
 
-// RegisterHooks registers all plugin hooks with the hook registry.
 func pluginHookEnvKey(key string) string {
 	var b strings.Builder
 	b.WriteString("REFLECT_")
@@ -115,27 +213,52 @@ func pluginHookEnvKey(key string) string {
 	return b.String()
 }
 
-func (r *Runtime) RegisterHooks() {
+// LifecycleHooks returns owned hooks for registration on the session's registry.
+func (r *Runtime) LifecycleHooks() []hooks.Hook {
+	out := append([]hooks.Hook(nil), r.fileHooks...)
 	for event, hookList := range r.hooks {
-		for _, h := range hookList {
-			cmd := h.Command
-			hooks.Register(hooks.Hook{
-				Name:  fmt.Sprintf("plugin:%s", event),
-				Event: hooks.EventType(event),
+		for i, h := range hookList {
+			priority := h.Priority
+			if priority == 0 {
+				priority = 100
+			}
+			handler := hooks.Hook{
+				Name:     fmt.Sprintf("plugin:%s:%s:%d", h.owner, event, i),
+				Event:    hooks.EventType(hooks.CanonicalEvent(event)),
+				Priority: priority,
 				Fn: func(ctx context.Context, data map[string]interface{}) error {
-					c := exec.CommandContext(ctx, "bash", "-c", cmd) // #nosec G204 -- cmd comes from a locally installed plugin's own manifest, trusted like other plugin config
-					c.Env = os.Environ()
+					ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+					defer cancel()
+					c := exec.CommandContext(ctx, "bash", "-c", h.Command) // #nosec G204 -- executable hook belongs to a trusted installed plugin.
+					c.Dir = h.root
+					c.Env = pluginHookEnv(h.root, h.owner, nil)
 					for k, v := range data {
 						c.Env = append(c.Env, fmt.Sprintf("%s=%v", pluginHookEnvKey(k), v))
 					}
-					out, err := c.CombinedOutput()
-					if err != nil {
-						return fmt.Errorf("hook failed: %w\n%s", err, string(out))
+					if out, err := c.CombinedOutput(); err != nil {
+						return fmt.Errorf("plugin hook: %w\n%s", err, out)
 					}
 					return nil
 				},
-			})
+			}
+			if h.Async {
+				run := handler.Fn
+				handler.Fn = func(ctx context.Context, data map[string]interface{}) error {
+					payload := maps.Clone(data)
+					hooks.RunAsync(ctx, func(ctx context.Context) { _ = run(ctx, payload) })
+					return nil
+				}
+			}
+			out = append(out, handler)
 		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func (r *Runtime) RegisterHooks() {
+	for _, h := range r.LifecycleHooks() {
+		hooks.Register(h)
 	}
 }
 

@@ -1,5 +1,7 @@
 package safety
 
+import "strings"
+
 // Capability describes a concrete effect a tool may have. Policies should
 // reason about capabilities instead of relying on tool-name allowlists.
 type Capability string
@@ -188,4 +190,15 @@ func ToolCapabilities(name string) []Capability {
 func isKnownTool(name string) bool {
 	policy := ToolPolicyFor(name)
 	return len(policy.Capabilities) != 1 || policy.Capabilities[0] != CapabilityUnknown
+}
+
+// ReservedToolName includes policy-owned names and aliases regardless of case.
+func ReservedToolName(name string) bool {
+	canonical := canonicalToolName(name)
+	for known := range toolPolicies {
+		if strings.EqualFold(canonical, known) {
+			return true
+		}
+	}
+	return false
 }

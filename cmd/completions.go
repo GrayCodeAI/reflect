@@ -76,7 +76,7 @@ func (g *CompletionGenerator) populateSlashCommands() {
 	// dispatch, the command palette, and in-chat suggestions. A second literal
 	// list silently drifted whenever a command was added or migrated.
 	runtime := plugin.NewRuntime()
-	if err := runtime.LoadAll(); err == nil {
+	if err := runtime.LoadComponents("", plugin.RuntimeComponents{Commands: harnessEnabled("extensions.commands")}); err == nil {
 		// Loading manifests is read-only; plugin scripts are not executed. This
 		// keeps generated shell completion aware of installed plugin commands.
 		g.SlashCommands = slashCommandsFor(runtime)
@@ -419,7 +419,7 @@ func (g *CompletionGenerator) GenerateJSON() (string, error) {
 func commandInfosFromCobra(cmds []*cobra.Command) []CommandInfo {
 	infos := make([]CommandInfo, 0, len(cmds))
 	for _, cmd := range cmds {
-		if cmd.Hidden {
+		if cmd.Hidden || !harnessCommandEnabled(cmd, mountedHarness.Load()) {
 			continue
 		}
 		info := CommandInfo{

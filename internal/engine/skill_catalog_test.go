@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -76,5 +78,41 @@ func TestSession_EnsureSkillCatalogStatement(t *testing.T) {
 	stmt5 := sess.EnsureSkillCatalogStatement()
 	if stmt5 != "" {
 		t.Fatalf("expected empty statement after tombstone already emitted, got %q", stmt5)
+	}
+}
+
+func TestProfileControlsSkillDiscoveryInSessionAndChildren(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("REFLECT_STATE_DIR", state)
+	t.Setenv("REFLECT_CONFIG_DIR", t.TempDir())
+	t.Setenv("REFLECT_MANAGED_PLUGINS", "")
+	cwd := t.TempDir()
+	dir := filepath.Join(state, "skills", "sample")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: sample\ndescription: sample\nauto-invoke: true\n---\ncontent\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := tool.NewRegistry(tool.SkillTool{})
+	parent := NewSession("", "", "", r)
+	parent.LifecycleSvc().LoadSmartSkills(cwd)
+	if len(parent.LifecycleSvc().SmartSkills()) != 1 {
+		t.Fatal("default session did not discover a skill")
+	}
+	parent.SetSkillInvocationsEnabled(false)
+	child := parent.SubSession("test", "", r)
+	eval := NewEvaluationSession(OfflineChatClient(), "offline", "offline", "", r, cwd, t.TempDir(), 1024)
+	eval.SetSkillInvocationsEnabled(true)
+	for _, session := range []*Session{parent, child, eval} {
+		session.LifecycleSvc().LoadSmartSkills(cwd)
+		if len(session.LifecycleSvc().SmartSkills()) != 0 || session.EnsureSkillCatalogStatement() != "" {
+			t.Fatal("disabled or isolated session discovered host skills")
+		}
+	}
+	parent.SetSkillInvocationsEnabled(true)
+	parent.LifecycleSvc().LoadSmartSkills(cwd)
+	if len(parent.LifecycleSvc().SmartSkills()) != 1 {
+		t.Fatal("reenabled discovery failed")
 	}
 }

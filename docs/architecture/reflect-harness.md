@@ -78,6 +78,12 @@ your case with `reflect eval loop --task-file ./my-case.json --task my-case`.
 Run the same case with another model and compare records with matching
 `task_hash` values.
 
+Use `--profile` and repeatable `--patch` flags to evaluate a particular session
+configuration. Trials record the model and provider actually mounted. A custom
+prompt builder receives the private trial workspace. The grader exposes only
+its own file tools permitted by the selected profile. The scripted smoke run
+always uses its fixed model, prompt and tool set. [Harness profiles](../user-guide/09-plugins.md#harness-profiles)
+
 The case/verifier split follows Harbor's task format. Keeping the transcript
 alongside each verdict follows the trial-inspection workflows in SWE-bench and
 mini-SWE-agent. [Harbor](https://github.com/harbor-framework/harbor) ·

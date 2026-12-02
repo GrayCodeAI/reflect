@@ -5,6 +5,103 @@ so a team can share automation.
 
 ---
 
+## Harness profiles
+
+Reflect resolves its plugin configuration before starting a session. Run
+`reflect --dump-config` or `reflect plugin tree` to inspect the slot IDs,
+selected implementations, enabled states and configuration. The configuration
+includes the arguments passed to command-based models. Changes to a profile take effect on the next invocation.
+
+| Slot | Built-in implementations or controls |
+|------|--------------------------------------|
+| `model` | `model.relay` uses the configured Relay provider. `model.offline` reports request size locally. `model.command` runs a trusted program. |
+| `loop` | `loop.agent` can dispatch tools. `loop.chat` makes a single model turn with tools disabled. |
+| `journal` | `journal.memory` saves and restores session events. `journal.transient` keeps live events and omits them from serialized sessions. Conversation messages have their own persistence settings. |
+| `prompt` | `prompt.reflect` builds the normal workspace prompt. `prompt.text` takes a `text` configuration field. |
+| `tools` | `tools.standard` mounts selected tools. `tools.empty` starts an empty registry. Each native tool has a `tool.<name>` switch. |
+| Extensions | `tools.installed`, `tools.host`, `tools.mcp`, `extensions.commands`, `extensions.hooks` and `extensions.skill-invocations` control their respective integrations. |
+| Commands and local services | Use `command.<name>` for a top-level CLI command, `slash.<name>` for a built-in chat command, `snapshots.git` for workspace snapshots and `memory.project` for project memory. |
+
+The `default` profile uses Reflect's standard coding setup. `minimal` keeps the
+configured model and selects a text-only loop with an empty tool registry.
+`offline` adds the local diagnostic model to that setup.
+
+### Apply a patch
+
+Save this as `review.json` and run `reflect --patch review.json plugin tree`.
+The same patch applies to `exec` and interactive sessions.
+
+```json
+{
+  "plugins": [
+    {"id": "prompt", "plugin": "prompt.text", "config": {"text": "Review the requested code and explain your findings."}},
+    {"id": "tool.Bash", "enabled": false},
+    {"id": "journal", "plugin": "journal.transient"}
+  ]
+}
+```
+
+Use `--profile NAME` or `REFLECT_PROFILE=NAME` for a saved profile in
+`<config>/harness/profiles/NAME.json`. `REFLECT_CONFIG_DIR` sets the config root.
+Reflect applies the built-in template, the named profile, the user's
+`<config>/harness/patch.json`, then each explicit `--patch FILE` in command-line
+order. Each layer first applies its `bundles` in order, then its own `plugins`.
+A bundle name resolves to `<config>/harness/bundles/NAME.json`.
+Changing an implementation clears the previous provider's configuration.
+An explicit `config` replaces its entire configuration object.
+
+### Run an installed model
+
+From the Reflect checkout, run the following with Python 3 on your path.
+
+```bash
+reflect plugin install ./examples/plugins/local-model-example
+reflect plugin activate local-model-example
+printf '%s\n' '{"bundles":["plugin:local-model-example"]}' > example-profile.json
+reflect --profile minimal --patch example-profile.json exec --ephemeral "Hello"
+```
+
+The reply includes the model name and the number of messages received. This
+example uses a local diagnostic program and requires no provider credentials.
+The manifest's `harness_bundle` points to a JSON file inside the package.
+A bundle may use `${plugin_root}/model.py` for its own model executable.
+Reflect resolves this path inside the installed package. A profile must
+explicitly reference the activated package to select its bundle.
+
+A command model runs once per request with the operator's process environment
+and the executable's directory as its working directory. It receives one JSON
+object on stdin with `version` (currently 1), `model`, `system`, `messages`
+and optional `tools`. It writes one JSON object to stdout, such as
+`{"text":"Hello"}`. It can return `tool_calls` with unique `id`, `name` and
+`arguments` fields for Reflect's normal tool dispatch. Diagnostics go to stderr.
+The adapter limits each call to two minutes, 4 MiB of stdout and 8 KiB of stderr.
+Treat the model executable as trusted code with access to the conversation.
+
+### Register a native service
+
+Go launchers can register a model factory, turn driver, journal provider, prompt
+builder or tool registry with
+`github.com/GrayCodeAI/reflect/harness.Run`. Select the implementation in a
+profile using the name passed to `Run`. A native prompt builder receives the
+session workspace and an evaluation flag. Explicit `--system-prompt` and
+`--system-prompt-file` overrides take precedence. A tool factory supplies the
+complete tool set for its registry. Reflect applies tool selection and external
+tool approval rules to the tools it returns. The sample launcher registers
+`loop.transcript-length` and `tools.text`, a registry containing `WordCount`. [Native launcher source](../../examples/plugins/native-launcher/main.go)
+
+```bash
+printf '%s\n' '{"plugins":[{"id":"loop","plugin":"loop.transcript-length"}]}' > loop.json
+go run ./examples/plugins/native-launcher --profile offline --patch loop.json exec --ephemeral "Hello"
+```
+
+Evaluation trials honor the selected model, prompt, turn loop and journal.
+Their tool registry is limited to the evaluation workspace. `eval loop --smoke`
+uses its scripted model and fixed tools so it can check the grader independently.
+[Evaluation guide](../architecture/reflect-harness.md#running-a-coding-agent-evaluation)
+
+Reflect implements this composition model in Go. DeepSeek's ordered bundles
+and replaceable services informed its design. [DeepSeek Harness architecture](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/architecture.md)
+
 ## What a Plugin Contains
 
 A plugin is a directory with a `plugin.json` manifest at its root. It can also
@@ -30,7 +127,7 @@ Reflect discovers plugins from these locations, in priority order:
 | Location | Scope | Trust |
 |----------|-------|-------|
 | `REFLECT_MANAGED_PLUGINS` and `<config>/managed/plugins` | Managed | Highest priority |
-| `~/.reflect/plugins/` | User | Trusted automatically |
+| `<state>/plugins/` (`REFLECT_STATE_DIR`) | User | Trusted automatically |
 | `.reflect/plugins/` | Project | Folder trust required |
 
 When two plugins share a name, the higher-priority scope wins.
@@ -97,7 +194,7 @@ reflect plugin marketplace install go-review
 
 ## Trust Model
 
-- **User plugins** (`~/.reflect/plugins/`) are trusted automatically.
+- **User plugins** (`<state>/plugins/`) are trusted automatically.
 - **Project plugins** (`.reflect/plugins/`) require folder trust before they
   load, because plugins can execute code through tools, hooks, and MCP servers.
 
@@ -146,6 +243,7 @@ reflect plugin marketplace install go-review
 | `version` | Plugin version |
 | `mode` | `subprocess` (default) or `daemon` |
 | `entrypoint` | Binary path for daemon mode |
+| `harness_bundle` | Optional package-relative JSON bundle selected by `plugin:<name>` in a profile |
 | `tools` | Tool definitions with `name`, `description`, `command`, `args`, `input_schema`, `timeout_seconds` |
 | `hooks` | `event`, `command`, `async`, `priority` |
 | `dependencies` | Other plugin names required |

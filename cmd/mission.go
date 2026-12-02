@@ -11,7 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
+	"github.com/GrayCodeAI/reflect/internal/harness/profile"
 
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	mission "github.com/GrayCodeAI/reflect/internal/multiagent"
@@ -85,6 +87,10 @@ func runMission(_ *cobra.Command, args []string) error {
 	baseBranch := getCurrentBranch(cwd)
 
 	settings := reflectconfig.LoadSettings()
+	harness, err := activeHarnessPlan()
+	if err != nil {
+		return err
+	}
 	effectiveModel, effectiveProvider := effectiveModelAndProvider(settings)
 	if missionModel != "" {
 		effectiveModel = missionModel
@@ -93,6 +99,7 @@ func runMission(_ *cobra.Command, args []string) error {
 	autonomy := safety.ParseAutonomyLevel(missionAuto)
 
 	cfg := mission.Config{
+		SessionFactory:    missionSessionFactory(settings, harness),
 		MaxWorkers:        missionWorkers,
 		WorkerModel:       effectiveModel,
 		RepoDir:           cwd,
@@ -150,7 +157,10 @@ func runMission(_ *cobra.Command, args []string) error {
 	}
 
 	// Build system prompt for workers
-	systemPrompt, _ := buildSystemPrompt()
+	systemPrompt, err := buildSystemPrompt()
+	if err != nil {
+		return err
+	}
 
 	// Run features in parallel
 	workerFn := mission.EngineWorker(effectiveProvider, effectiveModel, systemPrompt)
@@ -406,6 +416,32 @@ func missionVerdictText(status mission.Status) string {
 		return "Partial"
 	default:
 		return "Completed"
+	}
+}
+
+// missionSessionFactory intersects the role's allowlist with the invocation's
+// profile. Each validator receives only its permitted read-only capabilities.
+func missionSessionFactory(settings reflectconfig.Settings, p profile.Plan) mission.WorkerSessionFactory {
+	return func(ctx context.Context, provider, model, prompt string, allowed []tool.Tool) (*engine.Session, error) {
+		registry := tool.NewRegistry()
+		for _, candidate := range allowed {
+			if (nativeToolPlugin{tool: candidate}).enabled(p) {
+				if err := registry.Register(candidate); err != nil {
+					return nil, err
+				}
+			}
+		}
+		var sess *engine.Session
+		if p.Choice("model") == "model.relay" {
+			selection := reflectconfig.EffectiveSelectionWithSettings(ctx, settings, reflectconfig.SelectionOptions{ProviderOverride: provider, ModelOverride: model})
+			sess = engine.NewReflectSessionForSettings(ctx, settings, selection, provider, model, prompt, registry)
+		} else {
+			sess = engine.NewSessionWithClient(nil, provider, model, prompt, registry, false)
+		}
+		if err := applySessionHarness(sess, p); err != nil {
+			return nil, err
+		}
+		return sess, nil
 	}
 }
 

@@ -61,7 +61,10 @@ func (m *chatModel) invalidateConnStatus() {
 
 func (m chatModel) connStatusFingerprint() string {
 	gw, modelName := m.sessionGatewayModel()
-	creds := strings.Join(reflectconfig.ConfiguredCredentialProviders(), ",")
+	creds := ""
+	if usingRelayModel() {
+		creds = strings.Join(reflectconfig.ConfiguredCredentialProviders(), ",")
+	}
 	api := 0
 	if m.session != nil {
 		api = m.session.LastPromptTokens()
@@ -74,6 +77,9 @@ func (m chatModel) sessionGatewayModel() (gateway, model string) {
 	if m.session != nil {
 		gateway = strings.TrimSpace(m.session.Provider())
 		model = strings.TrimSpace(m.session.Model())
+	}
+	if !usingRelayModel() {
+		return gateway, model
 	}
 	explicitGateway, explicitModel := explicitSelection(context.Background())
 	if gateway == "" && explicitGateway != "" {
@@ -96,10 +102,7 @@ func (m chatModel) sessionGatewayModel() (gateway, model string) {
 
 func (m *chatModel) chatConnectionStatus() string {
 	ctx := context.Background()
-	if !reflectconfig.CredentialSnapshotReady() {
-		return ""
-	}
-	if !reflectconfig.HasConfiguredDeploymentCached(ctx) {
+	if usingRelayModel() && (!reflectconfig.CredentialSnapshotReady() || !reflectconfig.HasConfiguredDeploymentCached(ctx)) {
 		return ""
 	}
 	m.syncSessionSelection()
@@ -138,6 +141,9 @@ func (m chatModel) buildConnectionStatusPlain() string {
 
 func (m chatModel) connectionStatusParts() (gateway, model, contextLabel string) {
 	gw, modelID := m.sessionGatewayModel()
+	if !usingRelayModel() {
+		return gw, modelID, ""
+	}
 	gateway = reflectconfig.GatewayDisplayName(gw)
 	if gateway == "" {
 		gateway = gw
@@ -196,10 +202,7 @@ func trimRepeatedGatewayPrefix(gateway, model string) string {
 // footer segments so context can sit flush on the right edge.
 func (m chatModel) renderConnectionStatusSplit() (modelRendered string, modelVis int, ctxRendered string, ctxVis int) {
 	ctx := context.Background()
-	if !reflectconfig.CredentialSnapshotReady() {
-		return "", 0, "", 0
-	}
-	if !reflectconfig.HasConfiguredDeploymentCached(ctx) {
+	if usingRelayModel() && (!reflectconfig.CredentialSnapshotReady() || !reflectconfig.HasConfiguredDeploymentCached(ctx)) {
 		return "", 0, "", 0
 	}
 

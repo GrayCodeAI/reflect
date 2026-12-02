@@ -36,7 +36,6 @@ var (
 	execAutoLevel    string
 	execModel        string
 	execMaxTurns     int
-	execCWD          string
 	execAgent        string
 	execSessionID    string
 	execTag          string
@@ -116,7 +115,6 @@ func init() {
 	execCmd.Flags().StringVar(&execAutoLevel, "auto", "", "Autonomy level: supervised|basic|semi|full|yolo")
 	execCmd.Flags().StringVarP(&execModel, "model", "m", "", "Model ID to use")
 	execCmd.Flags().IntVar(&execMaxTurns, "max-turns", 0, "Maximum agentic turns (0 = unlimited)")
-	execCmd.Flags().StringVar(&execCWD, "cwd", "", "Working directory")
 	execCmd.Flags().StringVar(&execAgent, "agent", "", "Agent persona to use (from Reflect user state)")
 	execCmd.Flags().StringVarP(&execSessionID, "session-id", "s", "", "Continue an existing session")
 	execCmd.Flags().StringVar(&execTag, "tag", "", "Session tag for categorization")
@@ -158,6 +156,9 @@ func runExec(_ *cobra.Command, args []string) error {
 	// Skill dispatch: a prompt beginning with "/" is a slash-command skill
 	// invocation. Expand it into the skill's instructions before running.
 	if isSkillDispatch(prompt) {
+		if !harnessEnabled("extensions.skill-invocations") {
+			return fmt.Errorf("skill invocations are disabled by harness profile %q", harnessName())
+		}
 		expanded, derr := dispatchSkill(defaultSkillRunner, prompt)
 		if derr != nil {
 			return derr
@@ -169,12 +170,6 @@ func runExec(_ *cobra.Command, args []string) error {
 	// print a comparison report so the winner can be picked and merged.
 	if execFanout > 1 {
 		return runExecFanout(prompt, execFanout)
-	}
-
-	if execCWD != "" {
-		if chdirErr := os.Chdir(execCWD); chdirErr != nil {
-			return fmt.Errorf("chdir %s: %w", execCWD, chdirErr)
-		}
 	}
 
 	// Worktree isolation: create a temporary worktree and chdir into it
@@ -277,7 +272,9 @@ func runExec(_ *cobra.Command, args []string) error {
 		if lookupErr != nil {
 			return fmt.Errorf("resume session %s: %w", execSessionID, lookupErr)
 		}
-		sess.LoadMessages(session.ToRuntimeMessages(saved.Messages))
+		if err := sess.RestoreConversation(session.ToRuntimeMessages(saved.Messages), saved.Events); err != nil {
+			return fmt.Errorf("resume session %s: %w", execSessionID, err)
+		}
 	}
 
 	// Add the user prompt
@@ -408,7 +405,7 @@ func runExec(_ *cobra.Command, args []string) error {
 
 	// Persist session for resume/search (skip in ephemeral/CI mode)
 	if !execEphemeral {
-		persistExecSession(sessionID, effectiveModel, effectiveProvider, prompt, response.String())
+		persistExecSession(sessionID, sess)
 	}
 
 	if execOutputFormat == "text" {
@@ -729,7 +726,7 @@ type skillRunner interface {
 type pluginSkillRunner struct{}
 
 func (pluginSkillRunner) Run(name string) (string, error) {
-	skills := plugin.LoadSmartSkills(plugin.DefaultSkillDirs())
+	skills := plugin.AvailableSmartSkills("")
 	for _, s := range skills {
 		if strings.EqualFold(s.Name, name) {
 			return fmt.Sprintf("[Skill: %s]\n\n%s", s.Name, s.Content), nil
@@ -778,15 +775,10 @@ func dispatchSkill(runner skillRunner, prompt string) (string, error) {
 	return rendered, nil
 }
 
-func persistExecSession(id, model, provider, userMsg, assistantMsg string) {
+func persistExecSession(id string, sess *engine.Session) {
 	s := &session.Session{
-		ID:       id,
-		Model:    model,
-		Provider: provider,
-		Messages: []session.Message{
-			{Role: "user", Content: userMsg},
-			{Role: "assistant", Content: assistantMsg},
-		},
+		ID: id, Model: sess.Model(), Provider: sess.Provider(),
+		Messages: session.FromRuntimeMessages(sess.RawMessages()), Events: sess.JournalWire(),
 	}
 	if err := session.Save(s); err != nil {
 		fmt.Fprintf(os.Stderr, "%s\n", auditTint(fmt.Sprintf("warning: failed to persist exec session %s: %v", id, err), warnAmber))
@@ -1084,7 +1076,7 @@ func execOnceInWorktree(prompt string, attemptIdx int) (*ExecResult, error) {
 	}
 	sessionID := fmt.Sprintf("exec-fanout%d-%d-%s", attemptIdx, time.Now().UnixMilli(), randomHex(4))
 	if !execEphemeral {
-		persistExecSession(sessionID, effectiveModel, effectiveProvider, prompt, response.String())
+		persistExecSession(sessionID, sess)
 	}
 	return &ExecResult{
 		SessionID:  sessionID,

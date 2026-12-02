@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/conversationarc"
+	"github.com/GrayCodeAI/reflect/internal/eventlog"
 	store "github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/types"
@@ -23,6 +24,7 @@ type Snapshot struct {
 	Model    string
 	Provider string
 	Messages []types.RelayMessage
+	Events   []eventlog.WireEvent
 	Created  time.Time
 	Arc      *conversationarc.Arc
 }
@@ -38,6 +40,7 @@ func (s Snapshot) Persistent() *store.Session {
 		Model:     s.Model,
 		Provider:  s.Provider,
 		Messages:  store.FromRuntimeMessages(s.Messages),
+		Events:    s.Events,
 		CreatedAt: created,
 	}
 }

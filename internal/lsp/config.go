@@ -9,9 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/GrayCodeAI/reflect/internal/trust"
 )
 
 // ServerConfig defines how to launch a language server for a given language.
@@ -27,32 +27,23 @@ type LSPConfig struct {
 	Servers map[string]ServerConfig `json:"lsp"`
 }
 
-var (
-	globalConfig *LSPConfig
-	configOnce   sync.Once
-)
-
-// LoadConfig merges project-level (.agents/lsp.json) and global user-state
-// LSP configuration. Project-level overrides global.
+// LoadConfig creates a session-owned configuration. Trusted project definitions
+// take precedence over the user's server definitions and built-in defaults.
 func LoadConfig(projectDir string) *LSPConfig {
-	configOnce.Do(func() {
-		globalConfig = &LSPConfig{Servers: make(map[string]ServerConfig)}
-		// Load global config
-		loadConfigFile(filepath.Join(storage.StateDir(), "lsp.json"), globalConfig)
-		// Load project config (overrides global)
-		if projectDir != "" {
-			loadConfigFile(filepath.Join(projectDir, ".agents", "lsp.json"), globalConfig)
+	cfg := &LSPConfig{Servers: make(map[string]ServerConfig)}
+	loadConfigFile(filepath.Join(storage.StateDir(), "lsp.json"), cfg)
+	if projectDir != "" && trust.AllowProjectAutomation(projectDir) == nil {
+		if root, err := os.OpenRoot(projectDir); err == nil {
+			const relative = ".agents/lsp.json"
+			data, err := root.ReadFile(relative)
+			_ = root.Close()
+			if err == nil {
+				mergeConfigFile(filepath.Join(projectDir, relative), data, cfg)
+			}
 		}
-		// Apply built-in defaults for unconfigured languages
-		applyDefaults(globalConfig)
-	})
-	return globalConfig
-}
-
-// ResetConfig clears the cached config (for testing).
-func ResetConfig() {
-	globalConfig = nil
-	configOnce = sync.Once{}
+	}
+	applyDefaults(cfg)
+	return cfg
 }
 
 func loadConfigFile(path string, cfg *LSPConfig) {
@@ -60,6 +51,10 @@ func loadConfigFile(path string, cfg *LSPConfig) {
 	if err != nil {
 		return // file not found is fine
 	}
+	mergeConfigFile(path, data, cfg)
+}
+
+func mergeConfigFile(path string, data []byte, cfg *LSPConfig) {
 	var loaded LSPConfig
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		slog.Warn("lsp: failed to parse config", "path", path, "error", err)

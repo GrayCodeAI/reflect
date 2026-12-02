@@ -14,6 +14,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/cost"
+	"github.com/GrayCodeAI/reflect/internal/engine/history"
 	"github.com/GrayCodeAI/reflect/internal/engine/workflow"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/streaming"
@@ -23,6 +24,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/conversationarc"
 	"github.com/GrayCodeAI/reflect/internal/engine/planning"
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
+	"github.com/GrayCodeAI/reflect/internal/hooks"
 	"github.com/GrayCodeAI/reflect/internal/observability/logger"
 	"github.com/GrayCodeAI/reflect/internal/observability/metrics"
 	"github.com/GrayCodeAI/reflect/internal/observability/oteltrace"
@@ -72,6 +74,14 @@ type SnapshotTracker interface {
 // have a dedicated service. Permission, tool execution, transcript, memory,
 // and lifecycle state are owned by the corresponding services below.
 type Session struct {
+	// Native harness services are selected at boot and owned by this session.
+	pluginHooks    []hooks.Hook
+	harness        harnessServices
+	hostModel      ModelBinding
+	harnessStarted bool
+	harnessErr     error
+	fixedPrompt    *string
+
 	mu   sync.RWMutex
 	Cost cost.Cost
 
@@ -181,11 +191,17 @@ func NewSession(provider, model, systemPrompt string, registry *tool.Registry) *
 
 // NewSessionWithClient constructs a session with an explicit LLM client (e.g. deployment router).
 func NewSessionWithClient(chat ChatClient, provider, model, systemPrompt string, registry *tool.Registry, deploymentRouting bool) *Session {
+	return newSessionWithServices(ModelBinding{Client: chat, Provider: provider, Model: model, DeploymentRouting: deploymentRouting}, systemPrompt, registry, defaultHarnessServices)
+}
+
+func newSessionWithServices(host ModelBinding, systemPrompt string, registry *tool.Registry, h harnessServices) *Session {
+	binding := h.model(host)
+	chat, provider, model, deploymentRouting := binding.Client, binding.Provider, binding.Model, binding.DeploymentRouting
 	if provider == "" || model == "" {
 		slog.Debug("NewSessionWithClient called with empty provider or model", "provider", provider, "model", model)
 	}
 	log := logger.Default()
-	s := &Session{}
+	s := &Session{harness: h, hostModel: host}
 	rateLimiter := ratelimit.PerSecond(10)
 	s.Cost.SetModel(model)
 	s.refreshContextWindowCache()
@@ -235,7 +251,14 @@ func NewSessionWithClient(chat ChatClient, provider, model, systemPrompt string,
 	s.life = NewLifecycleService(log)
 	s.memory = NewMemoryService(log)
 	s.persist = NewPersistenceService(log)
-	s.persist.SetJournal(eventlog.New(nil))
+	logSpine, err := h.journal.Restore(nil)
+	if err != nil || logSpine == nil {
+		if err == nil {
+			err = fmt.Errorf("empty log")
+		}
+		s.harnessErr = fmt.Errorf("harness: initialize journal: %w", err)
+	}
+	s.persist.SetJournal(logSpine)
 	s.perms.SetJournal(s.persist.Journal())
 	s.life.Pipeline().SetJournal(s.persist.Journal())
 	// Wire goal.Change events: the planning GoalTracker emits goal.change
@@ -304,13 +327,18 @@ func NewSessionWithClient(chat ChatClient, provider, model, systemPrompt string,
 // context and private session state. Both directories belong to the trial.
 func NewEvaluationSession(chat ChatClient, provider, model, systemPrompt string, registry *tool.Registry, workDir, stateDir string, inlineOutputLimit int) *Session {
 	s := NewSessionWithClient(chat, provider, model, systemPrompt, registry, false)
+	s.isolateEvaluation(workDir, stateDir, inlineOutputLimit)
+	return s
+}
+
+func (s *Session) isolateEvaluation(workDir, stateDir string, inlineOutputLimit int) {
 	s.evalStateDir = stateDir
 	s.sec = &securityLog{dir: filepath.Join(stateDir, "security")}
 	s.tools.SetWorkingDir(workDir)
 	s.tools.inlineOutputLimit = inlineOutputLimit
 	s.SetAllowedDirs([]string{workDir})
 	s.life.SetAgentsAccumulator(nil)
-	s.life.smartSkills = []plugin.SmartSkill{}
+	s.SetSkillInvocationsEnabled(false)
 	p := s.life.Pipeline()
 	p.WorkspaceState = workflow.NewWorkspaceState(workDir)
 	// Interactive path discovery and error suggestions consult the host filesystem.
@@ -323,7 +351,6 @@ func NewEvaluationSession(chat ChatClient, provider, model, systemPrompt string,
 	// commands from the process directory and cannot be scoped to the trial.
 	p.LintLoop.Enabled = false
 	s.life.SetLintLoop(nil)
-	return s
 }
 
 // PromptQueue returns the session's prompt turn queue.
@@ -353,13 +380,20 @@ func (s *Session) ReattachTransport(chat ChatClient, provider string, deployment
 	if chat == nil {
 		return
 	}
-	if llm := s.ChatLLM(); llm != nil {
-		llm.Reattach(chat, strings.TrimSpace(provider))
+	if s.llm == nil {
+		return
 	}
-	// deploymentRouting is now read through ChatService; the ChatService
-	// constructed at session creation already holds the value. If a
-	// future path needs to toggle it post-construction, extend
-	// ChatService with a setter.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hostModel.Client = chat
+	if p := strings.TrimSpace(provider); p != "" {
+		s.hostModel.Provider = p
+	}
+	if s.harness.customModel {
+		return
+	}
+	s.llm.Reattach(chat, strings.TrimSpace(provider))
+	// Existing Relay sessions retain the routing mode chosen at creation.
 	_ = deploymentRouting
 }
 
@@ -413,19 +447,33 @@ func (s *Session) SubSession(model, systemPrompt string, registry *tool.Registry
 			registry = tools.Registry()
 		}
 	}
-	var chat ChatClient
-	provider := ""
-	deploymentRouting := false
-	if llm := s.ChatLLM(); llm != nil {
-		chat = llm.Client()
-		provider = llm.Provider()
-		deploymentRouting = llm.DeploymentRouting()
+	s.mu.RLock()
+	h, host := s.harness, s.hostModel
+	s.mu.RUnlock()
+	if h.driver == nil {
+		h = defaultHarnessServices
 	}
-	sub := NewSessionWithClient(chat, provider, model, systemPrompt, registry, deploymentRouting)
+	// For the injected backend retain compatibility with transports swapped at
+	// runtime. Other plugins bind their own child transport to the host input.
+	if !h.customModel && s.llm != nil {
+		host = ModelBinding{Client: s.llm.Client(), Provider: s.llm.Provider(), DeploymentRouting: s.llm.DeploymentRouting()}
+	}
+	host.Model = model
+	sub := newSessionWithServices(host, systemPrompt, registry, h)
+	if s.life != nil {
+		sub.SetSkillInvocationsEnabled(s.life.skillInvocationsEnabled())
+	}
+	if s.evalStateDir != "" {
+		sub.isolateEvaluation(s.WorkingDir(), s.evalStateDir, s.tools.inlineOutputLimit)
+	} else if cwd := s.WorkingDir(); cwd != "" {
+		sub.SetWorkingDir(cwd)
+	}
 	// Propagate the lesson callback so sub-agent failures also persist
 	// cross-session lessons.
 	s.mu.RLock()
 	sub.learnFn = s.learnFn
+	sub.fixedPrompt = s.fixedPrompt
+	sub.pluginHooks = s.pluginHooks
 	// Children inherit the parent's mission attribution so helpers spawned
 	// by a mission worker stay billed to that mission; the child's own
 	// SubagentID is set by its spawn site.
@@ -633,13 +681,34 @@ func (s *Session) Goals() *planning.GoalTracker {
 	return s.goals
 }
 
+// SetFixedSystemPrompt preserves an explicit system prompt for conversational
+// turns that would otherwise use the small-talk prompt.
+func (s *Session) SetFixedSystemPrompt(prompt string) {
+	s.mu.Lock()
+	s.fixedPrompt = &prompt
+	s.mu.Unlock()
+}
+
+func (s *Session) operatorPrompt() *string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.fixedPrompt
+}
+
 // SetModel updates the active model for subsequent requests.
 func (s *Session) SetModel(model string) {
 	m := strings.TrimSpace(model)
-	s.Cost.SetModel(m)
+	s.mu.Lock()
+	s.hostModel.Model = m
 	if s.llm != nil {
+		if s.harness.customModel {
+			s.mu.Unlock()
+			return
+		}
 		s.llm.SetModel(m)
 	}
+	s.mu.Unlock()
+	s.Cost.SetModel(m)
 	s.syncCascadeDefaultModel()
 	s.refreshContextWindowCache()
 }
@@ -657,8 +726,11 @@ func (s *Session) syncCascadeDefaultModel() {
 // SetProvider updates the active provider for subsequent requests.
 func (s *Session) SetProvider(provider string) {
 	p := strings.TrimSpace(provider)
-	if llm := s.ChatLLM(); llm != nil {
-		llm.SetProvider(p)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hostModel.Provider = p
+	if s.llm != nil && !s.harness.customModel {
+		s.llm.SetProvider(p)
 	}
 }
 
@@ -990,7 +1062,14 @@ func (s *Session) JournalWire() []eventlog.WireEvent {
 	if p == nil || p.Journal() == nil {
 		return nil
 	}
-	wire, err := eventlog.MarshalWire(p.Journal().Snapshot())
+	s.mu.RLock()
+	journal := s.harness.journal
+	log := p.Journal()
+	s.mu.RUnlock()
+	if journal == nil {
+		journal = defaultHarnessServices.journal
+	}
+	wire, err := journal.Export(log)
 	if err != nil {
 		slog.Warn("marshal event journal", "error", err)
 		return nil
@@ -1007,18 +1086,54 @@ func (s *Session) ReplayJournal(wire []eventlog.WireEvent) error {
 	if s == nil || len(wire) == 0 {
 		return nil
 	}
-	log, err := eventlog.Rehydrate(wire, nil)
-	if err != nil {
+	return s.restoreJournal(wire, nil)
+}
+
+// RestoreConversation replaces both the model transcript and its journal.
+// Message-only sessions start a fresh journal seeded from their own history.
+func (s *Session) RestoreConversation(messages []types.RelayMessage, wire []eventlog.WireEvent) error {
+	if err := s.restoreJournal(wire, messages); err != nil {
 		return err
 	}
+	s.LoadMessages(messages)
+	return nil
+}
+
+func (s *Session) restoreJournal(wire []eventlog.WireEvent, seed []types.RelayMessage) error {
 	p := s.Persistence()
 	if p == nil {
 		return fmt.Errorf("session: cannot attach journal without persistence")
 	}
-	p.SetJournal(log)
-	if s.perms != nil {
-		s.perms.SetJournal(log)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	journal := s.harness.journal
+	if journal == nil {
+		journal = defaultHarnessServices.journal
 	}
+	log, err := journal.Restore(wire)
+	if err != nil {
+		return err
+	}
+	if log == nil {
+		return fmt.Errorf("session: journal provider returned an empty log")
+	}
+	if len(wire) == 0 {
+		var names []string
+		if s.tools != nil && s.tools.Registry() != nil {
+			names = s.tools.Registry().ModelVisibleNames()
+		}
+		log.AppendRequestHeader(eventlog.RequestHeaderFact{System: p.System(), Tools: names, Reason: eventlog.RequestHeaderInitial})
+		for _, msg := range seed {
+			kind := eventlog.UserMessage
+			if msg.Role == "assistant" {
+				kind = eventlog.AssistantMsg
+			} else if len(msg.ToolResults) != 0 || msg.Role == "tool_result" {
+				kind = eventlog.ToolResult
+			}
+			log.AppendSurface(kind, toJournalMessage(msg), "append", 0, 0, nil)
+		}
+	}
+	s.attachJournal(log)
 	return nil
 }
 
@@ -1028,6 +1143,17 @@ func (s *Session) Journal() *eventlog.Log {
 		return nil
 	}
 	return s.Persistence().Journal()
+}
+
+// SetWorkingDir binds tool execution and project learnings to this session.
+func (s *Session) SetWorkingDir(dir string) {
+	s.tools.SetWorkingDir(dir)
+	p := s.life.Pipeline()
+	p.WorkspaceState = workflow.NewWorkspaceState(dir)
+	if s.evalStateDir == "" {
+		p.FileMentionDetector = history.NewFileMentionDetector(dir)
+		s.life.SetAgentsAccumulator(prompts.NewAgentsAccumulator(dir))
+	}
 }
 
 // WorkingDir returns the session's working directory.
@@ -1043,10 +1169,18 @@ func (s *Session) Cwd() string {
 	return s.WorkingDir()
 }
 
+// SetSkillInvocationsEnabled mounts session skill discovery. Evaluation
+// sessions always keep host skills outside their isolated trial context.
+func (s *Session) SetSkillInvocationsEnabled(enabled bool) {
+	if s.life != nil {
+		s.life.setSkillInvocationsEnabled(enabled && s.evalStateDir == "")
+	}
+}
+
 // EnsureSkillCatalogStatement computes the current digest over model-invocable skills
 // and emits a durable catalog message (or tombstone) on digest change. Unchanged requests add nothing.
 func (s *Session) EnsureSkillCatalogStatement() string {
-	if s == nil || s.evalStateDir != "" || s.tools == nil || s.tools.Registry() == nil {
+	if s == nil || s.evalStateDir != "" || s.life == nil || !s.life.skillInvocationsEnabled() || s.tools == nil || s.tools.Registry() == nil {
 		return ""
 	}
 	_, hasSkillTool := s.tools.Registry().Get("Skill")
@@ -1151,33 +1285,29 @@ func (s *Session) Schedule() *schedule.Manager {
 	if s == nil {
 		return nil
 	}
+	p := s.Persistence()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.scheduleManager == nil {
 		s.scheduleManager = schedule.NewManager()
-		var j *eventlog.Log
-		if p := s.Persistence(); p != nil {
-			j = p.Journal()
-		}
-		s.scheduleManager.Attach(j, func(item schedule.Item) error {
-			content := fmt.Sprintf("[Scheduled Reminder: %s]\n%s", item.ID, item.Prompt)
-			if p := s.Persistence(); p != nil {
-				if sq := p.Steering(); sq != nil {
-					sq.Enqueue(streaming.SteeringMessage{
-						Content:  content,
-						Priority: 1,
-					})
-				} else {
-					p.AppendUserJournaled(types.RelayMessage{
-						Role:    "user",
-						Content: content,
-					})
-				}
-			}
-			return nil
-		})
+		s.attachSchedule(p.Journal())
 	}
 	return s.scheduleManager
+}
+
+// attachSchedule runs with the session lock held. Delivery only accesses the
+// persistence service, including when Attach replays overdue items inline.
+func (s *Session) attachSchedule(log *eventlog.Log) {
+	p := s.persist
+	s.scheduleManager.Attach(log, func(item schedule.Item) error {
+		content := fmt.Sprintf("[Scheduled Reminder: %s]\n%s", item.ID, item.Prompt)
+		if sq := p.Steering(); sq != nil {
+			sq.Enqueue(streaming.SteeringMessage{Content: content, Priority: 1})
+		} else {
+			p.AppendUserJournaled(types.RelayMessage{Role: "user", Content: content})
+		}
+		return nil
+	})
 }
 
 // RemoveLastExchange removes the last user+assistant message pair.
@@ -1222,4 +1352,12 @@ type StreamUsage struct {
 	CacheWriteTokens int    `json:"cache_write_tokens,omitempty"`
 	Provider         string `json:"provider,omitempty"`
 	Model            string `json:"model,omitempty"`
+}
+
+// SetPluginHooks replaces this session's installed extension callbacks. In-flight
+// turns retain their snapshot. Approval and host policy hooks keep their own scope.
+func (s *Session) SetPluginHooks(handlers []hooks.Hook) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pluginHooks = append([]hooks.Hook(nil), handlers...)
 }

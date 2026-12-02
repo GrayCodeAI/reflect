@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -114,11 +116,21 @@ func (r *Registry) Execute(ctx context.Context, event EventType, data map[string
 // Fail-open: hook errors are logged but do not stop execution of subsequent hooks.
 func (r *Registry) ExecuteEnvelope(ctx context.Context, env EventEnvelope) error {
 	r.mu.RLock()
-	hooks := r.hooks[env.EventType]
+	handlers := slices.Clone(r.hooks[env.EventType])
 	r.mu.RUnlock()
 
+	if ctx != nil {
+		if extra, _ := ctx.Value(additionalKey{}).([]Hook); len(extra) > 0 {
+			for _, h := range extra {
+				if h.Event == env.EventType {
+					handlers = append(handlers, h)
+				}
+			}
+			sortHooks(handlers)
+		}
+	}
 	var firstErr error
-	for _, h := range hooks {
+	for _, h := range handlers {
 		var err error
 		if h.FnV2 != nil {
 			err = h.FnV2(ctx, env)
@@ -284,26 +296,29 @@ func LoadHooksDir(dir string) error {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
-		ch, err := parseCommandHook(path)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "WARNING: failed to read hook %s: %v\n", path, err)
+			continue
+		}
+		h, err := ParseCommandHook(path, data, "")
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "WARNING: failed to parse hook %s: %v\n", path, err)
 			continue
 		}
-		if ch == nil {
+		if h == nil {
 			continue
 		}
-		registerCommandHook(ch)
+		Register(*h)
 	}
 	return nil
 }
 
-func parseCommandHook(path string) (*CommandHook, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
+// ParseCommandHook parses a Markdown hook without registering or executing it.
+// dir is the working directory supplied by the owner of the hook.
+func ParseCommandHook(path string, data []byte, dir string) (*Hook, error) {
 	content := string(data)
-	front, body := splitFrontmatter(content)
+	front, _ := splitFrontmatter(content)
 	if front == "" {
 		return nil, nil
 	}
@@ -317,49 +332,26 @@ func parseCommandHook(path string) (*CommandHook, error) {
 	if ch.Event == "" || ch.Command == "" {
 		return nil, nil
 	}
-	_ = body
-	return &ch, nil
-}
-
-func registerCommandHook(ch *CommandHook) {
-	eventType := EventType(CanonicalEvent(ch.Event))
 	h := Hook{
 		Name:     ch.Name,
-		Event:    eventType,
+		Event:    EventType(CanonicalEvent(ch.Event)),
 		Priority: 50,
 		Fn: func(ctx context.Context, data map[string]interface{}) error {
-			if ch.Pattern != "" {
-				if path, ok := data["path"].(string); ok {
-					if !matchPattern(ch.Pattern, path) {
-						return nil
-					}
-				}
+			if path, ok := data["path"].(string); ok && ch.Pattern != "" && !matchPattern(ch.Pattern, path) {
+				return nil
 			}
-			return executeHookCommand(ch, data)
+			if ch.Async {
+				payload := maps.Clone(data)
+				RunAsync(ctx, func(ctx context.Context) { _ = executeHookCommand(ctx, &ch, dir, payload) })
+				return nil
+			}
+			return executeHookCommand(ctx, &ch, dir, data)
 		},
 	}
-	if ch.Async {
-		h.Fn = func(ctx context.Context, data map[string]interface{}) error {
-			if ch.Pattern != "" {
-				if path, ok := data["path"].(string); ok {
-					if !matchPattern(ch.Pattern, path) {
-						return nil
-					}
-				}
-			}
-			// Track the async goroutine on asyncWG so WaitAsync can drain it.
-			global.asyncWG.Add(1)
-			go func() {
-				defer global.asyncWG.Done()
-				_ = executeHookCommand(ch, data)
-			}()
-			return nil
-		}
-	}
-	Register(h)
+	return &h, nil
 }
 
-func executeHookCommand(ch *CommandHook, data map[string]interface{}) error {
+func executeHookCommand(ctx context.Context, ch *CommandHook, dir string, data map[string]interface{}) error {
 	cmd := os.Expand(ch.Command, func(key string) string {
 		if v, ok := data[key]; ok {
 			if s, ok := v.(string); ok {
@@ -372,13 +364,13 @@ func executeHookCommand(ch *CommandHook, data map[string]interface{}) error {
 	if timeout == 0 {
 		timeout = 30 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	parts := strings.Fields(cmd)
 	if len(parts) == 0 {
 		return fmt.Errorf("empty command for hook %q", ch.Name)
 	}
-	return runCommand(ctx, parts[0], parts[1:])
+	return runCommand(ctx, dir, parts[0], parts[1:])
 }
 
 func matchPattern(pattern, path string) bool {
@@ -479,9 +471,18 @@ func yamlUnmarshal(data []byte, v interface{}) error {
 	return yaml.Unmarshal(data, v)
 }
 
-func runCommand(ctx context.Context, name string, args []string) error {
+func runCommand(ctx context.Context, dir, name string, args []string) error {
 	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- hook commands are explicitly configured by the host and executed as argv
+	cmd.Dir = dir
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
+}
+
+type additionalKey struct{}
+
+// WithAdditionalHooks attaches session-owned observers without replacing the
+// registry selected by the host. All handlers share its async-drain lifecycle.
+func WithAdditionalHooks(ctx context.Context, handlers []Hook) context.Context {
+	return context.WithValue(ctx, additionalKey{}, slices.Clone(handlers))
 }

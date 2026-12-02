@@ -39,7 +39,7 @@ func runACP(cmd *cobra.Command, _ []string) error {
 			return nil, err
 		}
 		// stdout is the JSON-RPC channel; keep logs off it.
-		return newSession(systemPrompt, "")
+		return newSession("", systemPrompt, "")
 	}
 
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)

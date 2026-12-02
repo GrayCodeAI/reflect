@@ -565,6 +565,10 @@ make ci                       # Run full CI suite (lint, test, security)
 make cover                    # Generate coverage report
 ```
 
+### Harness profiles
+
+Run `reflect plugin tree` to see the services, tools and commands available in a session. Try `reflect --profile offline exec --ephemeral "Inspect this session"` for a credential-free diagnostic. A named profile can select an installed model or prompt, replace the turn loop and journal, and disable individual tools or commands. [Configure profiles and build a plugin](docs/user-guide/09-plugins.md#harness-profiles).
+
 ### Coding-agent evaluation
 
 Run `go run ./cmd/reflect eval loop --smoke` for a credential-free coding task.

@@ -80,10 +80,13 @@ type LifecycleService struct {
 	teach       TeachConfig
 	trajectory  *TrajectoryDistiller
 	// smartSkills caches loaded SmartSkills for auto-discovery per-turn.
-	smartSkills []plugin.SmartSkill
-	usageMu     sync.Mutex
-	usage       *token.UsageTracker
-	verbose     bool
+	skillsMu       sync.Mutex
+	skillsDisabled bool
+	skillsLoaded   bool
+	smartSkills    []plugin.SmartSkill
+	usageMu        sync.Mutex
+	usage          *token.UsageTracker
+	verbose        bool
 	// log is the session logger.
 	log *logger.Logger
 }
@@ -301,12 +304,35 @@ func (s *LifecycleService) SetTeach(t TeachConfig)                  { s.teach = 
 func (s *LifecycleService) Trajectory() *TrajectoryDistiller        { return s.trajectory }
 func (s *LifecycleService) SetTrajectory(t *TrajectoryDistiller)    { s.trajectory = t }
 
+// setSkillInvocationsEnabled controls session-local skill discovery and clears
+// the cached catalog when disabled.
+func (s *LifecycleService) setSkillInvocationsEnabled(enabled bool) {
+	s.skillsMu.Lock()
+	defer s.skillsMu.Unlock()
+	s.skillsDisabled = !enabled
+	if !enabled {
+		s.smartSkills = nil
+		s.skillsLoaded = false
+	}
+}
+
+func (s *LifecycleService) skillInvocationsEnabled() bool {
+	s.skillsMu.Lock()
+	defer s.skillsMu.Unlock()
+	return !s.skillsDisabled
+}
+
 // LoadSmartSkills loads the session's auto-discovery skills once.
-func (s *LifecycleService) LoadSmartSkills() {
-	if s == nil || s.smartSkills != nil {
+func (s *LifecycleService) LoadSmartSkills(cwd string) {
+	if s == nil {
 		return
 	}
-	s.smartSkills = plugin.LoadSmartSkills(plugin.DefaultSkillDirs())
+	s.skillsMu.Lock()
+	defer s.skillsMu.Unlock()
+	if !s.skillsDisabled && !s.skillsLoaded {
+		s.smartSkills = plugin.AvailableSmartSkills(cwd)
+		s.skillsLoaded = true
+	}
 }
 
 // SmartSkills returns the loaded auto-discovery skills.
@@ -314,6 +340,8 @@ func (s *LifecycleService) SmartSkills() []plugin.SmartSkill {
 	if s == nil {
 		return nil
 	}
+	s.skillsMu.Lock()
+	defer s.skillsMu.Unlock()
 	return s.smartSkills
 }
 

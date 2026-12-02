@@ -9,7 +9,36 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/harness/profile"
 )
+
+// TrialHarness mounts a selected host profile on an isolated evaluation session.
+// A nil harness uses the fixed built-in evaluation prompt, loop and workspace tools.
+type TrialHarness struct {
+	Plan        profile.Plan
+	BuildPrompt func(context.Context, string) (string, error)
+	Mount       func(*engine.Session) error
+}
+
+func (h *TrialHarness) fileToolEnabled(slot string) bool {
+	return h == nil || (h.Plan.Choice("tools") == "tools.standard" && h.Plan.Enabled(slot))
+}
+
+// The effective prompt and confined tool schemas are already part of the replay
+// hash. Include only service bindings that affect the trial.
+func (h *TrialHarness) services() []profile.Row {
+	if h == nil {
+		return nil
+	}
+	var rows []profile.Row
+	for _, row := range h.Plan.Rows() {
+		switch row.ID {
+		case "model", "loop", "journal":
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
 
 // Trial records the evidence and verdict for one independent session.
 type Trial struct {
@@ -45,7 +74,7 @@ func SaveJSON(path string, value any) error {
 // RunTrial keeps the agent's writable workspace separate from the case definition,
 // verifier and evidence. Reported errors from the agent or grader are trial outcomes.
 // A returned error means the host could not set up a trial or persist its evidence.
-func RunTrial(ctx context.Context, client engine.ChatClient, provider, model, prompt string, task *Case, dir string) (Trial, error) {
+func RunTrial(ctx context.Context, client engine.ChatClient, provider, model, prompt string, task *Case, dir string, harness *TrialHarness) (Trial, error) {
 	t := Trial{Task: "prompt", Status: "completed", Provider: provider, Model: model}
 	work, err := os.MkdirTemp("", "reflect-eval-work-*")
 	if err != nil {
@@ -71,14 +100,18 @@ func RunTrial(ctx context.Context, client engine.ChatClient, provider, model, pr
 			return t, err
 		}
 	}
-	registry, err := NewWorkspaceRegistry(work)
+	registry, err := newWorkspaceRegistry(work, harness)
 	if err != nil {
 		return t, err
 	}
 	cfg := DefaultConfig()
 	cfg.MaxTurns = 12
 	rt := NewSessionRuntime(client, provider, model, registry, cfg)
+	rt.Harness = harness
 	result, runErr := rt.Run(ctx, work, prompt)
+	if result.Provider != "" || result.Model != "" {
+		t.Provider, t.Model = result.Provider, result.Model
+	}
 	t.Output, t.Events = result.Output, len(result.Events)
 	t.Duration, t.ReproHash = result.Duration.String(), result.ReproHash
 	t.TokensEstimated = result.TokensEstimated

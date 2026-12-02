@@ -8,9 +8,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/features/evalloop"
+	"github.com/GrayCodeAI/reflect/internal/harness/profile"
+	"github.com/GrayCodeAI/reflect/internal/provider/commandmodel"
+	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
 func TestEvalLoopSmokeSavesGradedTrial(t *testing.T) {
+	t.Setenv("REFLECT_PROFILE", "offline")
 	dir := t.TempDir()
 	cmd := newEvalLoopCmd()
 	cmd.SetArgs([]string{"--smoke", "--artifacts-dir", dir})
@@ -61,5 +69,116 @@ func TestEvalLoopReportsDeadline(t *testing.T) {
 	}
 	if summary.Errors != 1 || !strings.Contains(summary.Trials[0].Detail, "deadline") {
 		t.Fatalf("unexpected summary: %+v", summary)
+	}
+}
+
+// The test binary doubles as a local model program. Its response reports the
+// actual prompt and tool schemas supplied by the session.
+func TestEvalLoopCommandModelHelper(t *testing.T) {
+	if os.Getenv("REFLECT_EVAL_MODEL_HELPER") != "1" {
+		return
+	}
+	var req struct {
+		System string            `json:"system"`
+		Tools  []types.RelayTool `json:"tools"`
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+		t.Fatalf("decode evaluation request: %v", err)
+	}
+	var names []string
+	for _, tool := range req.Tools {
+		names = append(names, tool.Name)
+	}
+	reply := map[string]string{"text": strings.Join(names, ",") + "|" + req.System}
+	if err := json.NewEncoder(os.Stdout).Encode(reply); err != nil {
+		t.Fatalf("encode model response: %v", err)
+	}
+	os.Exit(0)
+}
+
+func TestEvalLoopRunsSelectedHarness(t *testing.T) {
+	ambient := t.TempDir()
+	storage.SetTestDirs(t, ambient)
+	t.Setenv("REFLECT_EVAL_MODEL_HELPER", "1")
+	t.Setenv("REFLECT_PROFILE", "eval-read")
+	old := mountedHarness.Swap(nil)
+	t.Cleanup(func() { mountedHarness.Store(old) })
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelConfig, err := json.Marshal(commandmodel.Config{
+		Executable: executable, Model: "probe", Args: []string{"-test.run=^TestEvalLoopCommandModelHelper$"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	layer := profile.Layer{Plugins: []profile.Binding{
+		{ID: "model", Plugin: "model.command", Config: modelConfig},
+		{ID: "prompt", Plugin: "prompt.text", Config: json.RawMessage(`{"text":"Profile evaluation marker."}`)},
+		{ID: "tool.Write", Enabled: &off},
+	}}
+	profiles := filepath.Join(storage.ConfigDir(), "harness", "profiles")
+	if err := os.MkdirAll(profiles, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := evalloop.SaveJSON(filepath.Join(profiles, "eval-read.json"), layer); err != nil {
+		t.Fatal(err)
+	}
+	run := func() evalloop.Trial {
+		t.Helper()
+		cmd := newEvalLoopCmd()
+		cmd.SetArgs([]string{"--prompt", "Check the trial", "--artifacts-dir", t.TempDir()})
+		var output bytes.Buffer
+		cmd.SetOut(&output)
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatalf("run: %v\n%s", err, output.Bytes())
+		}
+		var trial evalloop.Trial
+		if err := json.Unmarshal(output.Bytes(), &trial); err != nil {
+			t.Fatal(err)
+		}
+		return trial
+	}
+	command := run()
+	if command.Provider != "command" || command.Model != "probe" || !strings.HasPrefix(command.Output, "read_file|") || !strings.Contains(command.Output, "Profile evaluation marker.") {
+		t.Fatalf("unexpected command trial: %+v", command)
+	}
+	var trialWorkspace string
+	calls := 0
+	gen := engine.HarnessPlugin{Name: "prompt.trial", Prompt: func(ctx context.Context, input engine.PromptContext) (string, error) {
+		calls++
+		trialWorkspace = input.Workspace
+		cwd, err := os.Getwd()
+		if err != nil || !input.Evaluation || !filepath.IsAbs(trialWorkspace) || trialWorkspace == cwd {
+			t.Fatalf("expected private trial workspace: input=%+v cwd=%q err=%v", input, cwd, err)
+		}
+		entries, err := os.ReadDir(trialWorkspace)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("fresh ungraded workspace: %v, %v", entries, err)
+		}
+		return "Generated trial marker.", ctx.Err()
+	}}
+	layer.Plugins[1] = profile.Binding{ID: "prompt", Plugin: gen.Name}
+	if err := evalloop.SaveJSON(filepath.Join(profiles, "eval-read.json"), layer); err != nil {
+		t.Fatal(err)
+	}
+	if err := withNativeHarness([]engine.HarnessPlugin{gen}, func() error {
+		trial := run()
+		if trial.Output != "read_file|Generated trial marker." || calls != 1 {
+			t.Fatalf("unexpected generated trial: %+v, calls=%d", trial, calls)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(trialWorkspace); !os.IsNotExist(err) {
+		t.Fatalf("trial workspace survived cleanup: %v", err)
+	}
+	t.Setenv("REFLECT_PROFILE", "offline")
+	offline := run()
+	if offline.Provider != "offline" || offline.Model != "diagnostic" || offline.CostUSD != 0 || !strings.Contains(offline.Output, "0 tools") {
+		t.Fatalf("unexpected offline trial: %+v", offline)
 	}
 }

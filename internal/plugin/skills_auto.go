@@ -69,21 +69,44 @@ func LoadSmartSkills(dirs []string) []SmartSkill {
 			if !e.IsDir() {
 				continue
 			}
-			skillFile := filepath.Join(dir, e.Name(), "SKILL.md")
-			data, err := os.ReadFile(skillFile) // #nosec G304 -- skillFile is built from a fixed skill directory and an enumerated entry name, not raw external input
-			if err != nil {
-				continue
+			if skill, ok := readSmartSkill(filepath.Join(dir, e.Name())); ok {
+				skills = append(skills, skill)
 			}
-			skill := parseSmartSkill(string(data))
-			if skill.Name == "" {
-				skill.Name = e.Name()
+		}
+	}
+	return skills
+}
+
+func readSmartSkill(dir string) (SmartSkill, bool) {
+	data, err := os.ReadFile(filepath.Join(dir, "SKILL.md"))
+	if err != nil {
+		return SmartSkill{}, false
+	}
+	skill := parseSmartSkill(string(data))
+	if skill.Name == "" {
+		skill.Name = filepath.Base(dir)
+	}
+	refDir := filepath.Join(dir, "references")
+	if info, err := os.Stat(refDir); err == nil && info.IsDir() {
+		skill.RefDir = refDir
+	}
+	return skill, true
+}
+
+// AvailableSmartSkills combines standalone skills with enabled package
+// contributions. Package manifests can restrict the eligible skill directories.
+func AvailableSmartSkills(cwd string) []SmartSkill {
+	skills := LoadSmartSkills(skillDirsForProject(cwd))
+	seen := make(map[string]bool, len(skills))
+	for _, skill := range skills {
+		seen[skill.Name] = true
+	}
+	for _, pkg := range InstalledComponents(cwd) {
+		for _, dir := range pkg.Skills {
+			if skill, ok := readSmartSkill(dir); ok && !seen[skill.Name] {
+				seen[skill.Name] = true
+				skills = append(skills, skill)
 			}
-			// Set reference directory if it exists
-			refDir := filepath.Join(dir, e.Name(), "references")
-			if info, err := os.Stat(refDir); err == nil && info.IsDir() {
-				skill.RefDir = refDir
-			}
-			skills = append(skills, skill)
 		}
 	}
 	return skills
@@ -373,15 +396,19 @@ func ParseSmartSkillPublic(content string) SmartSkill {
 // DefaultSkillDirs returns Reflect's official skill directories to scan for SKILL.md files.
 // User-scoped: ~/.reflect/skills/
 // Project-scoped (trust-gated): ./.reflect/skills/, ./.zero/skills/, ./skills/
-func DefaultSkillDirs() []string {
+func DefaultSkillDirs() []string { return skillDirsForProject("") }
+
+func skillDirsForProject(cwd string) []string {
 	var dirs []string
 
 	// User-scoped skills (~/.reflect/skills).
 	dirs = append(dirs, filepath.Join(storage.StateDir(), "skills"))
 
 	// Project-scoped skills (trust-gated: ./.reflect/skills, ./.zero/skills, ./skills).
-	cwd, err := os.Getwd()
-	if err == nil {
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	if cwd != "" {
 		projectReflectDirs := []string{
 			filepath.Join(cwd, ".reflect", "skills"),
 			filepath.Join(cwd, ".zero", "skills"),

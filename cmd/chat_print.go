@@ -355,6 +355,7 @@ func saveRelaySession(id string, sess *engine.Session) {
 		Model:     sess.Model(),
 		Provider:  sess.Provider(),
 		Messages:  session.FromRuntimeMessages(raw),
+		Events:    sess.JournalWire(),
 		CreatedAt: time.Now(),
 	})
 }
@@ -528,6 +529,9 @@ func runRepl() error {
 func replBuiltinResponse(input string, sess *engine.Session, settings reflectconfig.Settings, sessionID string) (string, bool, error) {
 	switch strings.TrimSpace(input) {
 	case "/tools":
+		if p := mountedHarness.Load(); p != nil && p.Choice("tools") != "tools.standard" && sess != nil {
+			return formatReplacementTools(sess.Tools().Registry().PrimaryTools()), true, nil
+		}
 		return builtInToolsSummary(), true, nil
 	case "/session":
 		var b strings.Builder

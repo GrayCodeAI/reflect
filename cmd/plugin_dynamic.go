@@ -42,9 +42,8 @@ var pluginActivateCmd = &cobra.Command{
 	Short: "Activate a discovered plugin",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		dm := getDynamicManager()
 		name := args[0]
-		if err := dm.Activate(name); err != nil {
+		if err := plugin.SetInstalledEnabled("", name, true); err != nil {
 			return fmt.Errorf("activate plugin %q: %w", name, err)
 		}
 		cmd.Printf("%s\n", auditTint("Plugin "+name+" activated.", doneGreen))
@@ -57,9 +56,8 @@ var pluginDeactivateCmd = &cobra.Command{
 	Short: "Deactivate an active plugin",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		dm := getDynamicManager()
 		name := args[0]
-		if err := dm.Deactivate(name); err != nil {
+		if err := plugin.SetInstalledEnabled("", name, false); err != nil {
 			return fmt.Errorf("deactivate plugin %q: %w", name, err)
 		}
 		cmd.Printf("%s\n", auditTint("Plugin "+name+" deactivated.", textPrimary))
@@ -72,9 +70,8 @@ var pluginReloadCmd = &cobra.Command{
 	Short: "Reload a plugin (deactivate then activate)",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		dm := getDynamicManager()
 		name := args[0]
-		if err := dm.Reload(name); err != nil {
+		if err := plugin.SetInstalledEnabled("", name, true); err != nil {
 			return fmt.Errorf("reload plugin %q: %w", name, err)
 		}
 		cmd.Printf("%s\n", auditTint("Plugin "+name+" reloaded.", textPrimary))
@@ -86,8 +83,10 @@ var pluginStatusCmd = &cobra.Command{
 	Use:   "status",
 	Short: "Show all plugins with their state",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		dm := getDynamicManager()
-		statuses := dm.Status()
+		statuses, err := plugin.InstalledStatus("")
+		if err != nil {
+			return err
+		}
 
 		if len(statuses) == 0 {
 			cmd.Println(auditTint("No plugins discovered. Run 'reflect plugin install' to add plugins.", textMuted))

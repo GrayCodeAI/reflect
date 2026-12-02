@@ -28,6 +28,8 @@ type SessionRuntime struct {
 	Registry *tool.Registry
 	// Config carries loop limits and the system prompt.
 	Config Config
+	// Harness configures service bindings for a profiled trial.
+	Harness *TrialHarness
 }
 
 // NewSessionRuntime builds a SessionRuntime.
@@ -65,6 +67,12 @@ func (r *SessionRuntime) Run(ctx context.Context, workDir, prompt string) (Resul
 	if !info.IsDir() {
 		return Result{}, fmt.Errorf("evalloop: %q is not a directory", dir)
 	}
+	if r.Harness != nil && r.Harness.BuildPrompt != nil {
+		systemPrompt, err = r.Harness.BuildPrompt(ctx, dir)
+		if err != nil {
+			return Result{}, err
+		}
+	}
 	schemas, err := json.Marshal(registry.RelayTools())
 	if err != nil {
 		return Result{}, fmt.Errorf("evalloop: tool schemas: %w", err)
@@ -77,6 +85,14 @@ func (r *SessionRuntime) Run(ctx context.Context, workDir, prompt string) (Resul
 
 	start := time.Now()
 	sess := engine.NewEvaluationSession(r.Client, r.Provider, r.Model, systemPrompt, registry, dir, stateDir, maxGradeSource)
+	if r.Harness != nil {
+		if r.Harness.Mount == nil {
+			return Result{}, errors.New("evalloop: missing harness mount")
+		}
+		if err := r.Harness.Mount(sess); err != nil {
+			return Result{}, fmt.Errorf("evalloop: mount harness: %w", err)
+		}
+	}
 	allowWorkspaceFileTools(sess, registry)
 	if r.Config.MaxTurns != 0 {
 		if err := sess.SetMaxTurns(r.Config.MaxTurns); err != nil {
@@ -85,7 +101,7 @@ func (r *SessionRuntime) Run(ctx context.Context, workDir, prompt string) (Resul
 	}
 	sess.AddUser(prompt)
 
-	result := Result{Model: r.Model, Provider: r.Provider}
+	result := Result{Model: sess.Model(), Provider: sess.Provider()}
 	var output, partial, thinking strings.Builder
 	var runErr error
 	ch, err := sess.Stream(ctx)
@@ -126,8 +142,8 @@ func (r *SessionRuntime) Run(ctx context.Context, workDir, prompt string) (Resul
 	result.Output = output.String()
 	result.Duration = time.Since(start)
 	usage := sess.CostValue().Snapshot()
-	// The scripted fixture exercises token estimation but never contacts a billed provider.
-	if _, scripted := r.Client.(scriptedClient); !scripted {
+	// Local fixture and diagnostic responses carry no provider charge.
+	if _, scripted := sess.ChatLLM().Client().(scriptedClient); !scripted && result.Provider != "offline" {
 		result.CostUSD = usage.TotalCostUSD
 	}
 	result.TokensUsed = usage.PromptTokens + usage.CompletionTokens
@@ -144,9 +160,10 @@ func (r *SessionRuntime) Run(ctx context.Context, workDir, prompt string) (Resul
 		return result, errors.Join(runErr, fmt.Errorf("evalloop: snapshot transcript: %w", err))
 	}
 	inputs := Inputs{
-		Model: r.Model, Provider: r.Provider, Prompt: prompt,
+		Model: result.Model, Provider: result.Provider, Prompt: prompt,
 		ConfigVersion: evalConfigVersion, SystemPrompt: systemPrompt,
 		MaxTurns: r.Config.MaxTurns, ToolSchemas: string(schemas),
+		Services: r.Harness.services(),
 	}
 	if runErr != nil {
 		inputs.Error = runErr.Error()

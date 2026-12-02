@@ -91,6 +91,7 @@ func (s *Session) SetWorkMode(mode WorkMode) error {
 	}
 	s.mu.Lock()
 	oldMode := s.workMode
+	customTools := s.harness.customTools
 	s.workMode = mode
 	s.mu.Unlock()
 
@@ -125,7 +126,11 @@ func (s *Session) SetWorkMode(mode WorkMode) error {
 			s.Tools().SetReadOnlyBash(false)
 		}
 		if reg != nil {
-			reg.SetModelVisibility(EssentialModelTools)
+			if customTools {
+				reg.SetModelVisibility(nil)
+			} else {
+				reg.SetModelVisibility(EssentialModelTools)
+			}
 		}
 	}
 	return nil

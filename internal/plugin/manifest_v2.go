@@ -31,6 +31,9 @@ type ManifestV2 struct {
 	// V3 multi-component package (Year 0 PACK-05)
 	// A plugin may ship tools + hooks + skills + MCP servers in one package.
 	Components *Components `json:"components,omitempty"`
+	// HarnessBundle is the package-relative JSON file selected by a profile's
+	// explicit "plugin:<name>" bundle reference.
+	HarnessBundle string `json:"harness_bundle,omitempty"`
 }
 
 // Components describes optional multi-component package layout (PACK-05).
@@ -107,7 +110,7 @@ func ParseManifestV2(pluginDir string) (*ManifestV2, error) {
 
 // IsV2 returns true if any V2-specific fields are populated.
 func (m *ManifestV2) IsV2() bool {
-	if m.Mode != "" && m.Mode != "subprocess" {
+	if m.Components != nil || m.HarnessBundle != "" || (m.Mode != "" && m.Mode != "subprocess") {
 		return true
 	}
 	if len(m.Hooks) > 0 {
@@ -158,7 +161,7 @@ func (m *ManifestV2) ValidateV2() []string {
 	if m.Version == "" {
 		issues = append(issues, "version is required")
 	}
-	if len(m.Tools) == 0 && len(m.Hooks) == 0 {
+	if len(m.Tools) == 0 && len(m.Hooks) == 0 && m.Components == nil && m.HarnessBundle == "" {
 		issues = append(issues, "at least one tool or hook is required")
 	}
 

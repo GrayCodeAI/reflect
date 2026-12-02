@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/harness/profile"
 )
 
 // Inputs identifies the fixed inputs of a run for reproducibility hashing.
@@ -17,11 +19,12 @@ type Inputs struct {
 	Prompt   string `json:"prompt"`
 	// ConfigVersion is bumped whenever loop limits/system-prompt semantics
 	// change, so a change in configuration invalidates cached hashes.
-	ConfigVersion int    `json:"config_version"`
-	SystemPrompt  string `json:"system_prompt,omitempty"`
-	MaxTurns      int    `json:"max_turns,omitempty"`
-	ToolSchemas   string `json:"tool_schemas,omitempty"`
-	Error         string `json:"error,omitempty"`
+	ConfigVersion int           `json:"config_version"`
+	SystemPrompt  string        `json:"system_prompt,omitempty"`
+	MaxTurns      int           `json:"max_turns,omitempty"`
+	ToolSchemas   string        `json:"tool_schemas,omitempty"`
+	Error         string        `json:"error,omitempty"`
+	Services      []profile.Row `json:"services,omitempty"`
 }
 
 // ReproHashOf returns a deterministic SHA-256 over the run inputs and the
