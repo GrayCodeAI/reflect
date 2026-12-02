@@ -52,35 +52,36 @@ reflect install step and provider secrets before enabling the job.
 ### Report CI delivery context
 
 Copy [reflect-delivery-context.yml](github/reflect-delivery-context.yml) to your
-repository to report GitHub Actions runs to Reflect Cloud. Create a dedicated,
+repository to report GitHub Actions runs to GrayCode Cloud. Create a dedicated,
 revocable device token for CI and keep its endpoint, device ID, project ID, and
 token in GitHub Actions secrets.
 
 ## MCP Integration
 
-Reflect can use MCP servers for extended capabilities:
-
-```bash
-# With harrier for persistent memory
-harrier setup
-reflect chat
-
-# With swift for session capture
-swift start
-reflect "refactor the API layer"
-swift stop
-```
-
-## Configuration
-
-Create `.reflect/config.json`:
+Reflect can use MCP servers for extended capabilities. Configure them as an
+`mcp_servers` array in `settings.json` (global `~/.reflect/settings.json` or
+project `.reflect/settings.json`):
 
 ```json
 {
-  "model": "claude-sonnet-4-6",
-  "maxTokens": 8192,
-  "temperature": 0.7
+  "mcp_servers": [
+    {
+      "name": "filesystem",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/dir"],
+      "type": "stdio"
+    }
+  ]
 }
 ```
 
-See the [main README](../README.md) for full documentation.
+Tools are exposed to the agent as `mcp__filesystem__<tool>`. See
+[docs/mcp-servers.md](../docs/mcp-servers.md) for the full schema and the
+`reflect mcp serve|config` commands.
+
+## Configuration
+
+Reflect reads `~/.reflect/settings.json` and, after you trust the folder,
+`.reflect/settings.json` for project overrides. Model, provider, and permission
+settings live there; see the [main README](../README.md) for full
+documentation.

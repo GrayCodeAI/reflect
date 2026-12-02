@@ -14,18 +14,11 @@ Reflect has two input modes that control how you navigate the scrollback:
 Simple mode is active by default. To switch to Vim mode:
 
 ```
-/vim-mode
+/vim
 ```
 
-Or set `vim_mode = true` under `[ui]` in `~/.reflect/settings.json`:
-
-```json
-{
-  "ui": {
-    "vim_mode": true
-  }
-}
-```
+`/vim` toggles Vim mode for the current session; it is not persisted across
+restarts.
 
 ---
 
@@ -85,11 +78,13 @@ Switch between the prompt input and scrollback pane.
 
 | Key | Action |
 |-----|--------|
-| `Ctrl+P` | Open command palette |
-| `Ctrl+M` | Open model picker |
-| `Ctrl+C` | Cancel current turn |
-| `Ctrl+N` | Create new session (double-press to confirm) |
-| `Ctrl+Q` | Quit the application |
+| `Ctrl+K` (`Ctrl+P`) | Open command palette |
+| `Ctrl+N` | Switch to the next model |
+| `Ctrl+L` | Cycle autonomy tier |
+| `Ctrl+R` | Search prompt history |
+| `Ctrl+S` | Open the session picker |
+| `Ctrl+A` | Toggle the HUD |
+| `Ctrl+C` | Cancel the current turn (press twice quickly to quit) |
 
 ---
 
@@ -129,7 +124,7 @@ Focus prompt:   Tab or Space
 
 ```
 Send:           Enter
-Newline:        Shift+Enter or Alt+Enter
+Newline:        Shift+Enter
 Paste:          Ctrl+V
 Leave:          Tab (back to scrollback)
 Cancel (running): Ctrl+C
@@ -140,7 +135,7 @@ Clear (idle):   Esc (non-empty prompt)
 
 ## Command Palette
 
-Press `Ctrl+P` or `?` to open the command palette — a searchable list of actions including all keyboard shortcuts, slash commands, and skills.
+Press `Ctrl+K` (or `Ctrl+P`) or `?` to open the command palette — a searchable list of actions including all keyboard shortcuts, slash commands, and skills.
 
 ---
 

@@ -39,13 +39,15 @@ Show context window usage and session stats.
 /context
 ```
 
-### `/session-info`
+### `/status`
 
-Show session details including model, turn count, and context usage.
+Show session details including session ID, model, mode, enabled tools, and cost.
 
 ```
-/session-info
+/status
 ```
+
+`/session` prints a shorter summary (ID, provider, model, message count).
 
 ### `/fork`
 
@@ -87,60 +89,72 @@ Set reasoning effort on the current model. Levels: `low`, `medium`, `high`, `xhi
 
 Only works when the active model supports reasoning effort.
 
-### `/autonomy`
+### `/permission`
 
-Control the autonomy tier. Opens an interactive picker.
-
-```
-/autonomy
-```
-
-### `/autonomy tier <tier>`
-
-Set autonomy tier without opening the picker.
+Show active permissions, folder trust, and the current autonomy tier.
 
 ```
-/autonomy tier scout
-/autonomy tier builder
-/autonomy tier operator
-/autonomy tier autonomous
+/permission
 ```
 
-### `/autonomy dry-run <on|off>`
+### `/permission tier <tier>`
+
+Set the autonomy tier without opening the picker. Tiers: `scout`, `builder`,
+`operator`, `autonomous`, or `always-ask`.
+
+```
+/permission tier scout
+/permission tier builder
+/permission tier operator
+/permission tier autonomous
+```
+
+The `supervised`, `basic`, `semi`, `full`, and `yolo` names are accepted as
+aliases. Press `Ctrl+L` to cycle tiers in the TUI.
+
+### `/permission dry-run <on|off>`
 
 Enable or disable dry-run mode (denies all tools unconditionally).
 
 ```
-/autonomy dry-run on
-/autonomy dry-run off
+/permission dry-run on
+/permission dry-run off
 ```
 
-### `/multiline`
+### `/vim`
 
-Toggle multiline input mode. When enabled, `Enter` inserts a newline and `Shift+Enter` sends.
+Toggle Vim-style input for the current session. `Shift+Enter` inserts a newline
+in both modes.
 
 ```
-/multiline
+/vim
 ```
 
 ---
 
 ## Memory
 
+### `/memory`
+
+Print the project's `AGENTS.md` instructions currently loaded into context.
+
+```
+/memory
+```
+
+Memory capture itself is automatic; there is no `/remember` or `/forget`
+command. Say "remember ..." in a prompt to make a note explicit. See
+[Memory](13-memory.md).
+
 ### `/learn`
 
-Review lessons learned across sessions.
+Run the LLM-powered skill advisor, which inspects the project and suggests
+skills to install. Accepts `deep` or `update`.
 
 ```
 /learn
-```
-
-### `/remember <note>`
-
-Save a note to memory immediately.
-
-```
-/remember the staging deploy uses the eu-west cluster
+/learn deep
+/learn update
 ```
 
 ---
@@ -149,7 +163,7 @@ Save a note to memory immediately.
 
 ### `/hooks`
 
-Manage hooks — file-triggered and HTTP-based event handlers.
+Show the hooks Reflect loaded for the current session.
 
 ```
 /hooks
@@ -157,7 +171,7 @@ Manage hooks — file-triggered and HTTP-based event handlers.
 
 ### `/plugins`
 
-View and manage installed plugins.
+List installed plugins. `/plugin` is an alias.
 
 ```
 /plugins
@@ -165,7 +179,7 @@ View and manage installed plugins.
 
 ### `/skills`
 
-Browse installed skills from the community registry.
+Browse installed skills.
 
 ```
 /skills
@@ -173,20 +187,21 @@ Browse installed skills from the community registry.
 
 ### `/skills search <query>`
 
-Search the community registry for skills.
+Search the community registry. The registry index is not published yet, so this
+currently returns no results; install directly with `/skills install`.
 
 ```
 /skills search go
 /skills search review
 ```
 
-### `/skills install <source>`
+### `/skills install <owner/repo> [name]`
 
-Install a skill from a source.
+Install all skills, or one named skill, from a public GitHub repository.
 
 ```
-/skills install go-review
-reflect skills install go-review
+/skills install GrayCodeAI/skills go-review
+reflect skills install GrayCodeAI/skills go-review
 ```
 
 ### `/skills audit`
@@ -234,31 +249,29 @@ Enter plan mode (alias for `/spec`).
 /plan Refactor the auth module
 ```
 
-### `/todo`
+### `/tasks`
 
-Create and manage task lists.
+Show the current task list, including status and task IDs.
 
 ```
-/todo
+/tasks
 ```
 
 ---
 
 ## Asking Questions
 
-### `/ask <question>`
+### `/explain <topic>`
 
-Ask the user a clarifying question. Model uses the `AskUserQuestion` tool internally.
-
-```
-/ask What framework should I use for the frontend?
-```
-
-With options (in-tool):
+Ask the model to explain a file, error, or concept in the context of the
+current project.
 
 ```
-/ask What database should I use? --options postgresql mysql sqlite
+/explain how the permission service resolves a tool call
 ```
+
+To ask a clarifying question, just write it in the prompt. The model can call
+its question tool when it needs a decision from you.
 
 ---
 
@@ -307,12 +320,12 @@ Check developer path readiness (setup + security).
 /path
 ```
 
-### `/preflight`
+### `/doctor`
 
-Quick ready-to-chat check.
+Run diagnostics: build, tests, and lint.
 
 ```
-/preflight
+/doctor
 ```
 
 ### `/ecosystem`
@@ -335,7 +348,7 @@ Open settings/configuration modal.
 /config
 ```
 
-Aliases: `/settings`, `/preferences`
+Aliases: `/con`, `/conf`
 
 ### `/theme`
 
@@ -399,12 +412,12 @@ Manage queued prompts.
 /prompt-queue remove 1
 ```
 
-### `/vim-mode`
+### `/vim`
 
 Toggle vim-style keybindings.
 
 ```
-/vim-mode
+/vim
 ```
 
 ---

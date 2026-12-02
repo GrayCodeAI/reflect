@@ -23,7 +23,7 @@ inputs:
     description: >-
       Provider id to activate (for example openai, anthropic, gemini, ollama, or
       any configured OpenAI-/Anthropic-compatible endpoint). Optional when the
-      repository already carries a .zero/config.json with an active provider.
+      repository already carries a .reflect/settings.json with an active provider.
     required: false
     default: ""
   api-key:
@@ -215,8 +215,10 @@ runs:
           fi
           export "${REFLECT_INPUT_API_KEY_ENV}=${REFLECT_INPUT_API_KEY}"
         fi
+        # Select the provider through the CLI; Reflect reads the active provider
+        # from Relay's provider.json, not from an environment variable.
         if [ -n "${REFLECT_INPUT_PROVIDER}" ]; then
-          export REFLECT_PROVIDER="${REFLECT_INPUT_PROVIDER}"
+          reflect config provider "${REFLECT_INPUT_PROVIDER}"
         fi
 
         args=(exec)
@@ -226,7 +228,16 @@ runs:
           exit 2
         fi
         if [ -n "${REFLECT_INPUT_PROMPT_FILE}" ]; then
-          args+=(--file "${REFLECT_INPUT_PROMPT_FILE}")
+          if [ ! -f "${REFLECT_INPUT_PROMPT_FILE}" ]; then
+            echo "::error::prompt-file not found: ${REFLECT_INPUT_PROMPT_FILE}" >&2
+            exit 2
+          fi
+          prompt="$(cat "${REFLECT_INPUT_PROMPT_FILE}")"
+          if [ -z "${prompt}" ]; then
+            echo "::error::prompt-file is empty: ${REFLECT_INPUT_PROMPT_FILE}" >&2
+            exit 2
+          fi
+          args+=("${prompt}")
         elif [ -n "${REFLECT_INPUT_PROMPT}" ]; then
           args+=("${REFLECT_INPUT_PROMPT}")
         else

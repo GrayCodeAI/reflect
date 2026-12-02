@@ -41,11 +41,12 @@ jobs:
 
       - name: Run Reflect
         id: reflect
-        uses: GrayCodeAI/reflect/.github/actions/reflect@main
+        uses: GrayCodeAI/reflect/.github/actions/reflect@v1.0.0
         with:
-          # Leave prompt empty so Reflect derives it from the triggering event.
-          # Set a "/skill-name args" prompt here to dispatch a skill instead.
-          prompt: ""
+          # The action requires a prompt. On an issue label event Reflect
+          # replaces this with the issue title and body; on a comment event it
+          # replaces it with the comment text after "@reflect".
+          prompt: "Resolve the GitHub issue described in this event."
           auto: semi
           output-format: text
         env:
@@ -53,11 +54,16 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 
       - name: Post Reflect response as a comment
-        if: ${{ steps.reflect.outputs.response != '' }}
+        if: ${{ always() && steps.reflect.outputs.output-file != '' }}
         uses: actions/github-script@v7
+        env:
+          REFLECT_OUTPUT_FILE: ${{ steps.reflect.outputs.output-file }}
         with:
           script: |
-            const body = `🦅 **Reflect**\n\n${{ toJSON(steps.reflect.outputs.response) }}`;
+            const fs = require('fs');
+            const output = fs.readFileSync(process.env.REFLECT_OUTPUT_FILE, 'utf8').trim();
+            if (!output) return;
+            const body = `🦅 **Reflect**\n\n${output}`;
             const issueNumber = context.issue.number;
             if (issueNumber) {
               await github.rest.issues.createComment({

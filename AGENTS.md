@@ -1,5 +1,5 @@
 ---
-description: Extending reflect — how to write AGENTS.md files, custom specialists, skills, hooks, MCP servers, and plugins.
+description: Extending reflect — how to write AGENTS.md files, custom agents, skills, hooks, MCP servers, and plugins.
 globs: "*.go, *.js, *.md, *.json, *.toml, *.yaml, *.yml"
 alwaysApply: false
 ---
@@ -50,28 +50,27 @@ Tips:
 
 ### Personal guidelines, across every project
 
-For preferences that follow *you*, not a specific repo (tone, tooling habits, workflow), drop a `ZERO.md` in your user config directory: `~/.reflect/ZERO.md` on Linux/macOS, `%AppData%\reflect\ZERO.md` on Windows — the same directory as config files and your personal specialists. Same format and 8 KiB cap as the project files above, and the same case-insensitive basename match.
+For preferences that follow *you*, not a specific repo (tone, tooling habits, workflow), drop a `ZERO.md` in your user config directory: `~/.reflect/ZERO.md` on Linux/macOS, `%AppData%\reflect\ZERO.md` on Windows — the same directory as config files and your personal agents. Same format and 8 KiB cap as the project files above, and the same case-insensitive basename match.
 
 This file is injected as its own `## User guidelines` section, before the project's `AGENTS.md`/`ZERO.md`, and is labeled as personal preference in the prompt: project guidelines are the later, more specific instruction and take precedence over it when the two conflict.
 
-## 2. Custom specialists
+## 2. Custom agents (personas)
 
-Specialists are reflect's sub-agents. Three scopes, in priority order:
+Custom agents are Reflect's user-defined sub-agent personas. They live in one
+place only — Reflect user state:
 
-| Scope | Path | Shared? |
-| --- | --- | --- |
-| Built-in | compiled into reflect | yes |
-| User | `~/.reflect/specialists/*.md` | no — your machine only |
-| Project | `./.zero/specialists/*.md` | yes — the repo team |
+```text
+~/.reflect/agents/*.md
+```
 
-Project overrides user overrides built-in when names collide.
-
-A specialist is a markdown manifest with frontmatter and a system prompt:
+There is no project scope and no built-in/user/project override chain. A persona
+is a markdown file with frontmatter and a system prompt:
 
 ```markdown
 ---
+name: api-reviewer
 description: Reviews API changes for breaking-change risk and missing tests.
-tools: read-only,plan
+model: inherit
 ---
 
 You review API changes. For every changed hunk in `internal/api/` or any file
@@ -86,45 +85,46 @@ that ends in `_api.go`:
 Reply with one JSON object per finding: `{"file", "line", "severity", "message", "fix"}`.
 ```
 
+Frontmatter supports `name`, `description`, and `model` (`inherit` uses the
+session model). There is no `tools` field. Use the persona with
+`reflect exec --agent api-reviewer` or the agent picker in the TUI.
+
 CLI management:
 
 ```bash
-reflect specialist list
-reflect specialist show api-reviewer
-reflect specialist create api-reviewer \
-    --project \
-    --description "Reviews API changes" \
-    --tools read-only,plan \
-    --prompt "$(cat api-reviewer.md)"
-reflect specialist edit api-reviewer --project
-reflect specialist delete api-reviewer --project
-reflect specialist path                       # prints the resolved specialists directory
+reflect agent list
+reflect agent show api-reviewer
+reflect agent create api-reviewer --description "Reviews API changes"
+reflect agent remove api-reviewer
 ```
 
 ## 3. Skills
 
 reflect ships **no bundled skills** by default. Skills are markdown instruction
-files that extend agent capabilities, sourced from the separate
-`GrayCodeAI/graycode-skills` repo and installed on demand:
+files that extend agent capabilities, installed from any public GitHub
+repository on demand:
 
 ```bash
-reflect skills search <query>          # find skills in graycode-skills
-reflect skills install <owner/repo> [skill-name]   # install after user approval
+reflect skills install <owner/repo> [skill-name]   # install all or one skill
 reflect skills list                    # list installed skills
 reflect skills remove <name>
+reflect skills info <name>             # details for an installed skill
 ```
 
 Installed skills live in user or project scope:
 - User-scoped: `~/.reflect/skills/`
-- Project-scoped: `./.zero/skills/` or `./skills/`
+- Project-scoped: Reflect's project state directory under `skills/`
 
-A skill manifest:
+`reflect skills search` and `reflect skills trending` read a community index;
+there is no published index at this time, so treat those subcommands as
+unavailable and install directly from a repository you trust.
+
+A `SKILL.md` manifest:
 
 ```markdown
 ---
-description: How to review Go code for security issues
-globs: "*.go"
-alwaysApply: true
+name: go-security-review
+description: Reviews Go code for SQL injection, unsafe error handling, hardcoded secrets, and input-validation gaps.
 ---
 
 When reviewing Go code for security:
@@ -137,46 +137,116 @@ When reviewing Go code for security:
 
 ## 4. Hooks
 
-Hooks allow custom commands to run at specific lifecycle points:
-- `beforeReview` — runs before code review starts
-- `afterReview` — runs after code review completes
-- `sessionStart` — runs at session initialization
-- `sessionEnd` — runs at session teardown
+Hooks run a command when a Reflect lifecycle event fires. They are file-based
+only — there is no `reflect hook` CLI. Create one Markdown file per hook under
+`.reflect/hooks/`:
 
-```bash
-reflect hook add beforeReview --command "lint-check"
-reflect hook remove beforeReview
-reflect hook list
+```markdown
+---
+name: format-go
+event: PostToolUse
+pattern: "*.go"
+command: ./scripts/gofmt-changed.sh
+timeout: 30
+async: true
+---
+
+Optional notes; Reflect reads the YAML frontmatter.
 ```
+
+Frontmatter fields: `name` (defaults to the file name), `event` (required),
+`command` (required), `pattern` (glob matched against a payload `path`),
+`timeout` (seconds, default 30), and `async`. The command is executed directly,
+not through a shell, so use a script for pipes or `&&`.
+
+Canonical events include `session_start`, `user_prompt_submit`, `pre_tool`,
+`post_tool`, `post_tool_failure`, `pre_compact`/`post_compact`, `file_changed`,
+`permission_ask`/`permission_result`, `subagent_start`/`subagent_stop`,
+`task_started`, `session_heartbeat`, `stop`/`stop_failure`, `failure`,
+`interrupt`, `notification`, and `test_result`. Vendor spellings such as
+`PreToolUse` are normalized to the same events.
+
+Hooks load from `.reflect/hooks/`, `.agents/hooks/`, and `.claude/hooks/`
+(project, trust required), plus Reflect's user state and config `hooks/`
+directories. Show what loaded with `/hooks` in the TUI. See
+[docs/user-guide/10-hooks.md](docs/user-guide/10-hooks.md).
 
 ## 5. MCP integration
 
-MCP (Model Context Protocol) servers can expose tools to reflect:
+MCP servers are configured as an array in `settings.json` (global
+`~/.reflect/settings.json`, project `.reflect/settings.json`):
+
+```json
+{
+  "mcp_servers": [
+    {
+      "name": "filesystem",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/dir"],
+      "type": "stdio"
+    },
+    {
+      "name": "linear",
+      "type": "http",
+      "url": "https://mcp.linear.app/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  ]
+}
+```
+
+Fields are `name`, `command`, `args`, `type` (`stdio`, `sse`, `http`,
+`websocket`), `url`, `headers`, and `client_id`. There is no `enabled` or `env`
+field; stdio servers inherit Reflect's environment. Project servers load only
+after the folder is trusted. Tools are exposed as `mcp__<server>__<tool>`.
+
+The `reflect mcp` command only covers Reflect acting as an MCP server for
+another client:
 
 ```bash
-reflect mcp add --name server --url http://localhost:8080
-reflect mcp remove server
-reflect mcp list
+reflect mcp serve    # run Reflect as an MCP server over stdio
+reflect mcp config   # print the client configuration block
 ```
+
+See [docs/mcp-servers.md](docs/mcp-servers.md).
 
 ## 6. Plugins
 
-Plugins extend reflect with custom tools and capabilities:
+Plugins bundle tools, hooks, skills, and MCP servers into one installable unit.
+The command is `reflect plugin` (singular):
 
 ```bash
-reflect plugin add --name my-plugin --path ./my-plugin
-reflect plugin remove my-plugin
 reflect plugin list
+reflect plugin install owner/repo
+reflect plugin install /path/to/local/plugin
+reflect plugin inspect my-plugin
+reflect plugin activate my-plugin
+reflect plugin deactivate my-plugin
+reflect plugin reload my-plugin
+reflect plugin status
+reflect plugin logs my-plugin
+reflect plugin uninstall my-plugin
+reflect plugin create my-plugin
+reflect plugin marketplace list
 ```
+
+A plugin is a directory with a `plugin.json` manifest plus optional `skills/`,
+`hooks/`, and `mcp.json` components. User plugins live in `~/.reflect/plugins/`;
+project plugins live in `.reflect/plugins/` and require folder trust. See
+[docs/user-guide/09-plugins.md](docs/user-guide/09-plugins.md).
 
 ## 7. Verification
 
-reflect includes a self-verification system to validate local changes before contributing:
+reflect includes local self-verification that runs without a model:
 
 ```bash
 reflect verify
-reflect verify --fix
 ```
+
+It checks the tamper-evident security event log hash chain, validates the
+managed governance policy when one is installed, and runs any project
+test/verify commands discovered in the workspace. It exits non-zero on the
+first failure. There is no `--fix` flag.
 
 ## Development
 

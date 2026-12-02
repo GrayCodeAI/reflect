@@ -241,13 +241,16 @@ Each sub-agent runs in its own git worktree with full autonomy.
 
 ### Community Skills
 
-Discover and install modular instruction packages for specialized workflows:
+Install modular instruction packages for specialized workflows:
 
 ```bash
-reflect skills search api        # Search community registry
-reflect skills install go-review # Install from GitHub
-reflect skills audit             # Security scan installed skills
+reflect skills install owner/repo   # install from a public GitHub repository
+reflect skills list                 # list installed skills
+reflect skills audit                # security scan installed skills
 ```
+
+`reflect skills search` and `reflect skills trending` depend on a community
+index that is not published yet, so they currently return no results.
 
 ### Plan, Build, Review
 
@@ -494,22 +497,19 @@ reflect/
 ├── docs/                   # Architecture, security, integration docs
 └── testdata/               # Test fixtures
 
-Ecosystem sibling repos (independent Git repos in the `graycode-eco` parent
-folder):
+Sibling repository (a separate Git repo, checked out alongside this one only for
+coordinated development):
 ├── relay/              # LLM provider runtime
 ```
 
 ### Ecosystem
 
-reflect is the main CLI/product and integrates these GrayCodeAI repositories in
-three runtime layers plus optional tooling/platform services:
+reflect is the end-user product. It has one runtime dependency:
 
-- **Primary product:** **reflect** is the only end-user product surface in this ecosystem.
-- **Provider engine mounted by Reflect:** **relay** is the LLM provider runtime, consumed through its stable engine facade.
-- **API consumers/extensions:** **graycode-skills** provides Reflect skills
-  installed on demand (`reflect skills install`).
-- **Tooling/platform:** **graycode-platform** contains the optional web/BFF/Reflect
-  Cloud plane and is outside the Reflect Go runtime graph.
+- **relay** — the LLM provider runtime, consumed through its stable engine facade.
+
+An optional hosted control plane (GrayCode Cloud) is operated separately from
+this repository and is not required to build, test, or run reflect.
 
 Reflect builds and tests independently against the published Relay version in
 `go.mod`. Setup and CI require only this repository.
@@ -520,8 +520,8 @@ to create a gitignored `go.local.mod` with an explicit local replacement, then r
 Verify the normal published dependency graph separately with `make ci`.
 
 Cross-repo contracts now live in `internal/contracts` (vendored from the
-removed `github.com/GrayCodeAI/eagle` module) so support repos do not depend
-on Reflect internals. External consumers should vendor the needed DTOs from `internal/contracts`
+removed `github.com/GrayCodeAI/eagle` module) so external consumers do not depend
+on Reflect internals. They should vendor the needed DTOs from `internal/contracts`
 until a published contracts module exists.
 
 Current contract packages (`internal/contracts/`):
@@ -541,21 +541,8 @@ Reflect does not create or modify parent workspaces.
 |---|---|---|
 | **reflect** | This repo | AI coding agent |
 | **relay** | [GrayCodeAI/relay](https://github.com/GrayCodeAI/relay) | LLM provider runtime |
-| **graycode-skills** | [GrayCodeAI/graycode-skills](https://github.com/GrayCodeAI/graycode-skills) | Community skill registry |
-| **graycode-platform** | [GrayCodeAI/graycode-platform](https://github.com/GrayCodeAI/graycode-platform) | Web, BFF, and Reflect Cloud |
 
-The canonical inventory of sibling repositories is
-[`GrayCodeAI/graycode-eco/ecosystem.yaml`](https://github.com/GrayCodeAI/graycode-eco/blob/main/ecosystem.yaml),
-not the `ecosystem.yaml` in this repo, which is deprecated and incomplete. The
-inventory moved because a product must not own the registry of its siblings: it
-lived here, `reflect` was renamed from `hawk` without signalling the other nine
-repositories, and the list silently omitted `beam`. See
-[graycode-eco/adr/0001](https://github.com/GrayCodeAI/graycode-eco/blob/main/adr/README.md).
-
-`scripts/ecosystem-manifest.sh` reads the roof's file and falls back to the
-deprecated local copy only when the roof is not checked out alongside.
-
-`relay` is the only Go module dependency in the entire ecosystem; it is consumed
+`relay` is the only Go module dependency in the project; it is consumed
 through its stable engine facade.
 
 For the consolidated repo map and the current-vs-proposed architecture diagrams, see [docs/architecture/reflect-current-vs-proposed.md](docs/architecture/reflect-current-vs-proposed.md).
