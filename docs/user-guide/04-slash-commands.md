@@ -179,7 +179,7 @@ List installed plugins. `/plugin` is an alias.
 
 ### `/skills`
 
-Browse installed skills from the community registry.
+Browse installed skills.
 
 ```
 /skills
@@ -187,20 +187,21 @@ Browse installed skills from the community registry.
 
 ### `/skills search <query>`
 
-Search the community registry for skills.
+Search the community registry. The registry index is not published yet, so this
+currently returns no results; install directly with `/skills install`.
 
 ```
 /skills search go
 /skills search review
 ```
 
-### `/skills install <source>`
+### `/skills install <owner/repo> [name]`
 
-Install a skill from a source.
+Install all skills, or one named skill, from a public GitHub repository.
 
 ```
-/skills install go-review
-reflect skills install go-review
+/skills install GrayCodeAI/skills go-review
+reflect skills install GrayCodeAI/skills go-review
 ```
 
 ### `/skills audit`

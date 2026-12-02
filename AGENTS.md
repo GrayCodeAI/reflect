@@ -119,13 +119,12 @@ Installed skills live in user or project scope:
 there is no published index at this time, so treat those subcommands as
 unavailable and install directly from a repository you trust.
 
-A skill manifest:
+A `SKILL.md` manifest:
 
 ```markdown
 ---
-description: How to review Go code for security issues
-globs: "*.go"
-alwaysApply: true
+name: go-security-review
+description: Reviews Go code for SQL injection, unsafe error handling, hardcoded secrets, and input-validation gaps.
 ---
 
 When reviewing Go code for security:

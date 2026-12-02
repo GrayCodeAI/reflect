@@ -15,17 +15,18 @@ Platform/provider capability metadata is separate: [`platform-capabilities.json`
   "components":   ["reflect", "relay", ...],   // canonical eco roster
   "dependencies": { "reflect": ["relay", ...] }, // who depends on who
   "matrices": [
-    { "name": "stable", "components": { "reflect": "0.1.0", "relay": "0.1.0", ... } },
-    { "name": "next",   "components": { "reflect": "main",  "relay": "main",  ... } }
+    { "name": "stable", "components": { "reflect": "1.0.0", "relay": "1.0.0" } },
+    { "name": "next",   "components": { "reflect": "main",  "relay": "main"  } }
   ]
 }
 ```
 
 Supported matrix names:
 
-- **`stable`** — the most recent combination of released versions tested
-  end-to-end: `reflect` 1.0.0 with the Relay version pinned in `go.mod`
-  (`relay` 1.0.0).
+- **`stable`** — reserved for the most recent combination of released versions
+  tested end-to-end. The current file records only `next`; add `stable` after a
+  coordinated release is verified (`reflect` 1.0.0 with `relay` 1.0.0 is the
+  first candidate).
 - **`next`** — the bleeding edge: the latest commit on each repo's `main`
   branch. CI runs the integration tests against this matrix on every PR to
   any eco repo.

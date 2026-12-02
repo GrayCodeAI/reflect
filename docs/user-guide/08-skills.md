@@ -14,15 +14,17 @@ Use a skill for a repeatable procedure that's too specific for AGENTS.md but too
 
 ## Skill Locations
 
-Reflect discovers skills from these directories, in priority order:
+Reflect discovers skills from these directories:
 
-| Location | Scope | Priority |
-|----------|-------|----------|
-| `.reflect/skills/`, `.reflect/commands/` | Local (CWD) | Highest |
-| `<repo-root>/.reflect/skills/` | Repo | Medium |
-| `~/.reflect/skills/` | User | Lowest |
+| Location | Scope |
+|----------|-------|
+| `~/.reflect/skills/` | User |
+| `.reflect/skills/` | Project (requires folder trust) |
+| `.zero/skills/` | Project, legacy alias (requires folder trust) |
+| `skills/` | Project, plain directory (requires folder trust) |
 
-Higher-priority locations override skills with the same name.
+Each directory holds one subdirectory per skill, and each of those contains a
+`SKILL.md`.
 
 ---
 
@@ -75,9 +77,13 @@ Review staged changes and create a commit with a clear, conventional message.
 | Field | Description |
 |-------|-------------|
 | `allowed-tools` | Tools the skill uses |
-| `user-invocable` | Whether you can run the skill as a slash command (default: `true`) |
-| `disable-model-invocation` | When `true`, only slash command runs the skill |
+| `user-invocable` | Whether you can run the skill as a slash command |
+| `model-invocable` | Whether Reflect may invoke the skill automatically |
+| `invocable` | Shorthand: `user`, `model`, `all`, or `none` |
 | `license` | License identifier |
+| `version`, `author`, `category`, `tags` | Display and marketplace metadata |
+| `auto-invoke` | `true` to let Reflect choose the skill without an explicit mention |
+| `paths` | Glob paths where the skill applies |
 
 ---
 
@@ -100,7 +106,8 @@ Pass arguments after the name:
 
 ### Qualified Names
 
-When names collide, use qualified forms:
+The slash command is the directory name. To avoid a collision, invoke the skill
+by its qualified `scope:name` form:
 
 ```
 /local:commit        # From ./.reflect/skills/
@@ -109,7 +116,8 @@ When names collide, use qualified forms:
 
 ### Automatic Invocation
 
-Reflect can invoke a skill automatically when it recognizes a relevant task. Write specific descriptions in the `description` and `when-to-use` fields.
+Reflect can invoke a skill automatically when it recognizes a relevant task.
+Write a specific `description`, or set `auto-invoke: true` and optional `paths`.
 
 ---
 
@@ -118,28 +126,28 @@ Reflect can invoke a skill automatically when it recognizes a relevant task. Wri
 Manage skills from the command line:
 
 ```bash
-# Search the community registry
-reflect skills search go
-
-# Install a skill from a source
-reflect skills install go-review
-
-# Audit installed skills for security
-reflect skills audit
+reflect skills list                         # list installed skills
+reflect skills info <name>                  # show one skill's details
+reflect skills install <owner/repo> [name]  # install all or one skill
+reflect skills remove <name>                # uninstall
+reflect skills audit                        # security-scan installed skills
 ```
 
 ---
 
 ## Installing Skills
 
-Reflect ships **no bundled skills** by default. Skills are installed on demand
-from the separate `GrayCodeAI/starling` repo (or any GitHub repo):
+Reflect ships **no bundled skills** by default. Install them directly from any
+public GitHub repository:
 
 ```bash
-reflect skills search <query>                  # find a skill in the registry
 reflect skills install <owner/repo> [skill]    # install after user approval
 reflect skills audit                           # security-scan installed skills
 ```
+
+`reflect skills search` and `reflect skills trending` exist but depend on a
+community registry index that is not published yet, so they currently report no
+results. Install from a repository you trust instead.
 
 Once installed, skills are discovered from the locations listed above.
 

@@ -36,7 +36,7 @@ Run all of these before proposing changes:
 
 ## Docs
 
-- [docs/README.md](docs/README.md) — index for `docs/`; points to the canonical repo inventory in graycode-eco.
+- [docs/README.md](docs/README.md) — index for `docs/`.
 - [docs/architecture.md](docs/architecture.md) — reflect architecture overview.
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — published, reproducible CPU benchmarks (machine + commit recorded).
 - [docs/compatibility.md](docs/compatibility.md) — compatibility matrix; independent SemVer per repo.
@@ -78,11 +78,11 @@ From AGENTS.md; deeper detail in docs/user-guide/ and docs/plugin-development.md
 
 - Project instructions: on launch, reflect walks from the working directory up to the nearest git root and injects the first match per directory level, priority `AGENTS.md` > `ZERO.md` > `.zero/AGENTS.md` (case-insensitive basename). Read once at session start; ~8 KiB per file, 32 KiB total cap.
 - Personal instructions: `~/.reflect/ZERO.md` (Windows: `%AppData%\reflect\ZERO.md`), injected as `## User guidelines` before project rules; project rules take precedence on conflict.
-- Specialists (sub-agents): scopes are built-in > user `~/.reflect/specialists/*.md` > project `./.zero/specialists/*.md`; project overrides user overrides built-in on name collision. Managed with `reflect specialist list|show|create|edit|delete|path`.
-- Skills: none bundled by default; markdown instruction files sourced from the separate GrayCodeAI/graycode-skills repo and installed on demand via `reflect skills search|install|list|remove`. Installed to `~/.reflect/skills/` (user) or `./.zero/skills/` / `./skills/` (project).
-- Hooks: `beforeReview`, `afterReview`, `sessionStart`, `sessionEnd` — managed with `reflect hook add|remove|list` (e.g. `reflect hook add beforeReview --command "lint-check"`).
-- MCP servers: `reflect mcp add --name <name> --url <url>`, `reflect mcp remove <name>`, `reflect mcp list`; configuration detail in docs/mcp-servers.md.
-- Plugins: `reflect plugin add --name <name> --path <path>`, `reflect plugin remove <name>`, `reflect plugin list`; guide in docs/plugin-development.md.
+- Custom agents (sub-agent personas): stored only in Reflect user state at `~/.reflect/agents/*.md`; managed with `reflect agent list|create|show|remove`. Frontmatter supports `name`, `description`, and `model`.
+- Skills: none bundled by default; markdown instruction files installed from any public GitHub repository with `reflect skills install <owner/repo> [skill-name]`, listed with `reflect skills list`, removed with `reflect skills remove <name>`. Installed to `~/.reflect/skills/` (user) or Reflect's project state `skills/` directory. There is no published community index, so `reflect skills search` is unavailable.
+- Hooks: file-based only (no `reflect hook` CLI). One Markdown file per hook under `.reflect/hooks/` with frontmatter `name`, `event`, `pattern`, `command`, `timeout`, `async`; canonical events include `session_start`, `user_prompt_submit`, `pre_tool`, `post_tool`, `post_tool_failure`, `pre_compact`/`post_compact`, `file_changed`, `permission_ask`/`permission_result`, `subagent_start`/`subagent_stop`, `task_started`, `session_heartbeat`, `stop`/`stop_failure`, `failure`, `interrupt`, `notification`, and `test_result`.
+- MCP servers: configured as an `mcp_servers` array in `settings.json` with `name`, `command`, `args`, `type`, `url`, `headers`, `client_id`; tools are exposed as `mcp__<server>__<tool>`. The CLI only covers Reflect acting as an MCP server: `reflect mcp serve` and `reflect mcp config`. Detail in docs/mcp-servers.md.
+- Plugins: `reflect plugin list|install|uninstall|inspect|activate|deactivate|reload|status|logs|create|marketplace`; `plugin.json` manifest plus optional `skills/`, `hooks/`, and `mcp.json`. Guide in docs/plugin-development.md.
 
 ## Contracts and boundaries
 
@@ -111,5 +111,3 @@ From AGENTS.md; deeper detail in docs/user-guide/ and docs/plugin-development.md
 - SECURITY.md — report privately via a GitHub Security Advisory or security@reflect.ai; do not open public issues for vulnerabilities.
 - docs/README.md — the docs index.
 - Relay (model runtime): https://github.com/GrayCodeAI/relay
-- graycode-skills (skill registry): https://github.com/GrayCodeAI/graycode-skills
-- Canonical sibling inventory: https://github.com/GrayCodeAI/graycode-eco/blob/main/ecosystem.yaml

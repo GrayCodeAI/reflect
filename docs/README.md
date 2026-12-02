@@ -1,9 +1,8 @@
 # Reflect Documentation
 
-Index for `reflect/docs/`. The canonical repo inventory is
-[`GrayCodeAI/graycode-eco/ecosystem.yaml`](https://github.com/GrayCodeAI/graycode-eco/blob/main/ecosystem.yaml)
-— the `ecosystem.yaml` in this repo is deprecated and incomplete, and
-`ECOSYSTEM-WIRING.md` is historical.
+Index for `reflect/docs/`. Reflect is an end-user product with one runtime
+sibling, [Relay](https://github.com/GrayCodeAI/relay); the historical
+`ecosystem.yaml` in this repo and `ECOSYSTEM-WIRING.md` are archival only.
 
 - **Architecture** `architecture/README.md` + `architecture.md`
 - **User Guide** `user-guide/` (skills, slash commands, permissions)
