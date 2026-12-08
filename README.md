@@ -44,7 +44,7 @@ is a separate, independently released model runtime used through its public API.
 
 ## Status
 
-**Reflect 1.0.0 is released.** Prebuilt archives are on the
+**Reflect 1.1.0 is released.** Prebuilt archives are on the
 [releases page](https://github.com/GrayCodeAI/reflect/releases), and the install
 script below fetches, verifies and installs them. The project keeps hardening in
 the open: 1.x releases preserve the documented CLI, JSON/JSONL and integration
@@ -55,20 +55,20 @@ at [graycodeai.com](https://graycodeai.com/changelog).
 
 ## Install
 
-Install v1.0.0 on linux, macOS or Windows (amd64/arm64; on Windows run `install.sh` from Git Bash, MSYS2 or Cygwin):
+Install v1.1.0 on linux, macOS or Windows (amd64/arm64; on Windows run `install.sh` from Git Bash, MSYS2 or Cygwin):
 
 ```bash
 # Script: installs ~/.reflect/bin/reflect-<version> and links it as ~/.reflect/bin/reflect.
 # Always checks the archive's SHA-256 against checksums.txt; also verifies the
 # cosign signature of checksums.txt when cosign is installed (it says so when
 # it is not). Set REFLECT_REQUIRE_COSIGN=1 to refuse installing without cosign.
-curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/v1.0.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/v1.1.0/install.sh | sh
 
 # Pin a version or choose the install prefix (see: sh install.sh --help)
-curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/v1.0.0/install.sh | sh -s -- --version 1.0.0 --prefix "$HOME/.reflect"
+curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/v1.1.0/install.sh | sh -s -- --version 1.1.0 --prefix "$HOME/.reflect"
 
 # Go toolchain (Go 1.27.2+): build the tagged module from source
-go install github.com/GrayCodeAI/reflect/cmd/reflect@v1.0.0
+go install github.com/GrayCodeAI/reflect/cmd/reflect@v1.1.0
 ```
 
 Each release carries `reflect_<version>_<os>_<arch>` archives for
@@ -143,7 +143,7 @@ ticket and repository. See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full
 local workflow and its current limits.
 
 Optional: install the current `main` with the Go toolchain. `@latest`
-resolves to the newest Reflect release (v1.0.0 today); pin an explicit version
+resolves to the newest Reflect release (v1.1.0 today); pin an explicit version
 for reproducible installs.
 ```bash
 go install github.com/GrayCodeAI/reflect/cmd/reflect@main
