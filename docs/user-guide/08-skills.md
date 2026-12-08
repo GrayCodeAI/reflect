@@ -145,9 +145,16 @@ reflect skills install <owner/repo> [skill]    # install after user approval
 reflect skills audit                           # security-scan installed skills
 ```
 
-`reflect skills search` and `reflect skills trending` exist but depend on a
-community registry index that is not published yet, so they currently report no
-results. Install from a repository you trust instead.
+`reflect skills search` and `reflect skills trending` read a skill index. The
+default community index is not published yet, so by default they fail with a
+message saying so; install from a repository you trust instead. To search your
+own index, set `REFLECT_SKILLS_INDEX` to an `https://` URL or a local file path
+of a JSON file shaped like:
+
+```json
+{"version": 1, "skills": [{"name": "go-review", "description": "Reviews Go code",
+  "category": "engineering", "tags": ["go"], "repo": "your-org/your-skills"}]}
+```
 
 Once installed, skills are discovered from the locations listed above.
 

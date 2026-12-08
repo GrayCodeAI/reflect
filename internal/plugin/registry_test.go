@@ -401,3 +401,50 @@ func keysOf(m map[string]string) []string {
 	sort.Strings(out)
 	return out
 }
+
+func TestNewRegistryClientIndexOverride(t *testing.T) {
+	t.Setenv(indexEnv, "")
+	if got := NewRegistryClient().IndexURL; got != defaultIndexURL {
+		t.Errorf("IndexURL = %q, want default %q", got, defaultIndexURL)
+	}
+	t.Setenv(indexEnv, " https://example.test/index.json ")
+	if got := NewRegistryClient().IndexURL; got != "https://example.test/index.json" {
+		t.Errorf("IndexURL = %q, want the trimmed override", got)
+	}
+}
+
+func TestFetchIndexReadsLocalFile(t *testing.T) {
+	data, err := json.Marshal(testIndex())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "index.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, indexURL := range []string{path, "file://" + path} {
+		rc := &RegistryClient{IndexURL: indexURL, CacheDir: t.TempDir()}
+		results, err := rc.Search("security", "")
+		if err != nil {
+			t.Fatalf("Search with index %q: %v", indexURL, err)
+		}
+		if len(results) != 1 || results[0].Name != "security-scan" {
+			t.Errorf("Search with index %q = %+v, want security-scan", indexURL, results)
+		}
+	}
+}
+
+func TestFetchIndexUnavailableExplainsAlternatives(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	rc := &RegistryClient{IndexURL: srv.URL, CacheDir: t.TempDir(), client: srv.Client()}
+	_, err := rc.Search("anything", "")
+	if err == nil {
+		t.Fatal("Search succeeded against a 404 index, want an error")
+	}
+	for _, want := range []string{"404", "reflect skills install <owner/repo>", indexEnv} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+}

@@ -221,10 +221,9 @@ func (m *chatModel) handleSkillsCommand(parts []string, text string) (tea.Model,
 			if skill.Version != "" {
 				_, _ = fmt.Fprintf(&b, "  Version: %s\n", skill.Version)
 			}
-			b.WriteString("\nTo publish:\n")
+			b.WriteString("\nTo share it:\n")
 			b.WriteString("  1. Push your skill to a GitHub repo with skills/<name>/SKILL.md\n")
-			b.WriteString("  2. Submit a PR to github.com/GrayCodeAI/graycode-skills to add your repo\n")
-			b.WriteString("  3. Or install directly: /skills install <your-org>/<your-repo>\n")
+			b.WriteString("  2. Install it anywhere with: /skills install <your-org>/<your-repo>\n")
 			m.messages = append(m.messages, displayMsg{role: "system", content: b.String()})
 			return m, nil
 
