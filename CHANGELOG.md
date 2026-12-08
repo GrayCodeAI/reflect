@@ -18,11 +18,26 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ## [Unreleased]
 
+## [1.1.0] — 2026-12-08
+
 ### Added
 
 - Profiles can add service rows from native Go plugins and installed packages. Reflect checks dependencies before startup, rolls back failures and closes consumers before providers. In chat, `/plugins services` and `/plugins unload ID` manage live services.
 - Reflect sessions can select model, prompt, turn loop, journal, tools and extensions through ordered plugin profiles. `reflect plugin tree` shows the effective configuration. Installed packages can supply profile bundles and custom Go launchers can register native services.
 - `reflect eval loop` can grade single-file Go repairs, run a credential-free smoke task, and save the submitted source, transcript, tool events and verdict for each trial.
+- The `ssh` profile works in a remote checkout over SSH through the sandboxed `reflect-ssh-workspace` helper, while the model connection and session history stay local. Sessions are pinned to their workspace, and resuming one from a different workspace is refused. See `docs/user-guide/ssh-workspace.md`.
+- The daemon web UI previews documents (OOXML, and PDF pages when `pdftoppm` is installed) and opens per-session web terminals.
+- A team task board tool lets agents share and track tasks within a session.
+- `reflect plugin marketplace generate` builds a sorted marketplace index from local packages without fetching repositories or running plugins.
+- `REFLECT_SKILLS_INDEX` points `reflect skills search` and `trending` at another index, given as an `https://` URL or a local file.
+
+### Changed
+
+- CI fails on unreachable code outside the public API; about 380 unreachable internal functions were removed, with no behaviour change.
+
+### Fixed
+
+- `reflect skills search`/`trending` and `/skills` no longer fail with a bare "registry unavailable" when the default index is unpublished: the error names the index and status and suggests `reflect skills install <owner/repo>` or `REFLECT_SKILLS_INDEX` (#393).
 
 ## [1.0.0] — 2026-12-01
 
