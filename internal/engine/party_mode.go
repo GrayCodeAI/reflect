@@ -79,11 +79,6 @@ RULES:
 ROUND %d — Each persona gives their take:`, ps.Topic, strings.Join(personas, "\n"), roundNum)
 }
 
-// FormatTurn renders a persona's contribution.
-func FormatPartyTurn(p Persona, content string) string {
-	return fmt.Sprintf("%s **%s** (%s):\n%s", p.Icon, p.Name, p.Title, content)
-}
-
 // ListPersonas returns a formatted list of available personas.
 func ListPersonas() string {
 	var lines []string

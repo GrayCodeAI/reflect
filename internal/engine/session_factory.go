@@ -109,19 +109,6 @@ func NewReflectSessionForSettings(ctx context.Context, settings reflectconfig.Se
 	return NewSessionWithClient(chat, label, resolvedModel, systemPrompt, registry, deploy)
 }
 
-// RebuildSessionTransport rebuilds the LLM client from the engine-resolved selection.
-func RebuildSessionTransport(ctx context.Context, s *Session, selection gateway.Selection, legacyProvider string) error {
-	if s == nil {
-		return errors.New("session is nil")
-	}
-	chat, label, deploy, err := BuildChatClient(ctx, selection, legacyProvider)
-	if err != nil {
-		return err
-	}
-	s.ReattachTransport(chat, label, deploy)
-	return nil
-}
-
 func RebuildSessionTransportForSettings(ctx context.Context, settings reflectconfig.Settings, s *Session, selection gateway.Selection, legacyProvider string) error {
 	if s == nil {
 		return errors.New("session is nil")

@@ -175,19 +175,6 @@ type ContinuableManager struct {
 	providers   *ProviderRegistry
 }
 
-var (
-	defaultContinuableManager     *ContinuableManager
-	defaultContinuableManagerOnce sync.Once
-)
-
-// DefaultContinuableManager returns the singleton ContinuableManager.
-func DefaultContinuableManager() *ContinuableManager {
-	defaultContinuableManagerOnce.Do(func() {
-		defaultContinuableManager = NewContinuableManager(DefaultProviders())
-	})
-	return defaultContinuableManager
-}
-
 // NewContinuableManager creates a new ContinuableManager with the given provider registry.
 func NewContinuableManager(providers *ProviderRegistry) *ContinuableManager {
 	if providers == nil {

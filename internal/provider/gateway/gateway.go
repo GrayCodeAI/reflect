@@ -373,10 +373,6 @@ const (
 
 // Package-level Relay helpers that config delegates to (gateway stays the only importer).
 
-func PreflightReportWithOptions(ctx context.Context, opts PreflightOptions) PreflightReport {
-	return PreflightWithProviders(ctx, nil, opts)
-}
-
 // PreflightWithProviders runs preflight against a gateway built from an
 // explicit provider list (a settings snapshot's custom gateways), so concurrent
 // commands can isolate custom-provider state.
@@ -427,10 +423,6 @@ func ParseInlineToolCalls(content string) (string, []relayengine.ToolCall) {
 
 func DefaultThinkingDisabled(providerID string) bool {
 	return relayengine.DefaultThinkingDisabled(providerID)
-}
-
-func ThinkingToggleSupported(providerID string) bool {
-	return relayengine.ThinkingToggleSupported(providerID)
 }
 
 func (g *Gateway) DefaultThinkingDisabled(providerID string) bool {

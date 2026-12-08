@@ -19,15 +19,6 @@ type TimeoutConfig struct {
 	Countdown bool          // show remaining time in output
 }
 
-// DefaultTimeoutConfig returns a TimeoutConfig with sensible per-turn and per-tool
-// defaults. Total is left at zero (no overall deadline) so the caller can set it.
-func DefaultTimeoutConfig() TimeoutConfig {
-	return TimeoutConfig{
-		PerTurn: 60 * time.Second,
-		PerTool: 120 * time.Second,
-	}
-}
-
 // WithTimeout wraps a context with the total timeout and stores the deadline
 // so that RemainingTime can report it.
 func WithTimeout(ctx context.Context, cfg TimeoutConfig) (context.Context, context.CancelFunc) {

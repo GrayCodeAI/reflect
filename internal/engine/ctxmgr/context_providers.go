@@ -191,70 +191,11 @@ func (g *GitContextProvider) Name() string        { return "git" }
 func (g *GitContextProvider) Description() string { return "Recent git history and status" }
 func (g *GitContextProvider) TokenBudget() int    { return 500 }
 
-func (g *GitContextProvider) Gather(ctx context.Context, query string) ([]ContextItem, error) {
-	var items []ContextItem
-
-	maxCommits := g.MaxCommits
-	if maxCommits <= 0 {
-		maxCommits = 10
-	}
-
-	// Current branch
-	branchCmd := exec.CommandContext(ctx, "git", "-C", g.RepoDir, "rev-parse", "--abbrev-ref", "HEAD") // #nosec G204 -- git subcommand invocation with fixed subcommand and internally-derived args
-	branchOut, err := branchCmd.Output()
-	if err == nil {
-		branch := strings.TrimSpace(string(branchOut))
-		items = append(items, ContextItem{
-			Source:     "git",
-			Title:      "Current Branch",
-			Content:    branch,
-			Relevance:  0.8,
-			TokenCount: 10,
-		})
-	}
-
-	// Recent commits
-	logCmd := exec.CommandContext( // #nosec G204 -- subprocess invocation with args derived from tool/task parameters, inherent to this dev CLI
-		ctx, "git", "-C", g.RepoDir, "log",
-		fmt.Sprintf("--max-count=%d", maxCommits),
-		"--oneline",
-	)
-	logOut, err := logCmd.Output()
-	if err == nil && len(strings.TrimSpace(string(logOut))) > 0 {
-		items = append(items, ContextItem{
-			Source:     "git",
-			Title:      "Recent Commits",
-			Content:    strings.TrimSpace(string(logOut)),
-			Relevance:  0.7,
-			TokenCount: len(string(logOut)) / 4,
-		})
-	}
-
-	// Uncommitted changes
-	statusCmd := exec.CommandContext(ctx, "git", "-C", g.RepoDir, "status", "--short") // #nosec G204 -- git subcommand invocation with fixed subcommand and internally-derived args
-	statusOut, err := statusCmd.Output()
-	if err == nil && len(strings.TrimSpace(string(statusOut))) > 0 {
-		items = append(items, ContextItem{
-			Source:     "git",
-			Title:      "Uncommitted Changes",
-			Content:    strings.TrimSpace(string(statusOut)),
-			Relevance:  0.9,
-			TokenCount: len(string(statusOut)) / 4,
-		})
-	}
-
-	return items, nil
-}
-
 // FileContextProvider provides recently modified files as context.
 type FileContextProvider struct {
 	RepoDir  string
 	MaxFiles int
 }
-
-func (f *FileContextProvider) Name() string        { return "files" }
-func (f *FileContextProvider) Description() string { return "Recently modified files" }
-func (f *FileContextProvider) TokenBudget() int    { return 300 }
 
 func (f *FileContextProvider) Gather(ctx context.Context, query string) ([]ContextItem, error) {
 	maxFiles := f.MaxFiles
@@ -334,10 +275,6 @@ type ErrorContextProvider struct {
 	LogDir string
 }
 
-func (e *ErrorContextProvider) Name() string        { return "errors" }
-func (e *ErrorContextProvider) Description() string { return "Recent build/test errors" }
-func (e *ErrorContextProvider) TokenBudget() int    { return 400 }
-
 func (e *ErrorContextProvider) Gather(ctx context.Context, query string) ([]ContextItem, error) {
 	if e.LogDir == "" {
 		return nil, nil
@@ -412,10 +349,6 @@ type DependencyContextProvider struct {
 	ProjectDir string
 }
 
-func (d *DependencyContextProvider) Name() string        { return "dependencies" }
-func (d *DependencyContextProvider) Description() string { return "Project dependency information" }
-func (d *DependencyContextProvider) TokenBudget() int    { return 300 }
-
 func (d *DependencyContextProvider) Gather(ctx context.Context, query string) ([]ContextItem, error) {
 	var items []ContextItem
 
@@ -466,10 +399,6 @@ func (d *DependencyContextProvider) Gather(ctx context.Context, query string) ([
 
 // EnvironmentContextProvider provides system and environment information.
 type EnvironmentContextProvider struct{}
-
-func (e *EnvironmentContextProvider) Name() string        { return "environment" }
-func (e *EnvironmentContextProvider) Description() string { return "System and environment info" }
-func (e *EnvironmentContextProvider) TokenBudget() int    { return 200 }
 
 func (e *EnvironmentContextProvider) Gather(ctx context.Context, query string) ([]ContextItem, error) {
 	var sb strings.Builder

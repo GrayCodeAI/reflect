@@ -7,7 +7,6 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
-	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -87,19 +86,6 @@ func InitOTelSDK(cfg TelemetryConfig) (*OTelProviders, error) {
 	}, nil
 }
 
-// OTelTracer returns the OTel tracer for creating spans.
-func (p *OTelProviders) OTelTracer() oteltrace.Tracer {
-	return p.tracer
-}
-
-// StartOTelSpan creates a new OTel span.
-func (p *OTelProviders) StartOTelSpan(ctx context.Context, name string, attrs ...attribute.KeyValue) (context.Context, oteltrace.Span) {
-	if p.tracer == nil {
-		return ctx, oteltrace.SpanFromContext(ctx)
-	}
-	return p.tracer.Start(ctx, name, oteltrace.WithAttributes(attrs...))
-}
-
 // ShutdownOTel gracefully shuts down all OTel providers.
 func (p *OTelProviders) ShutdownOTel(ctx context.Context) error {
 	if p.shutdown {
@@ -146,23 +132,4 @@ func (p *OTelProviders) FlushOTel(ctx context.Context) error {
 		}
 	}
 	return firstErr
-}
-
-// RecordMetric records a counter metric.
-func (p *OTelProviders) RecordMetric(name string, value int64, attrs ...attribute.KeyValue) {
-	if p.meterProvider == nil {
-		return
-	}
-	meter := p.meterProvider.Meter(p.config.ServiceName)
-	counter, err := meter.Int64Counter(name)
-	if err != nil {
-		return
-	}
-	counter.Add(context.Background(), value, metric.WithAttributes(attrs...))
-}
-
-// IsOTelEnabled reports whether the OTel SDK was actually initialized
-// (i.e. telemetry was enabled and the provider was successfully created).
-func (p *OTelProviders) IsOTelEnabled() bool {
-	return p.config.Enabled && p.tracerProvider != nil
 }

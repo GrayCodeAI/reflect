@@ -435,14 +435,6 @@ func toEngineRequest(messages []types.RelayMessage, opts types.ChatOptions, cont
 	return request
 }
 
-// ToEngineMessages returns the messages unchanged: reflect, the engine, and the
-// client all speak the canonical contract message type, so no per-field
-// conversion is needed. It is exposed for the session layer (e.g. native
-// compaction), which translates without reaching into the raw engine.
-func ToEngineMessages(messages []types.RelayMessage) []relayengine.Message {
-	return messages
-}
-
 func toEngineMessages(messages []types.RelayMessage) []relayengine.Message {
 	return messages
 }

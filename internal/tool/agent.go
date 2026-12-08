@@ -206,13 +206,6 @@ func agentEnvelopeWithID(id, status, output string) string {
 // MultiAgentTool spawns multiple sub-agents in parallel.
 type MultiAgentTool struct{}
 
-func (MultiAgentTool) Name() string      { return "MultiAgent" }
-func (MultiAgentTool) Aliases() []string { return []string{"multi_agent"} }
-func (MultiAgentTool) Description() string {
-	return "Spawn multiple sub-agents in parallel for independent tasks. " +
-		"Each task is a prompt string (explore by default) or an object with typed spawn fields."
-}
-
 // MultiAgentInput is the typed input for MultiAgentTool.
 type MultiAgentInput struct {
 	Tasks           []json.RawMessage `json:"tasks"`

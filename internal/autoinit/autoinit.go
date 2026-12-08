@@ -65,11 +65,6 @@ type Decision struct {
 	Skipped string
 }
 
-// Disabled reports whether auto-init is disabled via the environment.
-func Disabled() bool {
-	return isTruthy(config.Getenv(disableEnv))
-}
-
 // HasContext reports whether root already contains a project context file.
 func HasContext(root string) bool {
 	for _, name := range contextFiles {

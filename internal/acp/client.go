@@ -295,25 +295,6 @@ func (c *Client) LoadSession(ctx context.Context, sessionID string) (*LoadSessio
 	return &out, nil
 }
 
-// ListSessions queries the ACP server for available sessions.
-func (c *Client) ListSessions(ctx context.Context) ([]SessionSummary, error) {
-	res, err := c.call(ctx, "session/list", map[string]any{})
-	if err != nil {
-		return nil, err
-	}
-	if res.Error != nil {
-		return nil, fmt.Errorf("rpc error (%d): %s", res.Error.Code, res.Error.Message)
-	}
-
-	var out struct {
-		Sessions []SessionSummary `json:"sessions"`
-	}
-	if err := json.Unmarshal(res.Result, &out); err != nil {
-		return nil, fmt.Errorf("unmarshal session/list result: %w", err)
-	}
-	return out.Sessions, nil
-}
-
 // Prompt submits a prompt to an active ACP session and awaits the response.
 func (c *Client) Prompt(ctx context.Context, sessionID, prompt string) (*PromptResult, error) {
 	return c.PromptContent(ctx, sessionID, []AcpContentBlock{{Type: "text", Text: prompt}})

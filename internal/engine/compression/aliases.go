@@ -4,8 +4,3 @@ package compression
 
 // Compressor is a shorter name for SessionCompressor.
 type Compressor = SessionCompressor
-
-// NewCompressor returns a session compressor using the named strategy.
-func NewCompressor(strategy CompressStrategy) *Compressor {
-	return NewSessionCompressor(strategy)
-}

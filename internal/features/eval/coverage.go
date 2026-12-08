@@ -1,18 +1,15 @@
 package eval
 
 import (
-	"context"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"unicode/utf8"
 
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
@@ -56,7 +53,6 @@ type TestSuggestion struct {
 // CoverageAnalyzer runs coverage analysis on a Go project.
 type CoverageAnalyzer struct {
 	ProjectDir string
-	mu         sync.Mutex
 }
 
 // NewCoverageAnalyzer creates a new CoverageAnalyzer for the given project directory.
@@ -64,42 +60,6 @@ func NewCoverageAnalyzer(projectDir string) *CoverageAnalyzer {
 	return &CoverageAnalyzer{
 		ProjectDir: projectDir,
 	}
-}
-
-// RunCoverage executes go test with coverage and builds a structured report.
-func (ca *CoverageAnalyzer) RunCoverage() (*CoverageReport, error) {
-	ca.mu.Lock()
-	defer ca.mu.Unlock()
-
-	coverFile := filepath.Join(ca.ProjectDir, "coverage.out")
-	defer func() { _ = os.Remove(coverFile) }()
-
-	cmd := exec.CommandContext(context.Background(), "go", "test", "-coverprofile="+coverFile, "./...") // #nosec G204 -- fixed "go" tool invocation; coverFile is derived from ca.ProjectDir, a local project path set by the caller
-	cmd.Dir = ca.ProjectDir
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-	if err := cmd.Run(); err != nil {
-		// Tests may fail but still produce coverage output; only error if no file.
-		if _, statErr := os.Stat(coverFile); statErr != nil {
-			return nil, fmt.Errorf("coverage run failed: %w", err)
-		}
-	}
-
-	data, err := os.ReadFile(coverFile) // #nosec G304 -- coverFile is derived from ca.ProjectDir, a local project path set by the caller
-	if err != nil {
-		return nil, fmt.Errorf("reading coverage profile: %w", err)
-	}
-
-	report, err := ParseCoverageProfile(string(data))
-	if err != nil {
-		return nil, err
-	}
-
-	uncovered := FindUncoveredFunctions(report, ca.ProjectDir)
-	report.UncoveredFunctions = uncovered
-	report.Suggestions = SuggestTests(uncovered)
-
-	return report, nil
 }
 
 // ParseCoverageProfile parses the Go coverage profile format.

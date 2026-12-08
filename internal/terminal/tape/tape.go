@@ -25,7 +25,6 @@ package tape
 import (
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"time"
 )
@@ -252,15 +251,4 @@ func Parse(data []byte) (*Tape, error) {
 		pos += l
 	}
 	return t, nil
-}
-
-// Dump renders a human-oriented summary of a tape (header + frame kinds).
-func (t *Tape) Dump() string {
-	var b []byte
-	b = append(b, fmt.Sprintf("cols=%d rows=%d epoch_ms=%d version=%q frames=%d\n",
-		t.Header.Cols, t.Header.Rows, t.Header.EpochMS, t.Header.Version, len(t.Frames))...)
-	for i, f := range t.Frames {
-		b = append(b, fmt.Sprintf("  [%d] +%dms %-7s len=%d\n", i, f.DeltaMS, f.Kind, len(f.Payload))...)
-	}
-	return string(b)
 }

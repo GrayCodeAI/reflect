@@ -391,18 +391,7 @@ jobs:
       - name: deadcode
         run: |
           go install golang.org/x/tools/cmd/deadcode@v0.52.0
-          output=$(mktemp)
-          trap 'rm -f "$output"' EXIT
-          deadcode ./... >"$output"
-          count=$(wc -l <"$output" | tr -d ' ')
-          echo "deadcode inventory: ${count} unreachable functions"
-          {
-            echo "### Deadcode inventory (${count} findings; first 50 shown)"
-            echo
-            echo '```text'
-            head -50 "$output"
-            echo '```'
-          } >>"$GITHUB_STEP_SUMMARY"
+          bash ./scripts/check-deadcode.sh
 
 
   # -------------------------------------------------------------------------

@@ -11,14 +11,6 @@ type SleeptimeAgent struct {
 	turnCount int
 }
 
-// NewSleeptimeAgent creates a SleeptimeAgent that triggers every frequency turns.
-func NewSleeptimeAgent(frequency int) *SleeptimeAgent {
-	if frequency < 1 {
-		frequency = 5
-	}
-	return &SleeptimeAgent{Frequency: frequency}
-}
-
 // ShouldRun increments the turn counter and returns true when it's time to consolidate.
 func (sa *SleeptimeAgent) ShouldRun() bool {
 	sa.turnCount++

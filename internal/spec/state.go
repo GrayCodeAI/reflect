@@ -161,26 +161,6 @@ func StageFromFiles(slug string) string {
 	}
 }
 
-// StageEnumFromString converts a stage string to SpecStage integer.
-func StageEnumFromString(s string) int {
-	switch s {
-	case "proposal":
-		return 1 // SpecStageProposal
-	case "specify":
-		return 2 // SpecStageSpecify
-	case "design":
-		return 3 // SpecStageDesign
-	case "plan":
-		return 4 // SpecStagePlan
-	case "tasks":
-		return 5 // SpecStageTasks
-	case "implementing":
-		return 6 // SpecStageImplementing
-	default:
-		return 0 // SpecStageNone
-	}
-}
-
 // StringFromStageEnum converts a SpecStage integer to a stage string.
 func StringFromStageEnum(stage int) string {
 	switch stage {

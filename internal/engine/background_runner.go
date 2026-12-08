@@ -56,18 +56,6 @@ func (br *BackgroundRunner) Delegate(ctx context.Context, prompt string, execFn 
 	return id
 }
 
-// Status returns the current state of a background task.
-func (br *BackgroundRunner) Status(id string) *BackgroundTask {
-	if br.mgr == nil || br.mgr.Registry() == nil {
-		return nil
-	}
-	t, ok := br.mgr.Registry().Get(id)
-	if !ok {
-		return nil
-	}
-	return taskruntimeToBackgroundTask(t)
-}
-
 // Collect returns and removes a completed task's result. Returns nil if still running.
 func (br *BackgroundRunner) Collect(id string) *BackgroundTask {
 	if br.mgr == nil || br.mgr.Registry() == nil {
@@ -80,12 +68,6 @@ func (br *BackgroundRunner) Collect(id string) *BackgroundTask {
 	// CollectCompleted clears all; prefer Get snapshot without delete of others.
 	// For API parity, return snapshot (done map retains until CollectCompleted).
 	return taskruntimeToBackgroundTask(t)
-}
-
-// ListActive returns all currently running tasks.
-func (br *BackgroundRunner) ListActive() []*BackgroundTask {
-	// Registry does not list running ids yet; PendingCount is enough for tests.
-	return nil
 }
 
 // PendingCount returns the number of tasks still running.

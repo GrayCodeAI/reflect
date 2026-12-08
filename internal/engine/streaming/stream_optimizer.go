@@ -137,13 +137,6 @@ func (s *StreamOptimizer) Process(ch <-chan string) <-chan string {
 	return out
 }
 
-// ShouldFlush reports whether the buffer should be flushed now.
-func (s *StreamOptimizer) ShouldFlush() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.shouldFlushLocked()
-}
-
 func (s *StreamOptimizer) shouldFlushLocked() bool {
 	bufLen := s.buffer.Len()
 	if bufLen == 0 {

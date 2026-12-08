@@ -25,17 +25,6 @@ type TrajectoryDistiller struct {
 	session *Session
 }
 
-// NewTrajectoryDistiller creates a new distiller wrapping the given session.
-func NewTrajectoryDistiller(session *Session, maxRuns int) *TrajectoryDistiller {
-	if maxRuns <= 0 {
-		maxRuns = 3
-	}
-	return &TrajectoryDistiller{
-		maxRuns: maxRuns,
-		session: session,
-	}
-}
-
 // RunWithDistillation executes the prompt, and if it fails, retries with
 // accumulated trajectory summaries from prior attempts. Returns the best result.
 func (td *TrajectoryDistiller) RunWithDistillation(ctx context.Context, prompt string) (string, error) {

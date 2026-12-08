@@ -119,13 +119,6 @@ func NewPersistWriter(path string) (*PersistWriter, error) {
 	return &PersistWriter{file: f, path: path}, nil
 }
 
-// Path returns the file path.
-func (w *PersistWriter) Path() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.path
-}
-
 // Write appends one message to the transcript.
 func (w *PersistWriter) Write(msg types.RelayMessage) error {
 	w.mu.Lock()

@@ -218,22 +218,3 @@ func appendAfterLastMatch(content, pattern, text string) string {
 	}
 	return content + text
 }
-
-// MergeDeltaSpecs merges multiple delta specs into one combined delta spec.
-func MergeDeltaSpecs(deltas []*DeltaSpec) *DeltaSpec {
-	merged := &DeltaSpec{}
-	seen := make(map[string]bool)
-
-	for _, d := range deltas {
-		for _, req := range d.Requirements {
-			key := fmt.Sprintf("%s:%s", req.Section, req.Name)
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			merged.Requirements = append(merged.Requirements, req)
-		}
-	}
-
-	return merged
-}

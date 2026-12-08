@@ -51,8 +51,3 @@ func (p IndexPatterns) ShouldIndex(path string) bool {
 	}
 	return false
 }
-
-// LoadIndexPatterns returns the built-in index patterns.
-func LoadIndexPatterns() IndexPatterns {
-	return DefaultIndexPatterns()
-}

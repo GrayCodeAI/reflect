@@ -35,12 +35,6 @@ type ProjCache struct {
 	ver int
 }
 
-// NewProjCache returns a cache beside the session JSONL directory with the
-// current schema version.
-func NewProjCache() *ProjCache {
-	return &ProjCache{dir: sessionsDir(), ver: DefaultProjCacheVer}
-}
-
 // NewProjCacheWithDir returns a cache rooted at dir with the current schema
 // version. Tests and alternate layouts use this.
 func NewProjCacheWithDir(dir string) *ProjCache {

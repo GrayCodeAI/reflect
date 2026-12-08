@@ -11,23 +11,6 @@ const (
 	InvestigateVerify                            // confirm fix works
 )
 
-func (p InvestigatePhase) String() string {
-	switch p {
-	case InvestigateReproduce:
-		return "reproduce"
-	case InvestigateIsolate:
-		return "isolate"
-	case InvestigateRootCause:
-		return "root-cause"
-	case InvestigateFix:
-		return "fix"
-	case InvestigateVerify:
-		return "verify"
-	default:
-		return "unknown"
-	}
-}
-
 // InvestigatePrompt returns the prompt for each investigation phase.
 func InvestigatePrompt(phase InvestigatePhase, context string) string {
 	switch phase {

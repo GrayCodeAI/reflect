@@ -3,7 +3,6 @@ package config
 import (
 	"context"
 	"sort"
-	"strings"
 
 	gw "github.com/GrayCodeAI/reflect/internal/provider/gateway"
 	llm "github.com/GrayCodeAI/relay/llm"
@@ -90,10 +89,6 @@ func GatewayDisplayName(providerID string) string {
 
 func DefaultThinkingDisabled(providerID string) bool {
 	return gw.DefaultThinkingDisabled(providerID)
-}
-
-func ThinkingToggleSupported(providerID string) bool {
-	return gw.ThinkingToggleSupported(providerID)
 }
 
 func GatewayDNSHost(providerID string) string {
@@ -233,20 +228,6 @@ func CachedModelCountForProvider(provider string) int {
 	return len(models)
 }
 
-func ModelIDsForProvider(provider string) ([]string, error) {
-	models, err := ListEngineModels(context.Background(), provider, false)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(models))
-	for _, model := range models {
-		if model.ID != "" {
-			out = append(out, model.ID)
-		}
-	}
-	return out, nil
-}
-
 func CheapestModelForProvider(provider, fallback string) string {
 	engine, err := newRelayEngine()
 	if err != nil {
@@ -278,49 +259,6 @@ func ExampleModelHints() (string, string) {
 	}
 	return engine.DefaultModel(context.Background(), "anthropic", "an Anthropic model"),
 		engine.DefaultModel(context.Background(), "openai", "an OpenAI model")
-}
-
-func AllCanonicalModelIDs() []string {
-	engine, err := newRelayEngine()
-	if err != nil {
-		return nil
-	}
-	snapshot, err := engine.Catalog(context.Background())
-	if err != nil {
-		return nil
-	}
-	out := make([]string, 0, len(snapshot.Models))
-	for _, model := range snapshot.Models {
-		out = append(out, model.ID)
-	}
-	sort.Strings(out)
-	return out
-}
-
-func ProviderIDForDeployment(deploymentID string) string {
-	engine, err := newRelayEngine()
-	if err != nil {
-		return ""
-	}
-	for _, gateway := range engine.GatewayDefinitions() {
-		if gateway.DeploymentID == strings.TrimSpace(deploymentID) {
-			return gateway.ID
-		}
-	}
-	return ""
-}
-
-func PrimaryAPIKeyEnvForDeployment(deploymentID string) string {
-	engine, err := newRelayEngine()
-	if err != nil {
-		return ""
-	}
-	for _, gateway := range engine.GatewayDefinitions() {
-		if gateway.DeploymentID == strings.TrimSpace(deploymentID) {
-			return gateway.CredentialEnv
-		}
-	}
-	return ""
 }
 
 func engineGateway(providerID string) (gw.GatewayDefs, bool) {

@@ -255,19 +255,6 @@ func truncateRunes(s string, max int) string {
 	return string(runes[:max]) + "..."
 }
 
-// CompressMessageContent compresses a single message's content if it exceeds the limit.
-// Uses the embedded token engine for fast, zero-cost compression. Returns the original if already short enough.
-func CompressMessageContent(content string, maxTokens int) string {
-	if token.CountTokensFast(content) <= maxTokens {
-		return content
-	}
-	compressed, stats := token.Compress(content, maxTokens)
-	if stats.FinalTokens < stats.OriginalTokens {
-		return compressed
-	}
-	return content
-}
-
 // compactModel returns the cheapest available model for the current provider.
 // Queries relay's catalog at runtime — no hardcoded model names.
 // Summarization doesn't need frontier reasoning, so the cheapest model suffices.

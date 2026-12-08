@@ -3,8 +3,6 @@
 package types
 
 import (
-	"fmt"
-	"strings"
 	"time"
 )
 
@@ -28,78 +26,8 @@ type Finding struct {
 	CreatedAt  time.Time         `json:"created_at"`
 }
 
-// Validate reports whether the finding satisfies the minimum contract
-// invariants: a non-blank Message, a non-negative Line, and a Confidence
-// within [0, 1]. It returns a descriptive error naming the first violated
-// field.
-func (f Finding) Validate() error {
-	if strings.TrimSpace(f.Message) == "" {
-		return fmt.Errorf("finding message is empty")
-	}
-	if f.Line < 0 {
-		return fmt.Errorf("finding line %d is negative", f.Line)
-	}
-	if f.Confidence < 0 || f.Confidence > 1 {
-		return fmt.Errorf("finding confidence %v is outside [0, 1]", f.Confidence)
-	}
-	return nil
-}
-
 // FindingSlice is sortable by severity descending and confidence descending.
 type FindingSlice []Finding
-
-func (s FindingSlice) Len() int { return len(s) }
-
-func (s FindingSlice) Less(i, j int) bool {
-	if s[i].Severity != s[j].Severity {
-		return s[i].Severity > s[j].Severity
-	}
-	return s[i].Confidence > s[j].Confidence
-}
-
-func (s FindingSlice) Swap(i, j int) { s[i], s[j] = s[j], s[i] }
-
-// FilterBySource returns findings whose Source matches the given value.
-func (s FindingSlice) FilterBySource(source string) FindingSlice {
-	out := make(FindingSlice, 0, len(s))
-	for _, f := range s {
-		if f.Source == source {
-			out = append(out, f)
-		}
-	}
-	return out
-}
-
-// FilterBySeverity returns findings whose Severity is at least min.
-func (s FindingSlice) FilterBySeverity(min Severity) FindingSlice {
-	out := make(FindingSlice, 0, len(s))
-	for _, f := range s {
-		if f.Severity.AtLeast(min) {
-			out = append(out, f)
-		}
-	}
-	return out
-}
-
-// FilterByConfidence returns findings whose Confidence is >= min.
-func (s FindingSlice) FilterByConfidence(min float64) FindingSlice {
-	out := make(FindingSlice, 0, len(s))
-	for _, f := range s {
-		if f.Confidence >= min {
-			out = append(out, f)
-		}
-	}
-	return out
-}
-
-// ByFile groups findings by their File field.
-func (s FindingSlice) ByFile() map[string]FindingSlice {
-	m := make(map[string]FindingSlice, len(s))
-	for _, f := range s {
-		m[f.File] = append(m[f.File], f)
-	}
-	return m
-}
 
 // FindingSummary provides aggregate counts over a set of findings.
 type FindingSummary struct {
@@ -107,29 +35,4 @@ type FindingSummary struct {
 	BySource      map[string]int `json:"by_source"`
 	BySeverity    map[string]int `json:"by_severity"`
 	AvgConfidence float64        `json:"avg_confidence"`
-}
-
-// Summary returns a FindingSummary for the slice.
-func (s FindingSlice) Summary() FindingSummary {
-	bySrc := make(map[string]int)
-	bySev := make(map[string]int)
-	var confSum float64
-
-	for _, f := range s {
-		bySrc[f.Source]++
-		bySev[f.Severity.String()]++
-		confSum += f.Confidence
-	}
-
-	avg := 0.0
-	if len(s) > 0 {
-		avg = confSum / float64(len(s))
-	}
-
-	return FindingSummary{
-		Total:         len(s),
-		BySource:      bySrc,
-		BySeverity:    bySev,
-		AvgConfidence: avg,
-	}
 }

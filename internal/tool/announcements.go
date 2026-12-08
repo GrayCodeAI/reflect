@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -67,15 +66,6 @@ func ReadAnnouncements() (*AnnouncementsState, error) {
 	return state, nil
 }
 
-// WriteAnnouncements writes hidden announcement IDs to state.
-func WriteAnnouncements(state *AnnouncementsState) error {
-	data, err := json.MarshalIndent(state, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(announcementsStatePath(), data, 0o600)
-}
-
 // announcementsStatePath returns the path to the announcements state file.
 func announcementsStatePath() string {
 	return filepath.Join(storage.StateDir(), "announcements.json")
@@ -116,32 +106,6 @@ func VisibleAnnouncements(announcements []*Announcement, hiddenIDs []string) []*
 	return result
 }
 
-// HideAnnouncement adds an announcement ID to the hidden state.
-func HideAnnouncement(announcements []*Announcement, index int) error {
-	state, err := ReadAnnouncements()
-	if err != nil {
-		return err
-	}
-
-	if index < 0 || index >= len(announcements) {
-		return nil // Invalid index, nothing to hide
-	}
-
-	key := announcementHideKey(announcements[index])
-	// Check if already hidden
-	for _, id := range state.HiddenIDs {
-		if id == key {
-			return nil // Already hidden
-		}
-	}
-
-	state.HiddenIDs = append(state.HiddenIDs, key)
-	// Sort for deterministic order
-	sort.Strings(state.HiddenIDs)
-
-	return WriteAnnouncements(state)
-}
-
 // PruneHiddenIDs removes hidden IDs that are no longer in active announcements.
 func PruneHiddenIDs(state *AnnouncementsState, active []*Announcement) bool {
 	activeKeys := make(map[string]bool)
@@ -161,18 +125,4 @@ func PruneHiddenIDs(state *AnnouncementsState, active []*Announcement) bool {
 	state.HiddenIDs = newIDs
 
 	return changed
-}
-
-// ResolveStartupAnnouncements resolves announcements with env override support.
-// REFLECT_ANNOUNCEMENTS_OVERRIDE can be set to a JSON array of announcements.
-func ResolveStartupAnnouncements(remote []*Announcement) []*Announcement {
-	override := os.Getenv("REFLECT_ANNOUNCEMENTS_OVERRIDE")
-	if override != "" {
-		var overrideAnnouncements []*Announcement
-		if err := json.Unmarshal([]byte(override), &overrideAnnouncements); err == nil {
-			return overrideAnnouncements
-		}
-		// Invalid JSON, fall through to remote
-	}
-	return remote
 }

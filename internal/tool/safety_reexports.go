@@ -39,9 +39,6 @@ func CommandReferencesSensitivePath(command string) string {
 	return toolsafety.CommandReferencesSensitivePath(command)
 }
 
-// ResolvePath returns the absolute, symlink-resolved path.
-func ResolvePath(path string) (string, error) { return toolsafety.ResolvePath(path) }
-
 // IsBinaryContent reports whether data appears to be binary.
 func IsBinaryContent(data []byte) bool { return toolsafety.IsBinaryContent(data) }
 

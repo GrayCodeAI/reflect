@@ -29,30 +29,6 @@ type AuditLog struct {
 	path string
 }
 
-var (
-	globalAudit *AuditLog
-	auditOnce   sync.Once
-)
-
-// GetAuditLog returns the global audit log instance.
-func GetAuditLog() *AuditLog {
-	auditOnce.Do(func() {
-		dir := filepath.Join(storage.StateDir(), "audit")
-		_ = os.MkdirAll(dir, 0o750)
-
-		today := time.Now().Format("2006-01-02")
-		path := filepath.Join(dir, today+".jsonl")
-
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) // #nosec G304 -- path provided by caller via tool/task parameters, inherent to this dev CLI's file operations
-		if err != nil {
-			globalAudit = &AuditLog{} // no-op audit
-			return
-		}
-		globalAudit = &AuditLog{f: f, path: path}
-	})
-	return globalAudit
-}
-
 // Record logs a file modification event.
 func (a *AuditLog) Record(entry AuditEntry) {
 	if a == nil || a.f == nil {
@@ -76,35 +52,6 @@ func (a *AuditLog) Close() {
 	if a != nil && a.f != nil {
 		_ = a.f.Close()
 	}
-}
-
-// RecordFileWrite logs a file write/create operation.
-func RecordFileWrite(toolName, path string, bytes int) {
-	GetAuditLog().Record(AuditEntry{
-		Tool:         toolName,
-		Action:       "write",
-		Path:         path,
-		BytesWritten: bytes,
-	})
-}
-
-// RecordFileEdit logs a file edit operation.
-func RecordFileEdit(toolName, path string, linesChanged int) {
-	GetAuditLog().Record(AuditEntry{
-		Tool:         toolName,
-		Action:       "edit",
-		Path:         path,
-		LinesChanged: linesChanged,
-	})
-}
-
-// RecordFileDelete logs a file deletion.
-func RecordFileDelete(toolName, path string) {
-	GetAuditLog().Record(AuditEntry{
-		Tool:   toolName,
-		Action: "delete",
-		Path:   path,
-	})
 }
 
 // TodayEntries reads today's audit entries.

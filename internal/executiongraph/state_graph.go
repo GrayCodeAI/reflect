@@ -90,15 +90,6 @@ func (g *StateGraph) AddNode(node *GraphNode) *StateGraph {
 	return g
 }
 
-// AddEdge adds an edge between two nodes.
-func (g *StateGraph) AddEdge(from, to string, condition EdgeCondition) *StateGraph {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	edge := &GraphEdge{From: from, To: to, Condition: condition}
-	g.edges[from] = append(g.edges[from], edge)
-	return g
-}
-
 // Compile validates the graph structure.
 func (g *StateGraph) Compile() error {
 	g.mu.RLock()
@@ -219,30 +210,6 @@ func (c *Checkpointer) Save(state *GraphState) {
 		Timestamp: state.Timestamp,
 	}
 	c.checkpoints[state.Version] = checkpoint
-}
-
-// Load loads a checkpoint by version.
-func (c *Checkpointer) Load(version int64) (*GraphState, error) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-
-	checkpoint, ok := c.checkpoints[version]
-	if !ok {
-		return nil, fmt.Errorf("checkpoint not found: %d", version)
-	}
-	return checkpoint, nil
-}
-
-// GetHistory returns all checkpoints.
-func (c *Checkpointer) GetHistory() []*GraphState {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-
-	history := make([]*GraphState, 0, len(c.checkpoints))
-	for _, cp := range c.checkpoints {
-		history = append(history, cp)
-	}
-	return history
 }
 
 func copyMap(m map[string]interface{}) map[string]interface{} {

@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -391,118 +390,6 @@ func GenerateChangelog(release *Release) string {
 	))
 
 	return b.String()
-}
-
-// PrepareRelease gathers changes since the last tag, bumps the version,
-// generates changelog, and returns the release ready for review.
-func (rm *ReleaseManager) PrepareRelease() (*Release, error) {
-	currentVersion, err := rm.DetectCurrentVersion()
-	if err != nil {
-		return nil, fmt.Errorf("failed to detect current version: %w", err)
-	}
-
-	sinceTag := ""
-	if currentVersion != "0.0.0" {
-		// Try with v prefix first, then without
-		sinceTag = "v" + currentVersion
-		cmd := exec.CommandContext(context.Background(), "git", "rev-parse", sinceTag)
-		cmd.Dir = rm.ProjectDir
-		if runErr := cmd.Run(); runErr != nil {
-			sinceTag = currentVersion
-			cmd2 := exec.CommandContext(context.Background(), "git", "rev-parse", sinceTag)
-			cmd2.Dir = rm.ProjectDir
-			if runErr := cmd2.Run(); runErr != nil {
-				sinceTag = ""
-			}
-		}
-	}
-
-	changes, err := rm.GatherChanges(sinceTag)
-	if err != nil {
-		return nil, fmt.Errorf("failed to gather changes: %w", err)
-	}
-
-	newVersion := BumpVersion(currentVersion, changes)
-
-	// Separate breaking changes
-	var breakingChanges []ChangeEntry
-	for _, c := range changes {
-		if c.Breaking {
-			breakingChanges = append(breakingChanges, c)
-		}
-	}
-
-	// Collect unique contributors
-	contributorSet := make(map[string]struct{})
-	for _, c := range changes {
-		if c.Author != "" {
-			contributorSet[c.Author] = struct{}{}
-		}
-	}
-	var contributors []string
-	for name := range contributorSet {
-		contributors = append(contributors, name)
-	}
-	sort.Strings(contributors)
-
-	// Get diff stats
-	stats := rm.gatherStats(sinceTag, len(changes), len(contributors))
-
-	release := &Release{
-		Version:         newVersion,
-		Date:            time.Now(),
-		Changes:         changes,
-		BreakingChanges: breakingChanges,
-		Contributors:    contributors,
-		Stats:           stats,
-	}
-
-	return release, nil
-}
-
-// gatherStats collects numerical stats for the release.
-func (rm *ReleaseManager) gatherStats(sinceTag string, commitCount, contributorCount int) ReleaseStats {
-	stats := ReleaseStats{
-		Commits:      commitCount,
-		Contributors: contributorCount,
-	}
-
-	var diffRange string
-	if sinceTag != "" {
-		diffRange = sinceTag + "..HEAD"
-	} else {
-		diffRange = "HEAD"
-	}
-
-	cmd := exec.CommandContext(context.Background(), "git", "diff", "--stat", diffRange) // #nosec G204 -- git subcommand invocation with fixed subcommand and internally-derived args
-	cmd.Dir = rm.ProjectDir
-	output, err := cmd.Output()
-	if err != nil {
-		return stats
-	}
-
-	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
-	if len(lines) == 0 {
-		return stats
-	}
-
-	// Parse the summary line (last line): "X files changed, Y insertions(+), Z deletions(-)"
-	summary := lines[len(lines)-1]
-	statsRe := regexp.MustCompile(`(\d+) files? changed`)
-	addRe := regexp.MustCompile(`(\d+) insertions?\(\+\)`)
-	delRe := regexp.MustCompile(`(\d+) deletions?\(-\)`)
-
-	if m := statsRe.FindStringSubmatch(summary); m != nil {
-		stats.FilesChanged, _ = strconv.Atoi(m[1])
-	}
-	if m := addRe.FindStringSubmatch(summary); m != nil {
-		stats.Additions, _ = strconv.Atoi(m[1])
-	}
-	if m := delRe.FindStringSubmatch(summary); m != nil {
-		stats.Deletions, _ = strconv.Atoi(m[1])
-	}
-
-	return stats
 }
 
 // FormatReleaseNotes produces GitHub-style release notes with sections.

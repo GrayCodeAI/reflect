@@ -487,7 +487,7 @@ func prDetectLanguage(path string) string {
 	return ""
 }
 
-// isTestFile determines if a path is a test file.
+// prIsTestFile reports whether path is a test file.
 func prIsTestFile(path string) bool {
 	base := filepath.Base(path)
 	lower := strings.ToLower(base)

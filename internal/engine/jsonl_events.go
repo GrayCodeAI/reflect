@@ -18,7 +18,6 @@ package engine
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"sync"
 )
@@ -76,34 +75,8 @@ func (j *JSONLEventWriter) Content(turn int, s string) error {
 	return j.WithTurn(turn).WriteEvent(JSONLEvent{Type: "content", Data: StringPayload{Value: s}})
 }
 
-func (j *JSONLEventWriter) ToolUse(turn int, name string, input any) error {
-	return j.WithTurn(turn).WriteEvent(JSONLEvent{Type: "tool_use", Data: ToolUsePayload{Tool: name, Input: input}})
-}
-
-func (j *JSONLEventWriter) ToolResult(turn int, name, result string) error {
-	return j.WithTurn(turn).WriteEvent(JSONLEvent{Type: "tool_result", Data: ToolResultPayload{Tool: name, Content: result}})
-}
-
-func (j *JSONLEventWriter) Usage(turn int, prompt, completion, cacheRead, cacheWrite int, provider, model string) error {
-	return j.WithTurn(turn).WriteEvent(JSONLEvent{
-		Type: "usage",
-		Data: UsagePayload{
-			PromptTokens:     prompt,
-			CompletionTokens: completion,
-			CacheReadTokens:  cacheRead,
-			CacheWriteTokens: cacheWrite,
-			Provider:         provider,
-			Model:            model,
-		},
-	})
-}
-
 func (j *JSONLEventWriter) Done(turn int, stopReason string) error {
 	return j.WithTurn(turn).WriteEvent(JSONLEvent{Type: "done", Data: StringPayload{Value: stopReason}})
-}
-
-func (j *JSONLEventWriter) Error(turn int, err string) error {
-	return j.WithTurn(turn).WriteEvent(JSONLEvent{Type: "error", Data: StringPayload{Value: err}})
 }
 
 // Payloads mirror the daemon's SSE envelopes so a single consumer shape works
@@ -113,34 +86,7 @@ type StringPayload struct {
 	Value string `json:"value"`
 }
 
-type ToolUsePayload struct {
-	Tool  string `json:"tool"`
-	Input any    `json:"input"`
-}
-
 type ToolResultPayload struct {
 	Tool    string `json:"tool"`
 	Content string `json:"content"`
-}
-
-type UsagePayload struct {
-	PromptTokens     int    `json:"prompt_tokens"`
-	CompletionTokens int    `json:"completion_tokens"`
-	CacheReadTokens  int    `json:"cache_read_tokens,omitempty"`
-	CacheWriteTokens int    `json:"cache_write_tokens,omitempty"`
-	Provider         string `json:"provider,omitempty"`
-	Model            string `json:"model,omitempty"`
-}
-
-// WriteEventLine writes a pre-marshalled line directly — for the rare path
-// that already has a fully-formed StreamEvent from the daemon and wants to
-// re-emit it as JSONL on stdout without re-marshalling.
-func (j *JSONLEventWriter) WriteEventLine(turn int, line string) error {
-	if len(line) == 0 {
-		return nil
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	_, err := fmt.Fprintf(j.out, `{"type":"line","turn":%d,"data":%s}`+"\n", turn, line)
-	return err
 }

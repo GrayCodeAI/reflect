@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"charm.land/bubbles/v2/viewport"
-	tea "charm.land/bubbletea/v2"
 	lipgloss "charm.land/lipgloss/v2"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
@@ -230,19 +229,6 @@ func (g *AgentGrid) Render() string {
 	}
 
 	return lipgloss.JoinVertical(lipgloss.Left, rowStrings...)
-}
-
-// Update processes a message for the grid.
-func (g *AgentGrid) Update(msg tea.Msg) tea.Cmd {
-	var cmds []tea.Cmd
-	for _, p := range g.panes {
-		var cmd tea.Cmd
-		p.viewport, cmd = p.viewport.Update(msg)
-		if cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	}
-	return tea.Batch(cmds...)
 }
 
 // AllDone returns true if all agents have completed.

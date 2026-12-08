@@ -242,37 +242,6 @@ func BuildPrompt(comment AIComment) string {
 	return b.String()
 }
 
-// Start begins watching the directory for AI comments. It uses filesystem polling
-// at the configured Debounce interval. It blocks until ctx is cancelled or Stop
-// is called.
-func (w *AIWatcher) Start(ctx context.Context) error {
-	// Do an initial scan
-	w.mu.Lock()
-	initial := ScanDirectory(w.RootDir, w.Patterns)
-	for _, c := range initial {
-		hash := commentHash(c)
-		w.known[hash] = c
-		if w.OnComment != nil {
-			w.OnComment(c)
-		}
-	}
-	w.mu.Unlock()
-
-	ticker := time.NewTicker(w.Debounce)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-w.done:
-			return nil
-		case <-ticker.C:
-			w.poll()
-		}
-	}
-}
-
 // StartFsnotify begins watching the directory tree for AI comments using the
 // fsnotify event-driven backend instead of the polling loop used by Start. It
 // performs an initial scan (firing OnComment for every existing comment), then

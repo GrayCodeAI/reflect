@@ -4,7 +4,6 @@ package policy
 
 import (
 	"fmt"
-	"strings"
 )
 
 // Risk is the severity of a permission or policy verdict.
@@ -30,22 +29,6 @@ func (r Risk) String() string {
 		return "blocked"
 	default:
 		return fmt.Sprintf("Risk(%d)", int(r))
-	}
-}
-
-// ParseRisk parses a risk name (case-insensitive) into a Risk value.
-func ParseRisk(s string) (Risk, error) {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "low":
-		return RiskLow, nil
-	case "medium", "med", "moderate":
-		return RiskMedium, nil
-	case "high", "hi":
-		return RiskHigh, nil
-	case "blocked", "block", "deny", "denied", "forbidden":
-		return RiskBlocked, nil
-	default:
-		return RiskMedium, fmt.Errorf("policy: unknown risk %q", s)
 	}
 }
 
@@ -80,38 +63,6 @@ func Deny(reason, rule string) PermissionVerdict {
 		Confidence: 1.0,
 		Source:     "rules",
 	}
-}
-
-// RequireApproval returns a "needs human approval" verdict.
-func RequireApproval(reason, rule string, risk Risk) PermissionVerdict {
-	return PermissionVerdict{
-		Allowed:    false,
-		Reason:     reason,
-		Rule:       rule,
-		Risk:       risk,
-		Confidence: 0.5,
-		Source:     "guardian",
-	}
-}
-
-// IsZero reports whether v is the zero value.
-func (v PermissionVerdict) IsZero() bool {
-	return !v.Allowed && v.Reason == "" && v.Rule == "" &&
-		v.Risk == 0 && v.Confidence == 0 && v.Source == ""
-}
-
-// String returns a one-line summary for logs.
-func (v PermissionVerdict) String() string {
-	action := "DENY"
-	if v.Allowed {
-		action = "ALLOW"
-	}
-	if v.Rule != "" {
-		return fmt.Sprintf("[%s] %s (%s, risk=%s, conf=%.2f): %s",
-			v.Source, action, v.Rule, v.Risk, v.Confidence, v.Reason)
-	}
-	return fmt.Sprintf("[%s] %s (risk=%s, conf=%.2f): %s",
-		v.Source, action, v.Risk, v.Confidence, v.Reason)
 }
 
 // PermissionRequest represents a user-facing approval request.

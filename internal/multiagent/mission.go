@@ -802,16 +802,6 @@ func LoadWorkflow(dir string, defs ...StepDef) (*Workflow, error) {
 // State returns a snapshot pointer to the workflow's durable state.
 func (w *Workflow) State() *WorkflowState { return w.state }
 
-// SetValue stores a shared value visible to subsequent steps and across restarts.
-func (w *Workflow) SetValue(key, val string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.state.Values == nil {
-		w.state.Values = map[string]string{}
-	}
-	w.state.Values[key] = val
-}
-
 // persist writes the workflow state to disk atomically (temp + rename). It is a
 // no-op when Dir is empty. Callers must NOT hold w.mu (it locks internally).
 func (w *Workflow) persist() error {

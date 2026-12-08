@@ -3,7 +3,6 @@
 package diff
 
 type (
-	Preview    = DiffPreview
-	Summary    = DiffSummary
-	Summarizer = DiffSummarizer
+	Preview = DiffPreview
+	Summary = DiffSummary
 )

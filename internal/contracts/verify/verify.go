@@ -43,14 +43,6 @@ type Report struct {
 	FailOnSet bool `json:"fail_on_set,omitempty"`
 }
 
-// SetFailOn sets the fail threshold used by Failed. Set the threshold
-// through this method rather than assigning FailOn directly, so that the
-// threshold is recorded as explicitly configured.
-func (r *Report) SetFailOn(sev contracts.Severity) {
-	r.FailOn = sev
-	r.FailOnSet = true
-}
-
 // Failed reports whether any finding meets or exceeds the configured fail threshold.
 // When the threshold was never set — a zero Report, or a Report whose FailOn
 // field was assigned directly — SeverityCritical is used as the effective

@@ -38,34 +38,6 @@ type Config struct {
 // DefaultImage is used when no image is configured.
 const DefaultImage = "alpine:latest"
 
-// Available reports whether the configured backend is usable on this machine.
-func Available(cfg Config) bool {
-	switch cfg.Mode {
-	case ModeOff, "":
-		return true // host is always "available"
-	case ModeDocker:
-		_, err := exec.LookPath("docker")
-		return err == nil
-	case ModeMicrosandbox:
-		_, err := exec.LookPath("msb")
-		return err == nil
-	case ModeBwrap:
-		_, err := exec.LookPath("bwrap")
-		return err == nil
-	case ModeSeatbelt:
-		_, err := exec.LookPath("sandbox-exec")
-		return err == nil
-	case ModeOS:
-		if runtime.GOOS == "darwin" {
-			_, err := exec.LookPath("sandbox-exec")
-			return err == nil
-		}
-		_, err := exec.LookPath("bwrap")
-		return err == nil
-	}
-	return false
-}
-
 // DockerAvailable reports whether the docker binary is on PATH and the daemon
 // is reachable.
 func DockerAvailable() bool {

@@ -48,11 +48,6 @@ func AllProviders() []string {
 	return providers
 }
 
-// ProviderOfModel resolves which provider owns a model name.
-func ProviderOfModel(modelName string) string {
-	return gateway.ProviderForModel(context.Background(), modelName)
-}
-
 func canonicalProvider(provider string) string {
 	return gateway.NormalizeProviderID(provider)
 }

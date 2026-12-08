@@ -65,16 +65,6 @@ func ParseNodeKind(s string) (NodeKind, error) {
 	}
 }
 
-// ParseNodeType normalizes a graph node type.
-func ParseNodeType(s string) (NodeType, error) {
-	switch NodeType(strings.ToLower(strings.TrimSpace(s))) {
-	case NodeTypeAgent, NodeTypeTool, NodeTypeFunction, NodeTypeStart, NodeTypeEnd, NodeTypeRouter, NodeTypeQuality, NodeTypeExecution, NodeTypeOperations:
-		return NodeType(strings.ToLower(strings.TrimSpace(s))), nil
-	default:
-		return "", fmt.Errorf("graph: unknown node type %q", s)
-	}
-}
-
 // NodeSpec describes a node in an orchestration graph.
 type NodeSpec struct {
 	ID          string            `json:"id"`
@@ -229,49 +219,6 @@ func (n Node) Validate() error {
 		return fmt.Errorf("graph: node created_at is required")
 	}
 	return n.Provenance.Validate()
-}
-
-// Validate reports whether s satisfies the minimum node spec contract.
-func (s NodeSpec) Validate() error {
-	if strings.TrimSpace(s.ID) == "" {
-		return fmt.Errorf("graph: node spec ID is required")
-	}
-	if _, err := ParseNodeType(string(s.Type)); err != nil {
-		return err
-	}
-	return nil
-}
-
-// Validate reports whether s satisfies the minimum edge spec contract.
-func (s EdgeSpec) Validate() error {
-	if strings.TrimSpace(s.From) == "" {
-		return fmt.Errorf("graph: edge spec from is required")
-	}
-	if strings.TrimSpace(s.To) == "" {
-		return fmt.Errorf("graph: edge spec to is required")
-	}
-	return nil
-}
-
-// Validate reports whether s satisfies the minimum graph spec contract.
-func (s GraphSpec) Validate() error {
-	if strings.TrimSpace(s.ID) == "" {
-		return fmt.Errorf("graph: graph spec ID is required")
-	}
-	if len(s.Nodes) == 0 {
-		return fmt.Errorf("graph: graph spec must have at least one node")
-	}
-	for i, node := range s.Nodes {
-		if err := node.Validate(); err != nil {
-			return fmt.Errorf("graph: node[%d]: %w", i, err)
-		}
-	}
-	for i, edge := range s.Edges {
-		if err := edge.Validate(); err != nil {
-			return fmt.Errorf("graph: edge[%d]: %w", i, err)
-		}
-	}
-	return nil
 }
 
 // Edge is a typed, temporal relationship between two graph nodes.

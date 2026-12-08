@@ -176,8 +176,3 @@ func (hr *HealthRouter) ModelForTask(path string, primaryModel string) string {
 
 	return primaryModel
 }
-
-// DefaultTiers returns catalog-backed tiers for the default anthropic provider.
-func DefaultTiers() []ModelTier {
-	return DefaultHealthTiers("anthropic")
-}

@@ -231,14 +231,3 @@ func ShortCircuitDeny(msg string) *ShortCircuit {
 	}
 	return &ShortCircuit{msg: msg, isErr: true, err: fmt.Errorf("%s", msg)}
 }
-
-// ShortCircuitApprove stops the remaining stage chain but lets the call proceed,
-// without altering the eventual result.
-func ShortCircuitApprove() *ShortCircuit {
-	return &ShortCircuit{err: fmt.Errorf("approved by tool pipeline")}
-}
-
-// ShortCircuitResult replaces the raw stage result with msg, keeping the error flag.
-func ShortCircuitResult(msg string, isErr bool) *ShortCircuit {
-	return &ShortCircuit{msg: msg, isErr: isErr, err: fmt.Errorf("%s", msg)}
-}

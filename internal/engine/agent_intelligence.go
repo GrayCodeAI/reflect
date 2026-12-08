@@ -162,12 +162,6 @@ func (sa *SelfAwareness) ShouldDelegate(prompt string, currentScale TaskScale) b
 	return currentScale > sa.MaxComplexity
 }
 
-// DelegationPrompt generates a prompt explaining why delegation is needed.
-func (sa *SelfAwareness) DelegationPrompt(prompt string, reason string) string {
-	return "I've determined this task exceeds my current scope. Reason: " + reason +
-		"\n\nDelegating to a more capable agent with full tool access.\n\nOriginal task: " + prompt
-}
-
 func splitOnConjunctions(s string) []string {
 	// Split on " and " but not inside quotes
 	parts := strings.Split(s, " and ")
