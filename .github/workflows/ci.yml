@@ -247,7 +247,7 @@ jobs:
           check ./internal/tool 50
           check ./cmd 45
       - name: Upload coverage
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-${{ github.job }}
           path: coverage.out
@@ -370,7 +370,7 @@ jobs:
       - name: Generate API reference (HTML)
         run: .github/ci-tools/node_modules/.bin/redocly build-docs api/openapi.yaml -o api/reference.html
       - name: Upload API reference artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: api-reference
           path: api/reference.html
