@@ -314,7 +314,7 @@ func TestChatRejectsPinnedSSHWorkspace(t *testing.T) {
 		t.Fatal("local engine opened before SSH workspace validation")
 		return nil, nil
 	})
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat", strings.NewReader(`{"prompt":"continue","session_id":"remote-web","stream":true}`))
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat", strings.NewReader(`{"prompt":"continue","session_id":"remote-web"}`))
 	resp := httptest.NewRecorder()
 	srv.handleChat(resp, req)
 	if resp.Code != http.StatusConflict || !strings.Contains(resp.Body.String(), "session_workspace_mismatch") {
