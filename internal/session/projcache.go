@@ -61,7 +61,7 @@ func (c *ProjCache) pathFor(id string) (string, error) {
 		filepath.Base(id) != id || strings.ContainsAny(id, `/\`) {
 		return "", fmt.Errorf("projcache: invalid session id %q", id)
 	}
-	return filepath.Join(c.dir, id+".projcache.json"), nil
+	return filepath.Join(c.dir, idElem(id)+".projcache.json"), nil
 }
 
 // Load returns the folded state, its committed seq, and whether the row was

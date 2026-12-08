@@ -359,7 +359,7 @@ func NewWAL(sessionID string) (*WAL, error) {
 		return nil, err
 	}
 
-	path := filepath.Join(dir, sessionID+".wal")
+	path := filepath.Join(dir, idElem(sessionID)+".wal")
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) // #nosec G304 -- path built from sessionsDir()+session ID, internal session store
 	if err != nil {
 		return nil, fmt.Errorf("opening WAL: %w", err)
@@ -568,7 +568,7 @@ func loadFileSession(dir, id string) (*Session, error) {
 	if jsonlErr == nil {
 		return s, nil
 	}
-	s, legacyErr := loadLegacyJSONFile(filepath.Join(dir, id+".json"))
+	s, legacyErr := loadLegacyJSONFile(filepath.Join(dir, idElem(id)+".json"))
 	if legacyErr == nil {
 		return s, nil
 	}

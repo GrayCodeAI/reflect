@@ -30,7 +30,7 @@ func Delete(id string) error {
 	}
 	var paths []string
 	for _, suffix := range []string{".jsonl.zstd", ".jsonl", ".json"} {
-		path := filepath.Join(dir, id+suffix)
+		path := filepath.Join(dir, idElem(id)+suffix)
 		info, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue

@@ -203,7 +203,7 @@ func loadGenerationState(ctx context.Context, dir, id string) (generationState, 
 
 func readMigrationSource(dir, id string) (generationState, error) {
 	for _, suffix := range []string{".jsonl.zstd", ".jsonl", ".json"} {
-		path := filepath.Join(dir, id+suffix)
+		path := filepath.Join(dir, idElem(id)+suffix)
 		raw, err := os.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
