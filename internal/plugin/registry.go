@@ -24,6 +24,10 @@ import (
 // so a raw.githubusercontent.com URL cannot work.
 const defaultIndexURL = "https://github.com/GrayCodeAI/graycode-skills/releases/download/registry-latest/registry.json"
 
+// indexEnv overrides the skill index location with an http(s) URL or a local
+// file path, so a team can point search/trending at its own index.
+const indexEnv = "REFLECT_SKILLS_INDEX"
+
 // maxSkillSearchDepth bounds how deep discoverSkillDirs walks below the repo
 // root. graycode-skills nests skills at categories/<category>/<skill>/, which
 // is depth 3; anything deeper is almost certainly test data or a vendored
@@ -155,8 +159,12 @@ type RegistryClient struct {
 
 // NewRegistryClient creates a registry client with sensible defaults.
 func NewRegistryClient() *RegistryClient {
+	indexURL := strings.TrimSpace(os.Getenv(indexEnv))
+	if indexURL == "" {
+		indexURL = defaultIndexURL
+	}
 	return &RegistryClient{
-		IndexURL: defaultIndexURL,
+		IndexURL: indexURL,
 		CacheDir: filepath.Join(storage.CacheDir(), "skills"),
 		client:   &http.Client{Timeout: 15 * time.Second},
 	}
@@ -164,6 +172,18 @@ func NewRegistryClient() *RegistryClient {
 
 // FetchIndex downloads the registry index, using a local cache when fresh.
 func (rc *RegistryClient) FetchIndex() (*SkillIndex, error) {
+	if path, ok := localIndexPath(rc.IndexURL); ok {
+		data, err := os.ReadFile(path) // #nosec G304 -- the user chose this index file via REFLECT_SKILLS_INDEX
+		if err != nil {
+			return nil, fmt.Errorf("read skill index %s: %w", path, err)
+		}
+		var idx SkillIndex
+		if err := json.Unmarshal(data, &idx); err != nil {
+			return nil, fmt.Errorf("invalid index %s: %w", path, err)
+		}
+		return &idx, nil
+	}
+
 	_ = os.MkdirAll(rc.CacheDir, 0o750)
 	cachePath := filepath.Join(rc.CacheDir, "skills-index.json")
 
@@ -186,18 +206,18 @@ func (rc *RegistryClient) FetchIndex() (*SkillIndex, error) {
 	}())
 	if err != nil {
 		// Fall back to stale cache on network error.
-		return rc.loadCachedIndex(cachePath)
+		return rc.loadCachedIndex(cachePath, err.Error())
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return rc.loadCachedIndex(cachePath)
+		return rc.loadCachedIndex(cachePath, "HTTP "+resp.Status)
 	}
 
 	// Cap the remote index read so a hostile or misconfigured host cannot OOM us.
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxRemoteIndexBytes))
 	if err != nil {
-		return rc.loadCachedIndex(cachePath)
+		return rc.loadCachedIndex(cachePath, err.Error())
 	}
 
 	// Write cache.
@@ -210,10 +230,23 @@ func (rc *RegistryClient) FetchIndex() (*SkillIndex, error) {
 	return &idx, nil
 }
 
-func (rc *RegistryClient) loadCachedIndex(path string) (*SkillIndex, error) {
+// localIndexPath reports whether indexURL names a local file (a plain path or a
+// file:// URL) rather than an http(s) URL, and returns that path.
+func localIndexPath(indexURL string) (string, bool) {
+	if strings.HasPrefix(indexURL, "http://") || strings.HasPrefix(indexURL, "https://") {
+		return "", false
+	}
+	return strings.TrimPrefix(indexURL, "file://"), true
+}
+
+// loadCachedIndex falls back to the last downloaded index after a fetch failed
+// for the given reason.
+func (rc *RegistryClient) loadCachedIndex(path, reason string) (*SkillIndex, error) {
 	data, err := os.ReadFile(path) // #nosec G304 -- path is always cachePath, derived from the fixed internal cache directory, not user input
 	if err != nil {
-		return nil, fmt.Errorf("registry unavailable and no cache found")
+		return nil, fmt.Errorf("skill index %s is unavailable (%s) and there is no cached copy; "+
+			"install a skill directly with `reflect skills install <owner/repo>`, "+
+			"or set %s to an index URL or file", rc.IndexURL, reason, indexEnv)
 	}
 	var idx SkillIndex
 	if err := json.Unmarshal(data, &idx); err != nil {
