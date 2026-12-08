@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -33,19 +34,28 @@ func runACP(cmd *cobra.Command, _ []string) error {
 	settings := reflectconfig.LoadSettings()
 	newSession := newConfiguredReflectSessionFactory(settings, logger.New(io.Discard, logger.Error))
 
-	factory := func() (*engine.Session, error) {
-		systemPrompt, err := buildSystemPrompt()
+	factory := func(cwd string) (*engine.Session, error) {
+		plan, err := activeHarnessPlan()
+		if err != nil {
+			return nil, err
+		}
+		if plan.Choice("tools") != "tools.empty" || plan.Enabled("extensions.hooks") || plan.Enabled("extensions.commands") || plan.Enabled("extensions.skill-invocations") {
+			if tr := engine.ProjectTrust(cwd); tr.Blocked {
+				return nil, fmt.Errorf("cannot load workspace automation from untrusted folder %s (use reflect trust add)", tr.Path)
+			}
+		}
+		systemPrompt, err := buildSystemPromptWithOptions(cwd, true, true)
 		if err != nil {
 			return nil, err
 		}
 		// stdout is the JSON-RPC channel; keep logs off it.
-		return newSession(systemPrompt, "")
+		return newSession(cwd, systemPrompt, "")
 	}
 
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	srv := acp.NewServer(factory)
+	srv := acp.NewWorkspaceServer(factory)
 
 	// Mount a durable attachment store for inline image admission, gated on
 	// the resolved active model's vision support. When no deployment (or a

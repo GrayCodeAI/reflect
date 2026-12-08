@@ -8,10 +8,13 @@
 package session
 
 import (
+	"errors"
 	"path/filepath"
+	"reflect"
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/conversationarc"
+	"github.com/GrayCodeAI/reflect/internal/eventlog"
 	store "github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/types"
@@ -22,7 +25,10 @@ type Snapshot struct {
 	ID       string
 	Model    string
 	Provider string
+	WorkMode string
+	SpentUSD float64
 	Messages []types.RelayMessage
+	Events   []eventlog.WireEvent
 	Created  time.Time
 	Arc      *conversationarc.Arc
 }
@@ -37,7 +43,10 @@ func (s Snapshot) Persistent() *store.Session {
 		ID:        s.ID,
 		Model:     s.Model,
 		Provider:  s.Provider,
+		WorkMode:  s.WorkMode,
+		SpentUSD:  s.SpentUSD,
 		Messages:  store.FromRuntimeMessages(s.Messages),
+		Events:    s.Events,
 		CreatedAt: created,
 	}
 }
@@ -47,8 +56,37 @@ func (s Snapshot) Persistent() *store.Session {
 // record is authoritative; a sidecar failure must not turn a successful
 // transcript save into a failed save.
 func Save(s Snapshot) error {
-	if err := store.Save(s.Persistent()); err != nil {
+	lock, err := store.AcquireLock(s.ID)
+	if err != nil {
 		return err
+	}
+	defer lock.Release()
+	next := s.Persistent()
+	stored, err := store.Load(s.ID)
+	changed := true
+	if err == nil {
+		if err := stored.CheckWorkspace(nil); err != nil {
+			return err
+		}
+		// Update the durable record in place, preserving its writer revision,
+		// creation time, title, workspace, and any detached-agent metadata.
+		changed = stored.Model != next.Model || stored.Provider != next.Provider ||
+			(next.WorkMode != "" && stored.WorkMode != next.WorkMode) || next.SpentUSD > stored.SpentUSD ||
+			!reflect.DeepEqual(stored.Messages, next.Messages) || !reflect.DeepEqual(stored.Events, next.Events)
+		stored.Model, stored.Provider = next.Model, next.Provider
+		if next.WorkMode != "" {
+			stored.WorkMode = next.WorkMode
+		}
+		stored.SpentUSD = max(stored.SpentUSD, next.SpentUSD)
+		stored.Messages, stored.Events = next.Messages, next.Events
+		next = stored
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if changed {
+		if err := store.Save(next); err != nil {
+			return err
+		}
 	}
 	if s.Arc != nil && !s.Arc.IsEmpty() {
 		_ = s.Arc.Save(filepath.Join(storage.SessionsDir(), s.ID))

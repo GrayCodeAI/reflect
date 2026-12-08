@@ -19,8 +19,8 @@ import (
 	aiwatch "github.com/GrayCodeAI/reflect/internal/engine/io"
 	"github.com/GrayCodeAI/reflect/internal/engine/lifecycle"
 	chatfeature "github.com/GrayCodeAI/reflect/internal/features/chat"
+	sessionfeature "github.com/GrayCodeAI/reflect/internal/features/session"
 	"github.com/GrayCodeAI/reflect/internal/observability/logger"
-	"github.com/GrayCodeAI/reflect/internal/session"
 )
 
 // Print mode and session persistence functions extracted from chat.go
@@ -350,12 +350,15 @@ func saveRelaySession(id string, sess *engine.Session) {
 	if len(raw) == 0 {
 		return
 	}
-	_ = session.Save(&session.Session{
-		ID:        id,
-		Model:     sess.Model(),
-		Provider:  sess.Provider(),
-		Messages:  session.FromRuntimeMessages(raw),
-		CreatedAt: time.Now(),
+	_ = sessionfeature.Save(sessionfeature.Snapshot{
+		ID:       id,
+		Model:    sess.Model(),
+		Provider: sess.Provider(),
+		WorkMode: string(sess.WorkMode()),
+		SpentUSD: sess.SpentUSD(),
+		Messages: raw,
+		Events:   sess.JournalWire(),
+		Created:  time.Now(),
 	})
 }
 
@@ -528,6 +531,9 @@ func runRepl() error {
 func replBuiltinResponse(input string, sess *engine.Session, settings reflectconfig.Settings, sessionID string) (string, bool, error) {
 	switch strings.TrimSpace(input) {
 	case "/tools":
+		if p := mountedHarness.Load(); p != nil && p.Choice("tools") != "tools.standard" && sess != nil {
+			return formatReplacementTools(sess.Tools().Registry().PrimaryTools()), true, nil
+		}
 		return builtInToolsSummary(), true, nil
 	case "/session":
 		var b strings.Builder

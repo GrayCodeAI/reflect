@@ -1,0 +1,13 @@
+#document-preview { width: min(55rem, 94vw); max-height: 88dvh; padding: 1rem 1.25rem; border: 1px solid var(--line); border-radius: .65rem; color: inherit; background: #f9faf7; }
+#document-preview::backdrop { background: #182d2a66; }
+#document-preview h2 { margin: 0; }
+#preview-formats { color: var(--muted); }
+#document-preview .preview-actions { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+#document-preview label { display: block; margin: .8rem 0; }
+#document-preview input[type=checkbox] { width: auto; }
+#preview-status { color: var(--muted); overflow-wrap: anywhere; }
+#preview-content { max-height: 58dvh; overflow: auto; }
+#preview-content img { max-width: 100%; height: auto; }
+#preview-content pre { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+#preview-content table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+#preview-content td { border: 1px solid var(--line); padding: .3rem .55rem; white-space: pre-wrap; min-width: 2rem; overflow-wrap: anywhere; }

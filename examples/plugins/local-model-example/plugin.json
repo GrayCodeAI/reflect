@@ -1,0 +1,6 @@
+{
+  "name": "local-model-example",
+  "version": "1.0.0",
+  "description": "A local diagnostic model and its system prompt.",
+  "harness_bundle": "harness.json"
+}

@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/trust"
 )
 
@@ -390,38 +390,36 @@ func (dm *DynamicPluginManager) Get(name string) (*DynamicPlugin, bool) {
 	return dp, ok
 }
 
-// InstallFromGitHub clones a repo into the plugins directory.
+// InstallFromGitHub stages and validates a repository before publishing it.
 func (dm *DynamicPluginManager) InstallFromGitHub(repo string) error {
-	destDir := filepath.Join(storage.StateDir(), "plugins")
-	if err := os.MkdirAll(destDir, 0o750); err != nil {
-		return fmt.Errorf("create plugins dir: %w", err)
-	}
-
-	// Determine plugin name from repo (last path component)
-	repoName := filepath.Base(repo)
-	pluginDir := filepath.Join(destDir, repoName)
-
-	// Clone the repository
 	url := repo
 	if !isFullURL(repo) {
 		url = "https://github.com/" + repo + ".git"
 	}
-
-	// "--" terminates option parsing so a url is never interpreted as a git
-	// flag (defense-in-depth; isFullURL already forces an http(s):// prefix).
-	cmd := exec.CommandContext(context.Background(), "git", "clone", "--depth", "1", "--single-branch", "--", url, pluginDir) // #nosec G204 -- url is either a caller-supplied full https(s) URL (isFullURL-checked) or built from a repo slug prefixed with a fixed GitHub URL; "--" prevents flag injection
-	out, err := cmd.CombinedOutput()
+	dir, err := cloneAndInstallPlugin(url, "")
 	if err != nil {
-		return fmt.Errorf("git clone failed: %w\n%s", err, string(out))
+		return err
 	}
-
 	dm.emitEvent(PluginEvent{
 		Type:       "installed",
-		PluginName: repoName,
+		PluginName: filepath.Base(dir),
 		Timestamp:  time.Now(),
 	})
-
 	return nil
+}
+
+func cloneAndInstallPlugin(url, expectedName string) (string, error) {
+	workspace, err := os.MkdirTemp("", "reflect-plugin-clone-")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.RemoveAll(workspace) }()
+	clone := filepath.Join(workspace, "repo")
+	cmd := exec.CommandContext(context.Background(), "git", "clone", "--depth", "1", "--single-branch", "--", url, clone) // #nosec G204 -- callers resolve HTTP(S) URLs. Git options terminate before the URL.
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("git clone failed: %w\n%s", err, out)
+	}
+	return installPackage(clone, expectedName, false)
 }
 
 // Uninstall deactivates a plugin and removes it from disk.
@@ -459,7 +457,7 @@ func (dm *DynamicPluginManager) Uninstall(name string) error {
 		return fmt.Errorf("plugin %q not found on disk", name)
 	}
 
-	if err := removePluginDir(pluginPath, dm.pluginDirs); err != nil {
+	if err := removePluginDir(pluginPath, dm.pluginDirs, name); err != nil {
 		return fmt.Errorf("remove plugin directory: %w", err)
 	}
 
@@ -504,6 +502,13 @@ func (dm *DynamicPluginManager) ExecuteTool(ctx context.Context, pluginName, too
 	if dp.Process != nil {
 		return dm.executeDaemonTool(ctx, dp, toolName, input)
 	}
+	if dp.ManifestV2 != nil && dp.ManifestV2.Mode == "daemon" {
+		// Session discovery is side-effect free. Bind this request's process
+		// lifetime to the tool context once permission has been granted.
+		ctx, cancel := context.WithTimeout(ctx, pluginTool.Timeout)
+		defer cancel()
+		return dm.callInstalledDaemon(ctx, dp, toolName, input)
+	}
 
 	// Otherwise use subprocess execution (existing behavior)
 	return dm.executeSubprocessTool(ctx, dp, pluginTool, input)
@@ -531,6 +536,7 @@ func (dm *DynamicPluginManager) startDaemon(dp *DynamicPlugin) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, cmdPath) // #nosec G204 -- cmdPath is the locally installed plugin's own entrypoint binary, resolved from its manifest/directory, not external input
 	cmd.Dir = dp.Path
+	cmd.WaitDelay = time.Second
 	cmd.Env = pluginHookEnv(dp.Path, dp.Name, nil)
 
 	stdin, err := cmd.StdinPipe()
@@ -586,7 +592,15 @@ func (dm *DynamicPluginManager) executeDaemonTool(ctx context.Context, dp *Dynam
 		return "", fmt.Errorf("daemon process not running for plugin %q", dp.Plugin.Name)
 	}
 
-	request := map[string]interface{}{
+	response, err := dp.Process.Send(daemonToolRequest(toolName, input))
+	if err != nil {
+		return "", fmt.Errorf("daemon call failed: %w", err)
+	}
+	return daemonToolResult(response)
+}
+
+func daemonToolRequest(toolName string, input json.RawMessage) map[string]interface{} {
+	return map[string]interface{}{
 		"jsonrpc": "2.0",
 		"method":  "tool/call",
 		"id":      time.Now().UnixNano(),
@@ -595,12 +609,62 @@ func (dm *DynamicPluginManager) executeDaemonTool(ctx context.Context, dp *Dynam
 			"input": input,
 		},
 	}
+}
 
-	response, err := dp.Process.Send(request)
+// callInstalledDaemon speaks the same newline-delimited RPC protocol as the
+// manager's long-lived process. It only starts a child for an approved call.
+func (dm *DynamicPluginManager) callInstalledDaemon(ctx context.Context, dp *DynamicPlugin, toolName string, input json.RawMessage) (string, error) {
+	request := daemonToolRequest(toolName, input)
+	request["id"] = 1 // single request, exactly representable by every JSON decoder
+	data, err := json.Marshal(request)
 	if err != nil {
-		return "", fmt.Errorf("daemon call failed: %w", err)
+		return "", err
 	}
+	cmd := exec.CommandContext(ctx, filepath.Join(dp.Path, dp.ManifestV2.Entrypoint)) // #nosec G204 -- entrypoint of explicitly activated, scoped plugin.
+	cmd.Dir = dp.Path
+	cmd.WaitDelay = time.Second
+	cmd.Env = pluginHookEnv(dp.Path, dp.Name, nil)
+	cmd.Stdin = bytes.NewReader(append(data, '\n'))
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	// A daemon can remain alive to receive another request; this invocation
+	// owns the child and will reap it after its single response.
+	stopClose := context.AfterFunc(ctx, func() { _ = stdout.Close() })
+	defer func() {
+		stopClose()
+		_ = cmd.Process.Kill()
+		_ = stdout.Close()
+		_ = cmd.Wait()
+	}()
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(nil, maxPluginOutputBytes)
+	if !scanner.Scan() {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if err := scanner.Err(); err != nil {
+			return "", err
+		}
+		return "", errors.New("plugin daemon closed stdout without a response")
+	}
+	var response map[string]interface{}
+	decoder := json.NewDecoder(bytes.NewReader(scanner.Bytes()))
+	decoder.UseNumber()
+	if err := decoder.Decode(&response); err != nil {
+		return "", err
+	}
+	if fmt.Sprint(response["id"]) != fmt.Sprint(request["id"]) {
+		return "", errors.New("plugin daemon returned a mismatched response ID")
+	}
+	return daemonToolResult(response)
+}
 
+func daemonToolResult(response map[string]interface{}) (string, error) {
 	// Check for JSON-RPC error
 	if errObj, ok := response["error"]; ok {
 		return "", fmt.Errorf("plugin error: %v", errObj)
@@ -630,13 +694,15 @@ func (dm *DynamicPluginManager) executeSubprocessTool(ctx context.Context, dp *D
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	parts := splitCommand(tool.Command)
+	parts := tool.commandParts()
 	if len(parts) == 0 {
 		return "", fmt.Errorf("tool %q has empty command", tool.Name)
 	}
 
 	cmd := exec.CommandContext(ctx, parts[0], parts[1:]...) // #nosec G204 -- tool.Command comes from the plugin's own manifest, trusted like other plugin config
 	cmd.Dir = dp.Path
+	cmd.WaitDelay = time.Second
+	cmd.Env = pluginHookEnv(dp.Path, dp.Name, nil)
 
 	if input != nil {
 		cmd.Stdin = io.NopCloser(
@@ -648,19 +714,22 @@ func (dm *DynamicPluginManager) executeSubprocessTool(ctx context.Context, dp *D
 		)
 	}
 
-	out, err := cmd.Output()
+	var stdout, stderr cappedBuffer
+	stdout.maxBytes, stderr.maxBytes = maxPluginOutputBytes, maxPluginOutputBytes
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return "", fmt.Errorf("tool %q timed out after %s", tool.Name, timeout)
 		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			return "", fmt.Errorf("tool %q failed: %s", tool.Name, string(exitErr.Stderr))
+			return "", fmt.Errorf("tool %q failed: %s", tool.Name, stderr.String())
 		}
 		return "", fmt.Errorf("tool %q failed: %w", tool.Name, err)
 	}
 
-	return string(out), nil
+	return stdout.String(), nil
 }
 
 // setFailed marks a plugin as failed.
@@ -691,47 +760,7 @@ func (dm *DynamicPluginManager) emitEvent(event PluginEvent) {
 
 // manifestV2ToPlugin converts a ManifestV2 to a Plugin struct.
 func manifestV2ToPlugin(m *ManifestV2, path string) *Plugin {
-	p := &Plugin{
-		Name:        m.Name,
-		Version:     m.Version,
-		Description: m.Description,
-		Author:      m.Author,
-		Path:        path,
-		Manifest: &ToolManifest{
-			Name:              m.Name,
-			Version:           m.Version,
-			Description:       m.Description,
-			Author:            m.Author,
-			Permissions:       m.Permissions,
-			MinReflectVersion: m.MinReflectVersion,
-		},
-	}
-
-	for _, mt := range m.Tools {
-		timeout := time.Duration(mt.TimeoutSeconds) * time.Second
-		if timeout == 0 {
-			timeout = 30 * time.Second
-		}
-
-		command := mt.Command
-		if len(mt.Args) > 0 {
-			for _, arg := range mt.Args {
-				command += " " + arg
-			}
-		}
-
-		p.Tools = append(p.Tools, PluginTool{
-			Name:        mt.Name,
-			Description: mt.Description,
-			InputSchema: mt.InputSchema,
-			Command:     command,
-			Timeout:     timeout,
-			PluginName:  m.Name,
-		})
-	}
-
-	p.Manifest.Tools = m.Tools
-	return p
+	return manifestToPlugin(m.ToV1(), path)
 }
 
 // isFullURL checks if a string looks like a full URL.

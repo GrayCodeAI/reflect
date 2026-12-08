@@ -72,7 +72,22 @@ func slashCommandsFor(runtime *plugin.Runtime) []string {
 	static := append([]string(nil), slashCmdCache...)
 	slashCmdMutex.Unlock()
 
-	if runtime == nil {
+	if mountedHarness.Load() != nil {
+		visible := static[:0]
+		aliases := commandfeature.BuiltInAliases()
+		for _, name := range static {
+			key := name
+			if target, ok := aliases[name]; ok {
+				key = target
+			}
+			if sub, ok := subcommandRegistry.Lookup(strings.TrimPrefix(key, "/")); ok && !harnessEnabled("slash."+sub.Name()) {
+				continue
+			}
+			visible = append(visible, name)
+		}
+		static = visible
+	}
+	if runtime == nil || !harnessEnabled("extensions.commands") {
 		return static
 	}
 	seen := make(map[string]struct{}, len(static))
@@ -230,7 +245,7 @@ func (m *chatModel) handleCommand(text string) (tea.Model, tea.Cmd) {
 	}
 
 	// Namespaced skill invocation: /vendor:skill-name [args...]
-	if resolved.Namespaced {
+	if resolved.Namespaced && harnessEnabled("extensions.skill-invocations") {
 		return m.handleNamespacedSkill(cmd, text)
 	}
 
@@ -240,13 +255,17 @@ func (m *chatModel) handleCommand(text string) (tea.Model, tea.Cmd) {
 	// If the registry has a handler, dispatch and return.
 	if resolved.IsSlash {
 		if sub, ok := subcommandRegistry.Lookup(resolved.Name); ok {
+			if !harnessEnabled("slash." + sub.Name()) {
+				m.messages = append(m.messages, displayMsg{role: "error", content: "Command disabled by harness profile: " + cmd})
+				return m, nil
+			}
 			args := parts[1:]
 			return sub.Handle(m, args, text)
 		}
 	}
 
 	// Fallback: plugin commands and unknown-command error.
-	if strings.HasPrefix(cmd, "/") && m.pluginRuntime != nil && m.pluginRuntime.IsCommand(cmd[1:]) {
+	if strings.HasPrefix(cmd, "/") && harnessEnabled("extensions.commands") && m.pluginRuntime != nil && m.pluginRuntime.IsCommand(cmd[1:]) {
 		out, err := m.pluginRuntime.ExecuteCommand(cmd[1:], parts[1:])
 		if err != nil {
 			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})

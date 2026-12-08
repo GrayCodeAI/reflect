@@ -3,6 +3,7 @@ package terminal
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -49,13 +50,15 @@ type Terminal struct {
 	cmd    *exec.Cmd
 	device *ptyDevice
 
-	mu       sync.Mutex
-	cond     *sync.Cond
-	buf      bytes.Buffer
-	closed   bool
-	alive    bool
-	readDone bool
-	exitCode int
+	mu         sync.Mutex
+	cond       *sync.Cond
+	buf        bytes.Buffer
+	transcript bytes.Buffer
+	truncated  bool
+	closed     bool
+	alive      bool
+	readDone   bool
+	exitCode   int
 }
 
 // Send writes user input to the terminal PTY.
@@ -115,6 +118,13 @@ func (t *Terminal) Read(maxBytes int, timeout time.Duration) (string, bool, erro
 	return string(out), t.alive, nil
 }
 
+// Transcript returns the most recent 64 KiB without draining agent reads.
+func (t *Terminal) Transcript() (text string, truncated bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.transcript.String(), t.truncated
+}
+
 // Resize resizes the terminal PTY window.
 func (t *Terminal) Resize(rows, cols int) error {
 	t.mu.Lock()
@@ -134,13 +144,14 @@ func (t *Terminal) Kill() error {
 		return nil
 	}
 	t.closed = true
+	running := t.alive
 	t.alive = false
 	t.mu.Unlock()
 
 	if t.device != nil {
 		_ = t.device.Close()
 	}
-	if t.cmd != nil && t.cmd.Process != nil {
+	if running && t.cmd != nil && t.cmd.Process != nil {
 		_ = killProcessTree(t.cmd.Process)
 	}
 
@@ -169,9 +180,10 @@ func (t *Terminal) Info() *TerminalInfo {
 
 // Store coordinates and persists active PTY terminals.
 type Store struct {
+	lifetime  context.Context
 	mu        sync.RWMutex
 	terminals map[string]*Terminal
-	nextSeq   int
+	closed    bool
 }
 
 // NewStore creates a new TerminalStore.
@@ -179,6 +191,15 @@ func NewStore() *Store {
 	return &Store{
 		terminals: make(map[string]*Terminal),
 	}
+}
+
+// NewHostStore gives explicitly created persistent PTYs the host lifetime.
+// Short-lived tool contexts still control admission, while CloseSession,
+// Close, and the host context dispose the processes.
+func NewHostStore(lifetime context.Context) *Store {
+	s := NewStore()
+	s.lifetime = lifetime
+	return s
 }
 
 // Global default store instance
@@ -218,11 +239,15 @@ func (s *Store) Create(ctx context.Context, sessionID, cwd, command string, rows
 		}
 	}
 
+	processContext := ctx
+	if s.lifetime != nil {
+		processContext = s.lifetime
+	}
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, "powershell.exe", "-Command", command) // #nosec G204 -- subprocess execution of shell command is the primary responsibility of terminal package
+		cmd = exec.CommandContext(processContext, "powershell.exe", "-Command", command) // #nosec G204 -- subprocess execution of shell command is the primary responsibility of terminal package
 	} else {
-		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", command) // #nosec G204 -- subprocess execution of shell command is the primary responsibility of terminal package
+		cmd = exec.CommandContext(processContext, "/bin/sh", "-c", command) // #nosec G204 -- subprocess execution of shell command is the primary responsibility of terminal package
 	}
 	cmd.Dir = cwd
 	// Never hand provider API keys to a terminal child process. The agent can
@@ -230,14 +255,22 @@ func (s *Store) Create(ctx context.Context, sessionID, cwd, command string, rows
 	// from the inherited environment.
 	cmd.Env = env.SubprocessEnv()
 
+	// Serialize process creation with closing this store. No PTY may start
+	// after its owning daemon has released its resources.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, ErrTerminalClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	device, err := startPTY(cmd, rows, cols)
 	if err != nil {
 		return nil, fmt.Errorf("terminal: pty spawn failed: %w", err)
 	}
 
-	s.mu.Lock()
-	s.nextSeq++
-	termID := fmt.Sprintf("terminal-%d", s.nextSeq)
+	termID := "terminal-" + rand.Text()
 
 	t := &Terminal{
 		ID:        termID,
@@ -251,7 +284,6 @@ func (s *Store) Create(ctx context.Context, sessionID, cwd, command string, rows
 	}
 	t.cond = sync.NewCond(&t.mu)
 	s.terminals[termID] = t
-	s.mu.Unlock()
 
 	// 1. Background output reader
 	go func() {
@@ -266,6 +298,11 @@ func (s *Store) Create(ctx context.Context, sessionID, cwd, command string, rows
 					_ = t.buf.Next(drop)
 				}
 				t.buf.Write(buf[:n])
+				if excess := t.transcript.Len() + n - DefaultReadCap; excess > 0 {
+					t.transcript.Next(excess)
+					t.truncated = true
+				}
+				t.transcript.Write(buf[:n])
 				t.cond.Broadcast()
 				t.mu.Unlock()
 			}
@@ -310,7 +347,7 @@ func (s *Store) Get(sessionID, id string) (*Terminal, error) {
 	if !ok {
 		return nil, ErrTerminalNotFound
 	}
-	if sessionID != "" && t.SessionID != sessionID {
+	if sessionID == "" || t.SessionID != sessionID {
 		return nil, fmt.Errorf("%w (session %s cannot access terminal owned by %s)",
 			ErrUnauthorizedSession, sessionID, t.SessionID)
 	}
@@ -324,7 +361,7 @@ func (s *Store) List(sessionID string) []*TerminalInfo {
 
 	var list []*TerminalInfo
 	for _, t := range s.terminals {
-		if sessionID == "" || t.SessionID == sessionID {
+		if sessionID != "" && t.SessionID == sessionID {
 			list = append(list, t.Info())
 		}
 	}
@@ -363,6 +400,18 @@ func (s *Store) CloseSession(sessionID string) {
 	s.mu.Unlock()
 
 	for _, t := range toClose {
+		_ = t.Kill()
+	}
+}
+
+// Close terminates every terminal in this store and prevents new processes.
+func (s *Store) Close() {
+	s.mu.Lock()
+	s.closed = true
+	terms := s.terminals
+	s.terminals = make(map[string]*Terminal)
+	s.mu.Unlock()
+	for _, t := range terms {
 		_ = t.Kill()
 	}
 }

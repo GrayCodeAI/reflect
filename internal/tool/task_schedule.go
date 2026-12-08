@@ -2,6 +2,7 @@ package tool
 
 import (
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 )
@@ -133,11 +134,35 @@ func (s *TaskStore) Schedule() (TaskSchedule, error) {
 func cloneScheduledTask(task *Task) *Task {
 	cloned := *task
 	cloned.Dependencies = append([]TaskDependency(nil), task.Dependencies...)
-	if task.Metadata != nil {
-		cloned.Metadata = make(map[string]any, len(task.Metadata))
-		for key, value := range task.Metadata {
-			cloned.Metadata[key] = value
-		}
-	}
+	cloned.Metadata = cloneTaskValues(task.Metadata)
+	cloned.Checkpoint = cloneTaskValues(task.Checkpoint)
 	return &cloned
+}
+
+// Task inputs and checkpoints are JSON values. Clone nested containers before
+// returning snapshots to a sibling or appending them to an immutable journal.
+func cloneTaskValues(values map[string]any) map[string]any {
+	if values == nil {
+		return nil
+	}
+	out := maps.Clone(values)
+	for k, v := range out {
+		out[k] = cloneTaskValue(v)
+	}
+	return out
+}
+
+func cloneTaskValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		return cloneTaskValues(x)
+	case []any:
+		y := make([]any, len(x))
+		for i, w := range x {
+			y[i] = cloneTaskValue(w)
+		}
+		return y
+	default:
+		return v
+	}
 }

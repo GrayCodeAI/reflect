@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -28,7 +29,7 @@ func (s *Session) WireAgentTool() {
 	// SpawnController.Spawn uses spawnSubAgentRequest; the tool AgentSpawnFn
 	// remains the thin adapter so AgentTool/MultiAgent keep working.
 	s.Tools().SetAgentSpawnFn(func(ctx context.Context, req agentcontracts.SpawnRequest) (agentcontracts.SpawnResult, error) {
-		return s.spawnSubAgentRequest(ctx, req, 0)
+		return s.spawnSubAgentRequest(ctx, req, s.agentDepth)
 	})
 }
 
@@ -49,18 +50,8 @@ func (s *Session) spawnSubAgentRequest(ctx context.Context, req agentcontracts.S
 	mode := mapContractsType(norm.SubagentType)
 	start := time.Now()
 
-	// Emit subagent.descriptor and tool-workflow.agent-start to the journal.
+	// Record attempted delegation even when its preset or workspace is invalid.
 	if j := s.Persistence().Journal(); j != nil {
-		j.AppendSubagentDescriptorFull(eventlog.SubagentDescriptorFact{
-			Name:          string(norm.SubagentType),
-			Agent:         string(mode),
-			Depth:         depth,
-			Mode:          "one-shot",
-			Provider:      "reflect",
-			Label:         truncateSummary(norm.Prompt, 200),
-			AgentProvider: s.ChatLLM().Provider(),
-			AgentModel:    s.ChatLLM().Model(),
-		})
 		j.AppendToolWorkflowAgentStart(string(norm.SubagentType))
 	}
 
@@ -152,11 +143,18 @@ func mapContractsType(t agentcontracts.SubagentType) engagent.SubAgentMode {
 
 // spawnSubAgent creates a sub-agent with the given mode and depth tracking.
 // Returns (output, worktreePath, error).
-func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normalized, mode engagent.SubAgentMode, depth int) (string, string, error) {
+func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normalized, mode engagent.SubAgentMode, depth int) (output string, worktree string, runErr error) {
 	if depth >= engagent.MaxAgentDepth {
 		return "", "", fmt.Errorf("max agent depth %d exceeded", engagent.MaxAgentDepth)
 	}
 
+	persona, err := s.resolvePersona(ctx, norm.Persona)
+	if err != nil {
+		return "", "", err
+	}
+	if persona.Close != nil {
+		defer func() { runErr = errors.Join(runErr, persona.Close()) }()
+	}
 	maxTurns := engagent.DefaultTurnsForMode(mode)
 	if mode == engagent.SubAgentExplore && norm.Thoroughness != "" {
 		maxTurns = engagent.ThoroughnessTurns(engagent.ExploreThoroughness(norm.Thoroughness))
@@ -167,15 +165,29 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 		model = norm.Model
 	}
 	registry := s.resolveSubAgentTools(mode)
+	parentReadOnly := s.WorkMode() == WorkModePlan || s.WorkMode() == WorkModeReview
+	if norm.Persona != "" || mode == engagent.SubAgentGeneral {
+		registry = persona.filter(registry)
+	}
 
 	// Emit agent.preset.selected when the model is resolved based on
 	// the sub-agent mode preset (DSH agent.preset.selected seam).
-	if j := s.Persistence().Journal(); j != nil && norm.Model == "" {
-		j.AppendAgentPresetSelected(string(mode))
+	if j := s.Persistence().Journal(); j != nil {
+		if persona.Preset != "" {
+			j.AppendAgentPresetSelected(persona.Preset)
+		} else if norm.Model == "" {
+			j.AppendAgentPresetSelected(string(mode))
+		}
 	}
 
 	// Capability mode can further restrict tools beyond profile defaults.
-	if norm.CapabilityMode == agentcontracts.CapReadOnly {
+	switch norm.CapabilityMode {
+	case agentcontracts.CapReadWrite:
+		registry = registry.Filter([]string{"Glob", "Grep", "Read", "LS", "Write", "Edit", "MultiEdit"})
+	case agentcontracts.CapExecute, agentcontracts.CapReadOnly:
+		registry = registry.Filter(engagent.ExploreTools)
+	}
+	if persona.ReadOnly || parentReadOnly {
 		registry = registry.Filter(engagent.ExploreTools)
 	}
 
@@ -191,7 +203,20 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 		subSystemPrompt = planSystemPrefix + "\n\n" + subSystemPrompt
 	}
 
-	sub := s.SubSession(model, subSystemPrompt, registry)
+	if norm.Persona != "" {
+		if base := s.operatorPrompt(); base != nil {
+			subSystemPrompt = *base + "\n\n" + subSystemPrompt
+		}
+		subSystemPrompt += "\n\n" + persona.Prompt
+	}
+	sub, err := s.subSession(model, subSystemPrompt, registry, persona)
+	if err != nil {
+		return "", "", err
+	}
+	sub.agentDepth = depth + 1
+	if norm.Persona != "" {
+		sub.SetFixedSystemPrompt(subSystemPrompt)
+	}
 	// Attribute the child's usage-ledger records to this helper identity
 	// (per-helper cost reporting); the mission id was inherited in SubSession.
 	sub.SetUsageAttribution(UsageAttribution{
@@ -200,13 +225,16 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 	})
 	sub.PermSvc().SetPermissionFn(s.PermSvc().PermissionFn())
 	// Explore/plan: hard read-only bash allowlist (in addition to tool filter).
-	if engagent.IsReadOnlyMode(mode) || norm.CapabilityMode == agentcontracts.CapReadOnly {
+	if persona.ReadOnly || parentReadOnly || s.Tools().ReadOnlyBash() || engagent.IsReadOnlyMode(mode) || norm.CapabilityMode == agentcontracts.CapReadOnly {
 		sub.Tools().SetReadOnlyBash(true)
 	}
 	// A child receives an independent snapshot of the parent's policy. This
 	// prevents parent mutations from changing an in-flight child and prevents
 	// child defaults from silently widening the parent's permissions.
 	sub.PermSvc().ApplyPolicySnapshot(s.PermSvc().PolicySnapshot())
+	s.perms.mu.RLock()
+	sub.PermSvc().SetExtChain(s.perms.extChain)
+	s.perms.mu.RUnlock()
 	// DSH 2.4: Pin child approval policy to never (deny interactive asks deterministically).
 	sub.PermSvc().SetAskUserFn(func(question string) (string, error) {
 		return "", fmt.Errorf("subagent cannot prompt user for interactive input")
@@ -217,7 +245,7 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 		}
 	})
 	if s.LifecycleSvc() != nil {
-		s.LifecycleSvc().Limits().SetMaxTurns(maxTurns)
+		sub.life.limits = s.LifecycleSvc().Limits().Child(maxTurns)
 	}
 
 	var (
@@ -225,8 +253,18 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 		cleanup func()
 	)
 	workDir := norm.CWD
+	if workDir != "" {
+		workDir, err = tool.ChildDirectory(ctx, s.WorkingDir(), s.PermSvc().AllowedDirs(), workDir)
+		if err != nil {
+			return "", "", err
+		}
+	}
 	if norm.Isolation == agentcontracts.IsoWorktree {
-		repoDir, wdErr := os.Getwd()
+		repoDir := s.WorkingDir()
+		var wdErr error
+		if repoDir == "" {
+			repoDir, wdErr = os.Getwd()
+		}
 		if wdErr != nil {
 			return "", "", fmt.Errorf("worktree isolation: resolve cwd: %w", wdErr)
 		}
@@ -259,11 +297,23 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 			prompt = fmt.Sprintf("Resume prior subagent %s.\n\n%s", norm.ResumeFrom, prompt)
 		}
 	}
+	if j := s.Persistence().Journal(); j != nil {
+		j.AppendSubagentDescriptorFull(eventlog.SubagentDescriptorFact{
+			Name:          string(norm.SubagentType),
+			Agent:         string(mode),
+			Depth:         depth,
+			Mode:          "one-shot",
+			Provider:      "reflect",
+			Label:         truncateSummary(norm.Prompt, 200),
+			AgentProvider: sub.Provider(),
+			AgentModel:    sub.Model(),
+		})
+	}
 	sub.AddUser(prompt)
 
 	// Propagate parent agent spawn so nested agents work, and share bg manager.
 	sub.Tools().SetAgentSpawnFn(func(ctx context.Context, req agentcontracts.SpawnRequest) (agentcontracts.SpawnResult, error) {
-		return s.spawnSubAgentRequest(ctx, req, depth+1)
+		return sub.spawnSubAgentRequest(ctx, req, depth+1)
 	})
 	if bm := s.ensureBackgroundManager(); bm != nil && sub.Tools() != nil {
 		sub.Tools().WithBackgroundManager(bm)
@@ -275,15 +325,16 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 	}
 
 	var b strings.Builder
+	var streamErr error
 	for ev := range ch {
 		switch ev.Type {
 		case "content":
 			b.WriteString(ev.Content)
 		case "error":
-			return b.String(), wtPath, nil
+			streamErr = errors.New(ev.Content)
 		}
 	}
-	return b.String(), wtPath, nil
+	return b.String(), wtPath, streamErr
 }
 
 const planSystemPrefix = "You are a planning sub-agent. Produce an ordered, actionable plan. " +

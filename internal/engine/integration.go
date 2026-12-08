@@ -387,7 +387,9 @@ func (p *IntegrationPipeline) PostResponse(response string, messages []types.Rel
 	result.QualityScore = scored.Score
 
 	// 3. Detect file mentions
-	result.MentionedFiles = p.FileMentionDetector.DetectMentions(result.FormattedResponse)
+	if p.FileMentionDetector != nil {
+		result.MentionedFiles = p.FileMentionDetector.DetectMentions(result.FormattedResponse)
+	}
 
 	// 4. Redact secrets from output (reflect's patterns + the token engine's patterns)
 	result.FormattedResponse = p.OutputRedactor.Redact(result.FormattedResponse)
@@ -470,7 +472,7 @@ func (p *IntegrationPipeline) PostToolExecution(toolName string, args map[string
 	}
 
 	// 4. Attempt error recovery if the tool failed
-	if err != nil {
+	if err != nil && p.ErrorRecovery != nil {
 		recoveryCtx := &errs.RecoveryContext{
 			Error:        err,
 			ErrorMsg:     err.Error(),

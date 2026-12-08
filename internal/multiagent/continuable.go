@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -14,7 +12,6 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
 	"github.com/GrayCodeAI/reflect/internal/session"
-	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/google/uuid"
 )
 
@@ -426,25 +423,14 @@ func (cm *ContinuableManager) ListChildren(parentSessionID string) ([]*session.S
 		return nil, ErrMissingParentSession
 	}
 
-	dir := storage.SessionsDir()
-	entries, err := os.ReadDir(dir)
+	entries, err := session.List()
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
 		return nil, err
 	}
 
 	var children []*session.Session
 	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".jsonl") && !strings.HasSuffix(e.Name(), ".json") {
-			continue
-		}
-		name := strings.TrimSuffix(strings.TrimSuffix(e.Name(), ".jsonl"), ".json")
-		if !session.ValidID(name) {
-			continue
-		}
-		s, err := session.Load(name)
+		s, err := session.Load(e.ID)
 		if err == nil && s != nil && s.ParentSessionID == parentSessionID {
 			children = append(children, s)
 		}
@@ -489,8 +475,5 @@ func (cm *ContinuableManager) Dispose(childID string) {
 }
 
 func (cm *ContinuableManager) deletePersistedSession(id string) error {
-	dir := storage.SessionsDir()
-	_ = os.Remove(filepath.Join(dir, id+".jsonl"))
-	_ = os.Remove(filepath.Join(dir, id+".json"))
-	return nil
+	return session.Delete(id)
 }

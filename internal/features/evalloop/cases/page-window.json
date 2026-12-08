@@ -1,0 +1,57 @@
+{
+  "id": "page-window",
+  "prompt": "Fix PageWindow in window.go. Return up to limit items starting at offset. Clamp negative offsets to zero. Return an empty slice for a nonpositive limit or an offset beyond the last item.",
+  "file": "window.go",
+  "source": "package main\n\ntype Page struct {\n\tItems []string\n\tOffset int\n\tLimit int\n}\n\nfunc PageWindow(p Page) []string {\n\treturn p.Items[p.Offset:p.Offset+p.Limit]\n}\n",
+  "function": "PageWindow",
+  "inputs": [
+    {
+      "Items": [
+        "a",
+        "b",
+        "c"
+      ],
+      "Offset": 1,
+      "Limit": 1
+    },
+    {
+      "Items": [
+        "a",
+        "b"
+      ],
+      "Offset": -3,
+      "Limit": 4
+    },
+    {
+      "Items": [
+        "a"
+      ],
+      "Offset": 3,
+      "Limit": 2
+    },
+    {
+      "Items": [
+        "a"
+      ],
+      "Offset": 0,
+      "Limit": -1
+    },
+    {
+      "Items": [],
+      "Offset": 0,
+      "Limit": 4
+    }
+  ],
+  "expected": [
+    [
+      "b"
+    ],
+    [
+      "a",
+      "b"
+    ],
+    [],
+    [],
+    []
+  ]
+}

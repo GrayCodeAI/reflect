@@ -3,6 +3,7 @@ package terminal
 import (
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -147,4 +148,40 @@ func TestTerminal_ResizeAndSend(t *testing.T) {
 	if !strings.Contains(out, "ping_term") {
 		t.Errorf("expected echoed input ping_term, got %q", out)
 	}
+}
+
+func TestTranscriptTailLifetimeAndUniqueIDs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX output fixture")
+	}
+	store := NewStore()
+	defer store.Close()
+	// awk only writes deterministic fixture bytes to its own PTY.
+	a, err := store.Create(t.Context(), "first", t.TempDir(), `awk 'BEGIN {for (i=0;i<70000;i++) printf "a"; printf "END"}'`, 24, 80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := store.Create(t.Context(), "second", t.TempDir(), "true", 24, 80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ID == b.ID {
+		t.Fatal("sessions share a terminal ID")
+	}
+	until := time.Now().Add(3 * time.Second)
+	for time.Now().Before(until) {
+		output, truncated := a.Transcript()
+		if strings.HasSuffix(output, "END") {
+			if !truncated || len(output) != DefaultReadCap {
+				t.Fatalf("unbounded transcript (%d bytes, truncated=%t)", len(output), truncated)
+			}
+			model, _, err := a.Read(DefaultReadCap, 0)
+			if err != nil || len(model) != DefaultReadCap {
+				t.Fatal("transcript drained agent bytes", len(model), err)
+			}
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("terminal fixture produced no transcript")
 }

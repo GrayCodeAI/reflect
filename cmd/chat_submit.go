@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"fmt"
 	"math/rand"
 	"os"
@@ -13,7 +12,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/engine/streaming"
 	"github.com/GrayCodeAI/reflect/internal/features/shellmode"
@@ -81,7 +79,7 @@ func (m chatModel) submitUserMessage() (chatModel, tea.Cmd) {
 		}
 		return m, cmd
 	}
-	if setup := reflectconfig.EvaluateSetupCached(context.Background()); setup.NeedsSetup {
+	if setup := activeModelSetup(); setup.NeedsSetup {
 		hint := setup.Hint
 		if hint == "" {
 			hint = "Complete setup in /config (keychain + model)."

@@ -42,9 +42,8 @@ var pluginActivateCmd = &cobra.Command{
 	Short: "Activate a discovered plugin",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		dm := getDynamicManager()
 		name := args[0]
-		if err := dm.Activate(name); err != nil {
+		if err := plugin.SetInstalledEnabled("", name, true); err != nil {
 			return fmt.Errorf("activate plugin %q: %w", name, err)
 		}
 		cmd.Printf("%s\n", auditTint("Plugin "+name+" activated.", doneGreen))
@@ -57,9 +56,8 @@ var pluginDeactivateCmd = &cobra.Command{
 	Short: "Deactivate an active plugin",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		dm := getDynamicManager()
 		name := args[0]
-		if err := dm.Deactivate(name); err != nil {
+		if err := plugin.SetInstalledEnabled("", name, false); err != nil {
 			return fmt.Errorf("deactivate plugin %q: %w", name, err)
 		}
 		cmd.Printf("%s\n", auditTint("Plugin "+name+" deactivated.", textPrimary))
@@ -72,9 +70,8 @@ var pluginReloadCmd = &cobra.Command{
 	Short: "Reload a plugin (deactivate then activate)",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		dm := getDynamicManager()
 		name := args[0]
-		if err := dm.Reload(name); err != nil {
+		if err := plugin.SetInstalledEnabled("", name, true); err != nil {
 			return fmt.Errorf("reload plugin %q: %w", name, err)
 		}
 		cmd.Printf("%s\n", auditTint("Plugin "+name+" reloaded.", textPrimary))
@@ -86,8 +83,10 @@ var pluginStatusCmd = &cobra.Command{
 	Use:   "status",
 	Short: "Show all plugins with their state",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		dm := getDynamicManager()
-		statuses := dm.Status()
+		statuses, err := plugin.InstalledStatus("")
+		if err != nil {
+			return err
+		}
 
 		if len(statuses) == 0 {
 			cmd.Println(auditTint("No plugins discovered. Run 'reflect plugin install' to add plugins.", textMuted))
@@ -428,7 +427,7 @@ var pluginMarketplaceListCmd = &cobra.Command{
 		prog.Done()
 		if len(entries) == 0 {
 			cmd.Println(auditTint("No marketplace plugins found.", textMuted))
-			cmd.Println(auditTint("Add a source: reflect plugin marketplace add <name> <index-url>", textMuted))
+			cmd.Println(auditTint("Add a source: reflect plugin marketplace add <name> <index-url-or-path>", textMuted))
 			return nil
 		}
 		rows := make([][]string, 0, len(entries))
@@ -476,8 +475,8 @@ var pluginMarketplaceInstallCmd = &cobra.Command{
 }
 
 var pluginMarketplaceAddCmd = &cobra.Command{
-	Use:   "add <name> <index-url>",
-	Short: "Add a marketplace source (JSON index URL)",
+	Use:   "add <name> <index-url-or-path>",
+	Short: "Add a marketplace source (JSON index URL or local path)",
 	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := plugin.AddSource(args[0], args[1]); err != nil {
@@ -541,6 +540,7 @@ func init() {
 	pluginStatusCmd.Flags().Bool("json", false, "output as JSON")
 	pluginListCmd.Flags().BoolVar(&pluginListJSON, "json", false, "output plugins as JSON")
 
+	pluginMarketplaceCmd.AddCommand(newPluginMarketplaceGenerateCmd())
 	pluginMarketplaceCmd.AddCommand(pluginMarketplaceListCmd)
 	pluginMarketplaceCmd.AddCommand(pluginMarketplaceInstallCmd)
 	pluginMarketplaceCmd.AddCommand(pluginMarketplaceAddCmd)

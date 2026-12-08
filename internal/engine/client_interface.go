@@ -47,7 +47,7 @@ func clientNativeCompaction(client ChatClient, ctx context.Context, provider, mo
 // call site sees the mock (Phase 7 migration).
 func (s *Session) SetTestClient(c ChatClient) {
 	if s.llm != nil {
-		s.llm.Reattach(c, s.llm.Provider())
+		s.ReattachTransport(c, s.llm.Provider(), s.llm.DeploymentRouting())
 	}
 }
 

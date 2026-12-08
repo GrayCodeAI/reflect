@@ -211,7 +211,16 @@ func init() {
 		description: "show the current task list",
 		usage:       "",
 		handler: func(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
-			tasks := tool.GetTaskStore().List()
+			store := tool.GetTaskStore()
+			if m.session != nil {
+				var err error
+				store, err = m.session.SessionTasks()
+				if err != nil {
+					m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
+					return m, nil
+				}
+			}
+			tasks := store.List()
 			if len(tasks) == 0 {
 				m.messages = append(m.messages, displayMsg{role: "system", content: "No tasks."})
 				return m, nil
@@ -506,26 +515,20 @@ func init() {
 		},
 	})
 
-	// /plugins — list installed plugins
+	// /plugins — installed packages and the current invocation's services.
 	subcommandRegistry.Register(&delegatingCommand{
 		name:        "plugins",
-		description: "list installed plugins",
-		usage:       "",
-		handler: func(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
-			m.messages = append(m.messages, displayMsg{role: "system", content: pluginsSummary(m.pluginRuntime)})
-			return m, nil
-		},
+		description: "list installed plugins and manage live services",
+		usage:       "[services | realms | reload ID | unload ID]",
+		handler:     handlePluginServices,
 	})
 
 	// /plugin — alias for /plugins
 	subcommandRegistry.Register(&delegatingCommand{
 		name:        "plugin",
 		description: "list installed plugins (alias for /plugins)",
-		usage:       "",
-		handler: func(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
-			m.messages = append(m.messages, displayMsg{role: "system", content: pluginsSummary(m.pluginRuntime)})
-			return m, nil
-		},
+		usage:       "[services | realms | reload ID | unload ID]",
+		handler:     handlePluginServices,
 	})
 
 	// /upgrade — check for updates
@@ -807,7 +810,13 @@ func init() {
 		usage:       "",
 		handler: func(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
 			if m.pluginRuntime != nil {
-				_ = m.pluginRuntime.LoadAll()
+				if err := m.pluginRuntime.LoadComponents("", installedRuntimeComponents()); err != nil {
+					m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
+					return m, nil
+				}
+				if m.session != nil && harnessEnabled("extensions.hooks") {
+					m.session.SetPluginHooks(m.pluginRuntime.LifecycleHooks())
+				}
 			}
 			// Invalidate slash suggestion cache: plugins may register new slash commands
 			m.invalidateSlashSugCache()

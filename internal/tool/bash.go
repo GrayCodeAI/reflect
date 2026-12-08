@@ -155,12 +155,26 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 	return w.buf.Write(p)
 }
 
-type BashTool struct{}
+type ShellProvider func(ctx context.Context, workspace, command string) (string, error)
 
-func (BashTool) Name() string        { return "Bash" }
-func (BashTool) RiskLevel() string   { return "high" }
-func (BashTool) Aliases() []string   { return []string{"bash"} }
-func (BashTool) Description() string { return "Run a shell command." }
+// BashTool dispatches after shell policy checks. A host may supply a workspace
+// shell or an explicit sandbox. Existing sandbox settings take precedence.
+type BashTool struct {
+	Backend ShellProvider
+	Sandbox sandbox.Config
+	// IsolatedRemote describes a per-call filesystem separate from the host.
+	IsolatedRemote bool
+}
+
+func (BashTool) Name() string      { return "Bash" }
+func (BashTool) RiskLevel() string { return "high" }
+func (BashTool) Aliases() []string { return []string{"bash"} }
+func (b BashTool) Description() string {
+	if b.IsolatedRemote {
+		return "Run Bash in a fresh remote sandbox. The local workspace is unavailable and files last for this call only."
+	}
+	return "Run a shell command."
+}
 
 // Schema returns the typed input schema for Bash. Both Parameters() and the
 // validator read from this single source of truth, so they cannot diverge.
@@ -343,7 +357,7 @@ func IsSafeGitCommit(command string) bool {
 	return !strings.Contains(msg, "$(") && !strings.Contains(msg, "`") && !strings.Contains(msg, "${")
 }
 
-func (BashTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
+func (b BashTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
 	var p struct {
 		Command         string `json:"command"`
 		Timeout         int    `json:"timeout"`
@@ -381,13 +395,19 @@ func (BashTool) Execute(ctx context.Context, input json.RawMessage) (string, err
 	if s := config.LoadSettings(); s.Sandbox != "" {
 		sbCfg.Mode = sandbox.NormalizeMode(s.Sandbox)
 	}
+	if !sandbox.Enabled(sbCfg) && sandbox.Enabled(b.Sandbox) {
+		sbCfg = b.Sandbox
+	}
 	if sbCfg.Image == "" {
 		sbCfg.Image = sandbox.DefaultImage
 	}
-	if sandbox.Enabled(sbCfg) && p.RunInBackground {
-		return "", fmt.Errorf("background commands are unavailable while sandboxing is enabled; run the command in the foreground")
+	if b.IsolatedRemote && sandbox.Enabled(sbCfg) {
+		return "", fmt.Errorf("remote shell cannot run while a local sandbox is required")
 	}
-	if sandbox.Enabled(sbCfg) {
+	if (sandbox.Enabled(sbCfg) || b.Backend != nil) && p.RunInBackground {
+		return "", fmt.Errorf("background commands are unavailable with a sandbox or custom shell backend; run the command in the foreground")
+	}
+	if sandbox.Enabled(sbCfg) || b.Backend != nil {
 		workdir := ""
 		if tc := GetToolContext(ctx); tc != nil {
 			workdir = tc.WorkingDir
@@ -396,7 +416,13 @@ func (BashTool) Execute(ctx context.Context, input json.RawMessage) (string, err
 			workdir, _ = os.Getwd()
 		}
 		// Match host Bash semantics even when the sandbox transport uses sh.
-		out, err := sandbox.Run(ctx, sbCfg, workdir, bashSandboxCommand(p.Command))
+		var out string
+		var err error
+		if sandbox.Enabled(sbCfg) {
+			out, err = sandbox.Run(ctx, sbCfg, workdir, bashSandboxCommand(p.Command))
+		} else {
+			out, err = b.Backend(ctx, workdir, p.Command)
+		}
 		result := strings.TrimSpace(out)
 		result = TruncateOutput(result)
 		return bashExecutionResult(ctx, result, err)

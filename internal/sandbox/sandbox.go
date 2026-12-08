@@ -134,6 +134,7 @@ func Run(ctx context.Context, cfg Config, workdir, command string) (string, erro
 			"--dev", "/dev",
 			"--proc", "/proc",
 			"--unshare-net",
+			"--chdir", workdir,
 			"sh", "-c", command,
 		}
 		out, err := exec.CommandContext(ctx, "bwrap", args...).CombinedOutput() // #nosec G204
@@ -144,7 +145,9 @@ func Run(ctx context.Context, cfg Config, workdir, command string) (string, erro
 		}
 		profile := `(version 1)(allow default)(deny network*)`
 		args := []string{"-p", profile, "sh", "-c", command}
-		out, err := exec.CommandContext(ctx, "sandbox-exec", args...).CombinedOutput() // #nosec G204
+		cmd := exec.CommandContext(ctx, "sandbox-exec", args...) // #nosec G204 -- fixed system utility
+		cmd.Dir = workdir
+		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
 	return "", fmt.Errorf("sandbox: unknown mode %q", cfg.Mode)

@@ -39,7 +39,7 @@ func TestRecordStreamUsageStampsAttribution(t *testing.T) {
 	sess.SetUsageAttribution(UsageAttribution{SubagentID: "explore", MissionID: "m-42"})
 	ch := make(chan StreamEvent, 1)
 
-	sess.recordStreamUsage(ch, &types.RelayUsage{PromptTokens: 10, CompletionTokens: 5}, "acme", "acme/attr-model", "tool", time.Now())
+	sess.recordStreamUsage(ch, &types.RelayUsage{PromptTokens: 10, CompletionTokens: 5}, "acme", "acme/attr-model", "tool", time.Now(), false)
 	<-ch
 
 	records, err := usage.Read()
@@ -66,7 +66,7 @@ func TestRecordStreamUsageMainSessionOmitsAttribution(t *testing.T) {
 	sess := NewSessionWithClient(NewMockClientForTest(), "acme", "acme/main-model", "", nil, true)
 	ch := make(chan StreamEvent, 1)
 
-	sess.recordStreamUsage(ch, &types.RelayUsage{PromptTokens: 10, CompletionTokens: 5}, "acme", "acme/main-model", "code", time.Now())
+	sess.recordStreamUsage(ch, &types.RelayUsage{PromptTokens: 10, CompletionTokens: 5}, "acme", "acme/main-model", "code", time.Now(), false)
 	<-ch
 
 	records, err := usage.Read()

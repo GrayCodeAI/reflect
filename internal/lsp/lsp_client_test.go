@@ -44,7 +44,6 @@ func TestNewLSPClient_ContextCanceled_Extra(t *testing.T) {
 
 // TestLSPConfig_LanguageForExtension_Extra tests the LanguageForExtension method.
 func TestLSPConfig_LanguageForExtension_Extra(t *testing.T) {
-	ResetConfig()
 	cfg := LoadConfig("")
 
 	// Test with extension prefix
@@ -68,7 +67,6 @@ func TestLSPConfig_LanguageForExtension_Extra(t *testing.T) {
 
 // TestLSPConfig_ServerForFile_Extra tests the ServerForFile method.
 func TestLSPConfig_ServerForFile_Extra(t *testing.T) {
-	ResetConfig()
 	cfg := LoadConfig("")
 
 	// Test Go file
@@ -104,7 +102,7 @@ func TestLSPConfig_ServerForFile_Extra(t *testing.T) {
 
 // TestLoadConfig_Extra tests loading config from a file.
 func TestLoadConfig_Extra(t *testing.T) {
-	ResetConfig()
+	t.Setenv("REFLECT_Y0_FOLDER_TRUST", "0")
 
 	// Create a temp directory with a custom config
 	dir := t.TempDir()
@@ -140,8 +138,7 @@ func TestLoadConfig_Extra(t *testing.T) {
 
 // TestLoadConfig_InvalidJSON_Extra tests loading config with invalid JSON.
 func TestLoadConfig_InvalidJSON_Extra(t *testing.T) {
-	ResetConfig()
-
+	t.Setenv("REFLECT_Y0_FOLDER_TRUST", "0")
 	dir := t.TempDir()
 	agentsDir := filepath.Join(dir, ".agents")
 	if err := os.MkdirAll(agentsDir, 0o755); err != nil {

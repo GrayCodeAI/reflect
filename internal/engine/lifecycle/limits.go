@@ -20,19 +20,33 @@ type SafetyLimits struct {
 
 // LimitTracker tracks usage against limits.
 type LimitTracker struct {
-	mu         sync.Mutex
-	limits     SafetyLimits
-	toolCalls  int
-	fileWrites int
-	bashCmds   int
-	costUSD    float64
-	turns      int
-	outTokens  int
+	mu           sync.Mutex
+	limits       SafetyLimits
+	parent       *LimitTracker
+	childCostUSD float64
+	toolCalls    int
+	fileWrites   int
+	bashCmds     int
+	costUSD      float64
+	turns        int
+	outTokens    int
 }
 
 // NewLimitTracker creates a LimitTracker with the given limits.
 func NewLimitTracker(limits SafetyLimits) *LimitTracker {
 	return &LimitTracker{limits: limits}
+}
+
+// Child tracks the delegated request independently and charges usage against
+// every ancestor. Starting a child request must never reset the parent's counters.
+func (lt *LimitTracker) Child(turns int) *LimitTracker {
+	lt.mu.Lock()
+	defer lt.mu.Unlock()
+	limits := lt.limits
+	if turns > 0 && (limits.MaxTurns == 0 || turns < limits.MaxTurns) {
+		limits.MaxTurns = turns
+	}
+	return &LimitTracker{limits: limits, parent: lt}
 }
 
 // BeginRequest starts fresh operational counters without changing configured
@@ -52,6 +66,9 @@ func (lt *LimitTracker) BeginRequest() {
 func (lt *LimitTracker) RecordToolCall(toolName string) {
 	lt.mu.Lock()
 	defer lt.mu.Unlock()
+	if lt.parent != nil {
+		lt.parent.RecordToolCall(toolName)
+	}
 	lt.toolCalls++
 	switch toolName {
 	case "Bash", "bash":
@@ -66,12 +83,16 @@ func (lt *LimitTracker) RecordCost(usd float64) {
 	lt.mu.Lock()
 	defer lt.mu.Unlock()
 	lt.costUSD += usd
+	lt.chargeAncestors(usd)
 }
 
 // RecordTokens adds output tokens to the current request's running total.
 func (lt *LimitTracker) RecordTokens(n int) {
 	lt.mu.Lock()
 	defer lt.mu.Unlock()
+	if lt.parent != nil {
+		lt.parent.RecordTokens(n)
+	}
 	lt.outTokens += n
 }
 
@@ -79,6 +100,9 @@ func (lt *LimitTracker) RecordTokens(n int) {
 func (lt *LimitTracker) RecordTurn() {
 	lt.mu.Lock()
 	defer lt.mu.Unlock()
+	if lt.parent != nil {
+		lt.parent.RecordTurn()
+	}
 	lt.turns++
 }
 
@@ -96,14 +120,17 @@ func (lt *LimitTracker) IsExceeded() (bool, string) {
 	if lt.limits.MaxBashCommands > 0 && lt.bashCmds >= lt.limits.MaxBashCommands {
 		return true, fmt.Sprintf("bash command limit reached (%d/%d)", lt.bashCmds, lt.limits.MaxBashCommands)
 	}
-	if limit := lt.costLimitLocked(); limit > 0 && lt.costUSD >= limit {
-		return true, fmt.Sprintf("cost limit reached ($%.2f/$%.2f)", lt.costUSD, limit)
+	if limit := lt.costLimitLocked(); limit > 0 && lt.costUSD+lt.childCostUSD >= limit {
+		return true, fmt.Sprintf("cost limit reached ($%.2f/$%.2f)", lt.costUSD+lt.childCostUSD, limit)
 	}
 	if lt.limits.MaxTurns > 0 && lt.turns >= lt.limits.MaxTurns {
 		return true, fmt.Sprintf("turn limit reached (%d/%d)", lt.turns, lt.limits.MaxTurns)
 	}
 	if lt.limits.MaxOutputTokens > 0 && lt.outTokens >= lt.limits.MaxOutputTokens {
 		return true, fmt.Sprintf("output token limit reached (%d/%d)", lt.outTokens, lt.limits.MaxOutputTokens)
+	}
+	if lt.parent != nil {
+		return lt.parent.IsExceeded()
 	}
 	return false, ""
 }
@@ -124,7 +151,7 @@ func (lt *LimitTracker) Summary() string {
 		parts = append(parts, fmt.Sprintf("Bash: %d/%d", lt.bashCmds, lt.limits.MaxBashCommands))
 	}
 	if lt.limits.MaxCostUSD > 0 {
-		parts = append(parts, fmt.Sprintf("Cost: $%.2f/$%.2f", lt.costUSD, lt.limits.MaxCostUSD))
+		parts = append(parts, fmt.Sprintf("Cost: $%.2f/$%.2f", lt.costUSD+lt.childCostUSD, lt.limits.MaxCostUSD))
 	}
 	if lt.limits.MaxTurns > 0 {
 		parts = append(parts, fmt.Sprintf("Turns: %d/%d", lt.turns, lt.limits.MaxTurns))
@@ -176,6 +203,7 @@ func (lt *LimitTracker) SetMaxBudgetUSD(f float64) {
 func (lt *LimitTracker) SetCostUSD(usd float64) {
 	lt.mu.Lock()
 	defer lt.mu.Unlock()
+	lt.chargeAncestors(usd - lt.costUSD)
 	lt.costUSD = usd
 }
 
@@ -223,4 +251,20 @@ func ResearchLimits() SafetyLimits {
 		MaxTurns:        20,
 		MaxOutputTokens: 100_000,
 	}
+}
+
+// Keep delegated spend separate from the parent's own absolute model spend.
+func (lt *LimitTracker) chargeAncestors(delta float64) {
+	for p := lt.parent; p != nil; p = p.parent {
+		p.mu.Lock()
+		p.childCostUSD += delta
+		p.mu.Unlock()
+	}
+}
+
+// DelegatedCostUSD returns spend already charged by descendant agents.
+func (lt *LimitTracker) DelegatedCostUSD() float64 {
+	lt.mu.Lock()
+	defer lt.mu.Unlock()
+	return lt.childCostUSD
 }

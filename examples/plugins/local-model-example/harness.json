@@ -1,0 +1,19 @@
+{
+  "plugins": [
+    {
+      "id": "model",
+      "plugin": "model.command",
+      "config": {
+        "executable": "${plugin_root}/model.py",
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "prompt",
+      "plugin": "prompt.text",
+      "config": {
+        "text": "Report the model name and the number of messages in this request."
+      }
+    }
+  ]
+}

@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -34,7 +33,7 @@ type MarketplaceIndex struct {
 	Plugins   []MarketplaceEntry `json:"plugins"`
 }
 
-// MarketplaceSource is a named index URL.
+// MarketplaceSource points to a named HTTP(S) index or an explicitly registered absolute local path.
 type MarketplaceSource struct {
 	Name string `json:"name"`
 	URL  string `json:"url"`
@@ -42,10 +41,7 @@ type MarketplaceSource struct {
 
 // DefaultMarketplaceSources returns the built-in plugin index sources.
 //
-// There are none. No repository in the GrayCode ecosystem generates a
-// plugins-registry.json, so shipping a built-in source only produced a 404
-// on every `reflect plugin marketplace list`. Users register real sources
-// with `reflect plugin marketplace add <name> <url>`.
+// Users register their own published or local indexes via the marketplace add command.
 func DefaultMarketplaceSources() []MarketplaceSource {
 	return nil
 }
@@ -96,6 +92,16 @@ func SaveUserSources(srcs []MarketplaceSource) error {
 
 // AddSource appends a marketplace source and persists it.
 func AddSource(name, url string) error {
+	if !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "http://") {
+		path, err := filepath.Abs(url)
+		if err != nil {
+			return err
+		}
+		if _, err := readLocalMarketplace(path); err != nil {
+			return fmt.Errorf("read local marketplace: %w", err)
+		}
+		url = path
+	}
 	existing := loadUserMarketplaceSources()
 	for _, s := range existing {
 		if s.Name == name || s.URL == url {
@@ -133,6 +139,9 @@ func (mc *MarketplaceClient) FetchAll() ([]MarketplaceEntry, error) {
 }
 
 func (mc *MarketplaceClient) fetchOne(src MarketplaceSource) (*MarketplaceIndex, error) {
+	if filepath.IsAbs(src.URL) {
+		return readLocalMarketplace(src.URL)
+	}
 	_ = os.MkdirAll(mc.CacheDir, 0o750)
 	cachePath := filepath.Join(mc.CacheDir, sanitizeName(src.Name)+".json")
 
@@ -166,6 +175,37 @@ func (mc *MarketplaceClient) fetchOne(src MarketplaceSource) (*MarketplaceIndex,
 	var idx MarketplaceIndex
 	if err := json.Unmarshal(data, &idx); err != nil {
 		return nil, err
+	}
+	return &idx, nil
+}
+
+// Local sources are reopened on each read so a newly generated index is visible immediately.
+func readLocalMarketplace(path string) (*MarketplaceIndex, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxRemoteIndexBytes {
+		return nil, fmt.Errorf("expected a regular index file up to %d bytes", maxRemoteIndexBytes)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, maxRemoteIndexBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxRemoteIndexBytes {
+		return nil, fmt.Errorf("index exceeds %d bytes", maxRemoteIndexBytes)
+	}
+	var idx MarketplaceIndex
+	if err := json.Unmarshal(data, &idx); err != nil {
+		return nil, err
+	}
+	if idx.Version != 1 || idx.Plugins == nil {
+		return nil, fmt.Errorf("expected a version 1 marketplace index with a plugins array")
 	}
 	return &idx, nil
 }
@@ -206,19 +246,6 @@ func (mc *MarketplaceClient) Install(entry MarketplaceEntry) (string, error) {
 	if entry.Repo == "" {
 		return "", fmt.Errorf("marketplace entry %q has no repo", entry.Name)
 	}
-	destRoot := filepath.Join(storage.StateDir(), "plugins")
-	if err := os.MkdirAll(destRoot, 0o750); err != nil {
-		return "", err
-	}
-	name := entry.Name
-	if name == "" {
-		name = filepath.Base(entry.Repo)
-	}
-	pluginDir := filepath.Join(destRoot, sanitizeName(name))
-	if _, err := os.Stat(pluginDir); err == nil {
-		return "", fmt.Errorf("plugin directory already exists: %s", pluginDir)
-	}
-
 	url := entry.Repo
 	if strings.HasPrefix(url, "git@") {
 		// scp-style URLs (git@host:user/repo.git) bypass the HTTPS transport
@@ -229,24 +256,7 @@ func (mc *MarketplaceClient) Install(entry MarketplaceEntry) (string, error) {
 		url = "https://github.com/" + strings.TrimSuffix(entry.Repo, ".git") + ".git"
 	}
 
-	cmd := exec.CommandContext(context.Background(), "git", "clone", "--depth", "1", "--single-branch", "--", url, pluginDir) // #nosec G204
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		_ = os.RemoveAll(pluginDir)
-		return "", fmt.Errorf("git clone: %w\n%s", err, string(out))
-	}
-
-	// Security scan: a plugin without a plugin.json manifest cannot be
-	// verified, so fail closed rather than install unverifiable code.
-	if _, err := os.Stat(filepath.Join(pluginDir, "plugin.json")); err != nil {
-		_ = os.RemoveAll(pluginDir)
-		return "", fmt.Errorf("plugin %q has no plugin.json manifest; refusing to install unverifiable plugin", entry.Name)
-	}
-	if issues := criticalPluginIssues(ScanPlugin(pluginDir)); len(issues) > 0 {
-		_ = os.RemoveAll(pluginDir)
-		return "", fmt.Errorf("plugin security scan failed: %s", strings.Join(issues, "; "))
-	}
-	return pluginDir, nil
+	return cloneAndInstallPlugin(url, entry.Name)
 }
 
 func sanitizeName(s string) string {

@@ -35,6 +35,7 @@ import (
 // YAMLAgentSpec is the CrewAI-style description of a single agent. All fields
 // are optional so partially specified files still load.
 type YAMLAgentSpec struct {
+	Preset    string   `yaml:"preset"`
 	Role      string   `yaml:"role"`
 	Goal      string   `yaml:"goal"`
 	Backstory string   `yaml:"backstory"`
@@ -124,6 +125,7 @@ func (s YAMLAgentSpec) ToPersona(name string) *Persona {
 		model = s.Model
 	}
 	p := &Persona{
+		Preset:       s.Preset,
 		Name:         name,
 		Description:  s.Role,
 		Model:        model,

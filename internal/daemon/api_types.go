@@ -38,6 +38,7 @@ type MessageResponse struct {
 	Content    string      `json:"content,omitempty"`
 	ToolUse    interface{} `json:"tool_use,omitempty"`
 	ToolResult interface{} `json:"tool_results,omitempty"`
+	Images     []int       `json:"images,omitempty"` // inline raster indices in this session message
 }
 
 // StatsResponse is the response for GET /v1/stats.

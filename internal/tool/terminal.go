@@ -4,17 +4,54 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/config"
 
 	"github.com/GrayCodeAI/reflect/internal/terminal"
 )
 
-func resolveStore(custom *terminal.Store) *terminal.Store {
-	if custom != nil {
-		return custom
+// LocalPTYAllowed reports whether host PTYs fit the active settings/environment
+// sandbox. Other shell backends have no native PTY transport.
+func LocalPTYAllowed(setting string) bool {
+	mode := strings.TrimSpace(setting)
+	if mode == "" {
+		mode = strings.TrimSpace(os.Getenv("REFLECT_SANDBOX"))
 	}
-	return terminal.DefaultStore()
+	return mode == "" || strings.EqualFold(mode, "off")
+}
+
+func terminalAccess(ctx context.Context, custom *terminal.Store, requested string) (*terminal.Store, string, error) {
+	if !LocalPTYAllowed(config.LoadSettings().Sandbox) {
+		return nil, "", fmt.Errorf("local terminals are unavailable with the configured sandbox")
+	}
+	owner := strings.TrimSpace(requested)
+	tc := GetToolContext(ctx)
+	if tc == nil && custom == nil {
+		return nil, "", fmt.Errorf("terminal operation requires an executing session")
+	}
+	if tc != nil {
+		if tc.TerminalOwner == nil {
+			return nil, "", fmt.Errorf("terminal owner is unavailable")
+		}
+		bound := tc.TerminalOwner()
+		if bound == "" || (owner != "" && owner != bound) {
+			return nil, "", terminal.ErrUnauthorizedSession
+		}
+		owner = bound
+		if tc.Terminals != nil {
+			custom = tc.Terminals
+		}
+	}
+	if owner == "" {
+		return nil, "", fmt.Errorf("terminal operation requires a session owner")
+	}
+	if custom == nil {
+		custom = terminal.DefaultStore()
+	}
+	return custom, owner, nil
 }
 
 // TerminalCreateTool spawns a persistent interactive PTY terminal.
@@ -48,7 +85,7 @@ func (TerminalCreateTool) Schema() ToolSchema {
 			"cwd":        {Type: "string", Description: "Working directory for the terminal session"},
 			"rows":       {Type: "integer", Description: "Initial terminal rows (default 24)"},
 			"cols":       {Type: "integer", Description: "Initial terminal columns (default 80)"},
-			"session_id": {Type: "string", Description: "Session ID establishing ownership for this terminal"},
+			"session_id": {Type: "string", Description: "Current session ID (optional, verified against the executing session)"},
 		},
 	}
 }
@@ -79,9 +116,9 @@ func (t TerminalCreateTool) Execute(ctx context.Context, input json.RawMessage) 
 		}
 	}
 
-	sessionID := strings.TrimSpace(p.SessionID)
-	if sessionID == "" {
-		sessionID = "default"
+	store, sessionID, err := terminalAccess(ctx, t.Store, p.SessionID)
+	if err != nil {
+		return "", err
 	}
 	rows := p.Rows
 	if rows <= 0 {
@@ -92,7 +129,19 @@ func (t TerminalCreateTool) Execute(ctx context.Context, input json.RawMessage) 
 		cols = 80
 	}
 
-	term, err := resolveStore(t.Store).Create(ctx, sessionID, p.CWD, p.Command, rows, cols)
+	if tc := GetToolContext(ctx); tc != nil {
+		if tc.ReadOnlyBash {
+			return "", fmt.Errorf("interactive terminals require a writable shell profile")
+		}
+		if p.CWD == "" {
+			p.CWD = "."
+		}
+		p.CWD = resolveToolPath(ctx, p.CWD)
+		if err := validatePathAllowed(ctx, p.CWD); err != nil {
+			return "", err
+		}
+	}
+	term, err := store.Create(ctx, sessionID, p.CWD, p.Command, rows, cols)
 	if err != nil {
 		return "", fmt.Errorf("failed to create terminal: %w", err)
 	}
@@ -132,10 +181,10 @@ func (TerminalSendTool) Schema() ToolSchema {
 	return ToolSchema{
 		Type: "object",
 		Properties: map[string]SchemaProperty{
-			"terminal_id": {Type: "string", Description: "Branded terminal identifier (e.g. 'terminal-1')"},
+			"terminal_id": {Type: "string", Description: "Terminal ID returned by TerminalCreate"},
 			"input":       {Type: "string", Description: "Characters, keystrokes, or command string to send to stdin"},
 			"send_enter":  {Type: "boolean", Description: "Whether to append a newline (Enter) at the end of input (default true)"},
-			"session_id":  {Type: "string", Description: "Owner session ID for authorization"},
+			"session_id":  {Type: "string", Description: "Current session ID (optional, verified against the executing session)"},
 		},
 		Required: []string{"terminal_id", "input"},
 	}
@@ -148,7 +197,7 @@ func (TerminalSendTool) Parameters() map[string]interface{} {
 // terminalSendSchema is the single source of truth for TerminalSend's input schema.
 var terminalSendSchema = TerminalSendTool{}.Schema()
 
-func (t TerminalSendTool) Execute(_ context.Context, input json.RawMessage) (string, error) {
+func (t TerminalSendTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
 	p, err := DecodeInput[TerminalSendInput]("TerminalSend", input)
 	if err != nil {
 		return "", err
@@ -160,16 +209,19 @@ func (t TerminalSendTool) Execute(_ context.Context, input json.RawMessage) (str
 
 	// Input is written to a live shell, so block destructive commands and
 	// nested AST dangers before it reaches stdin.
+	if tc := GetToolContext(ctx); tc != nil && tc.ReadOnlyBash {
+		return "", fmt.Errorf("interactive terminals require a writable shell profile")
+	}
 	if err := validateTerminalInput(p.Input); err != nil {
 		return "", err
 	}
 
-	sessionID := strings.TrimSpace(p.SessionID)
-	if sessionID == "" {
-		sessionID = "default"
+	store, sessionID, err := terminalAccess(ctx, t.Store, p.SessionID)
+	if err != nil {
+		return "", err
 	}
 
-	term, err := resolveStore(t.Store).Get(sessionID, p.TerminalID)
+	term, err := store.Get(sessionID, p.TerminalID)
 	if err != nil {
 		return "", err
 	}
@@ -216,10 +268,10 @@ func (TerminalReadTool) Schema() ToolSchema {
 	return ToolSchema{
 		Type: "object",
 		Properties: map[string]SchemaProperty{
-			"terminal_id": {Type: "string", Description: "Branded terminal identifier (e.g. 'terminal-1')"},
+			"terminal_id": {Type: "string", Description: "Terminal ID returned by TerminalCreate"},
 			"max_bytes":   {Type: "integer", Description: "Maximum bytes to read (default 65536)"},
 			"timeout_ms":  {Type: "integer", Description: "Milliseconds to wait for output if buffer is empty (default 500ms)"},
-			"session_id":  {Type: "string", Description: "Owner session ID for authorization"},
+			"session_id":  {Type: "string", Description: "Current session ID (optional, verified against the executing session)"},
 		},
 		Required: []string{"terminal_id"},
 	}
@@ -232,7 +284,7 @@ func (TerminalReadTool) Parameters() map[string]interface{} {
 // terminalReadSchema is the single source of truth for TerminalRead's input schema.
 var terminalReadSchema = TerminalReadTool{}.Schema()
 
-func (t TerminalReadTool) Execute(_ context.Context, input json.RawMessage) (string, error) {
+func (t TerminalReadTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
 	p, err := DecodeInput[TerminalReadInput]("TerminalRead", input)
 	if err != nil {
 		return "", err
@@ -242,12 +294,12 @@ func (t TerminalReadTool) Execute(_ context.Context, input json.RawMessage) (str
 		return "", fmt.Errorf("terminal_id is required")
 	}
 
-	sessionID := strings.TrimSpace(p.SessionID)
-	if sessionID == "" {
-		sessionID = "default"
+	store, sessionID, err := terminalAccess(ctx, t.Store, p.SessionID)
+	if err != nil {
+		return "", err
 	}
 
-	term, err := resolveStore(t.Store).Get(sessionID, p.TerminalID)
+	term, err := store.Get(sessionID, p.TerminalID)
 	if err != nil {
 		return "", err
 	}
@@ -305,7 +357,7 @@ func (TerminalListTool) Parameters() map[string]interface{} {
 // terminalListSchema is the single source of truth for TerminalList's input schema.
 var terminalListSchema = TerminalListTool{}.Schema()
 
-func (t TerminalListTool) Execute(_ context.Context, input json.RawMessage) (string, error) {
+func (t TerminalListTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
 	var p TerminalListInput
 	if len(input) > 0 && string(input) != "null" {
 		decoded, err := DecodeInput[TerminalListInput]("TerminalList", input)
@@ -315,12 +367,12 @@ func (t TerminalListTool) Execute(_ context.Context, input json.RawMessage) (str
 		p = decoded
 	}
 
-	sessionID := strings.TrimSpace(p.SessionID)
-	if sessionID == "" {
-		sessionID = "default"
+	store, sessionID, err := terminalAccess(ctx, t.Store, p.SessionID)
+	if err != nil {
+		return "", err
 	}
 
-	terms := resolveStore(t.Store).List(sessionID)
+	terms := store.List(sessionID)
 	res, _ := json.Marshal(map[string]any{
 		"terminals": terms,
 		"count":     len(terms),
@@ -357,7 +409,7 @@ func (TerminalResizeTool) Schema() ToolSchema {
 			"terminal_id": {Type: "string", Description: "Branded terminal identifier"},
 			"rows":        {Type: "integer", Description: "New terminal row count"},
 			"cols":        {Type: "integer", Description: "New terminal column count"},
-			"session_id":  {Type: "string", Description: "Owner session ID for authorization"},
+			"session_id":  {Type: "string", Description: "Current session ID (optional, verified against the executing session)"},
 		},
 		Required: []string{"terminal_id", "rows", "cols"},
 	}
@@ -370,7 +422,7 @@ func (TerminalResizeTool) Parameters() map[string]interface{} {
 // terminalResizeSchema is the single source of truth for TerminalResize's input schema.
 var terminalResizeSchema = TerminalResizeTool{}.Schema()
 
-func (t TerminalResizeTool) Execute(_ context.Context, input json.RawMessage) (string, error) {
+func (t TerminalResizeTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
 	p, err := DecodeInput[TerminalResizeInput]("TerminalResize", input)
 	if err != nil {
 		return "", err
@@ -380,12 +432,12 @@ func (t TerminalResizeTool) Execute(_ context.Context, input json.RawMessage) (s
 		return "", fmt.Errorf("terminal_id is required")
 	}
 
-	sessionID := strings.TrimSpace(p.SessionID)
-	if sessionID == "" {
-		sessionID = "default"
+	store, sessionID, err := terminalAccess(ctx, t.Store, p.SessionID)
+	if err != nil {
+		return "", err
 	}
 
-	term, err := resolveStore(t.Store).Get(sessionID, p.TerminalID)
+	term, err := store.Get(sessionID, p.TerminalID)
 	if err != nil {
 		return "", err
 	}
@@ -428,7 +480,7 @@ func (TerminalKillTool) Schema() ToolSchema {
 		Type: "object",
 		Properties: map[string]SchemaProperty{
 			"terminal_id": {Type: "string", Description: "Branded terminal identifier to terminate"},
-			"session_id":  {Type: "string", Description: "Owner session ID for authorization"},
+			"session_id":  {Type: "string", Description: "Current session ID (optional, verified against the executing session)"},
 		},
 		Required: []string{"terminal_id"},
 	}
@@ -441,7 +493,7 @@ func (TerminalKillTool) Parameters() map[string]interface{} {
 // terminalKillSchema is the single source of truth for TerminalKill's input schema.
 var terminalKillSchema = TerminalKillTool{}.Schema()
 
-func (t TerminalKillTool) Execute(_ context.Context, input json.RawMessage) (string, error) {
+func (t TerminalKillTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
 	p, err := DecodeInput[TerminalKillInput]("TerminalKill", input)
 	if err != nil {
 		return "", err
@@ -451,12 +503,12 @@ func (t TerminalKillTool) Execute(_ context.Context, input json.RawMessage) (str
 		return "", fmt.Errorf("terminal_id is required")
 	}
 
-	sessionID := strings.TrimSpace(p.SessionID)
-	if sessionID == "" {
-		sessionID = "default"
+	store, sessionID, err := terminalAccess(ctx, t.Store, p.SessionID)
+	if err != nil {
+		return "", err
 	}
 
-	if err := resolveStore(t.Store).Delete(sessionID, p.TerminalID); err != nil {
+	if err := store.Delete(sessionID, p.TerminalID); err != nil {
 		return "", err
 	}
 

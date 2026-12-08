@@ -429,6 +429,35 @@ reflect daemon stop               # Graceful shutdown
 
 Endpoints: `GET /v1/health`, `GET /v1/ready` (dependency-aware readiness), `POST /v1/chat` (JSON or SSE streaming)
 
+### Browser and desktop chat
+
+```bash
+reflect web --open                 # Open and pair the default browser
+reflect web --desktop              # Open a dedicated Chrome, Chromium or Edge window
+reflect --profile offline web      # Use the offline harness profile
+```
+
+The browser server listens on loopback and selects an available port. To open it
+manually, visit the printed address and paste the key from the printed key file.
+Both the key and the automatic pairing link are scoped to this running server.
+The desktop window uses a temporary browser profile.
+
+Pick a conversation from **Session history** to continue it, or use **New session**
+and expand **Session settings** to specify a workspace directory, model or agent.
+With a vision-capable model, **Attach images** adds PNG, JPEG, WebP or GIF files
+to the turn. By default a turn accepts four images, up to 10 MiB and 16 million
+pixels each, and 20 MiB combined. Saved conversations include authenticated
+image previews and preserve the images when you continue the session.
+Choose **Preview file** to inspect a local document without adding it to the
+conversation. It displays text, Markdown, raster images, Word paragraphs,
+PowerPoint slide text and spreadsheet cells. **Session activity** shows tasks
+and workflows. **Terminal output** shows the current session’s local PTY output.
+The browser streams responses and tool status. When Reflect requests permission,
+the browser shows the operation and offers **Deny** or **Allow once**. It also
+displays the choices from a tool's question. **Stop** cancels the current
+generation and its pending requests. Close the desktop window or press Ctrl+C
+in the terminal to stop the server.
+
 ### Mission Mode
 
 ```bash
@@ -564,6 +593,19 @@ go test -race ./...           # Run all tests with race detector
 make ci                       # Run full CI suite (lint, test, security)
 make cover                    # Generate coverage report
 ```
+
+### Harness profiles
+
+Run `reflect plugin tree` to see the services, tools and commands available in a session. Try `reflect --profile offline exec --ephemeral "Inspect this session"` for a credential-free diagnostic. A named profile can select an installed model or prompt, replace the turn loop and journal, and disable individual tools or commands. [Configure profiles and build a plugin](docs/user-guide/09-plugins.md#harness-profiles).
+
+Embed Reflect through its [Go, Python and TypeScript SDKs](./sdk/README.md). The [native port comparison](./docs/architecture/deepseek-native-port.md) lists available entry points, tested behavior and outstanding DeepSeek Harness features.
+
+### Coding-agent evaluation
+
+Run `go run ./cmd/reflect eval loop --smoke` for a credential-free coding task.
+With a configured model, `reflect eval loop --task all` grades three Go repairs
+and saves the submitted code, transcript and verdict for each trial.
+[Run the harness and add a task](docs/architecture/reflect-harness.md#running-a-coding-agent-evaluation).
 
 ### Performance & Benchmarks
 

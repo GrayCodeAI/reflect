@@ -3,6 +3,7 @@ package sessionquery
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,6 +35,14 @@ func NewIndexer(db *DB, sessionsDir string) *Indexer {
 
 // IndexSession indexes or updates a single session if modified.
 func (idx *Indexer) IndexSession(ctx context.Context, sessionID string) (bool, error) {
+	stored, err := session.StoredInventory(ctx, idx.sessionsDir)
+	if err != nil {
+		return false, err
+	}
+	return idx.indexSession(ctx, sessionID, stored[sessionID])
+}
+
+func (idx *Indexer) indexSession(ctx context.Context, sessionID string, entry session.Entry) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -48,37 +57,42 @@ func (idx *Indexer) IndexSession(ctx context.Context, sessionID string) (bool, e
 		return false, fmt.Errorf("database connection closed")
 	}
 
-	jsonlPath := filepath.Join(idx.sessionsDir, sessionID+".jsonl")
-	legacyPath := filepath.Join(idx.sessionsDir, sessionID+".json")
-
-	var targetPath string
-	var info os.FileInfo
-	var err error
-
-	if info, err = os.Stat(jsonlPath); err == nil && !info.IsDir() {
-		targetPath = jsonlPath
-	} else if info, err = os.Stat(legacyPath); err == nil && !info.IsDir() {
-		targetPath = legacyPath
-	} else {
-		// Session file does not exist, remove from index if present
-		_ = idx.removeSessionLocked(ctx, conn, sessionID)
-		return false, fmt.Errorf("session %s not found on disk: %w", sessionID, session.ErrNotFound)
+	if err := session.ValidateID(sessionID); err != nil {
+		return false, err
 	}
-
-	modTimeNano := info.ModTime().UnixNano()
-
-	// Check if already indexed with matching modTime
-	var storedModTime int64
-	err = conn.QueryRowContext(ctx, "SELECT file_mod_time FROM sessions_meta WHERE session_id = ?", sessionID).Scan(&storedModTime)
-	if err == nil && storedModTime == modTimeNano {
-		// Fresh, no update needed
+	modTimeNano, signature := entry.UpdatedAt.UnixNano(), entry.Revision
+	var err error
+	switch {
+	case entry.Deleted:
+		err = session.ErrNotFound
+	case signature == "":
+		modTimeNano, signature, err = idx.fileSignature(sessionID)
+	}
+	if err != nil {
+		if errors.Is(err, session.ErrNotFound) {
+			if removeErr := idx.removeSessionLocked(ctx, conn, sessionID); removeErr != nil {
+				return false, removeErr
+			}
+		}
+		return false, err
+	}
+	var stored string
+	err = conn.QueryRowContext(ctx, "SELECT file_signature FROM sessions_meta WHERE session_id = ?", sessionID).Scan(&stored)
+	if err == nil && stored == signature {
 		return false, nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
 	}
 
 	// Load session
-	sess, err := session.Load(sessionID)
+	sess, err := session.LoadFromDirContext(ctx, idx.sessionsDir, sessionID)
 	if err != nil {
 		return false, fmt.Errorf("failed to load session %s for indexing: %w", sessionID, err)
+	}
+	if revision := sess.StoredRevision(); revision != "" {
+		signature = revision
+		modTimeNano = sess.UpdatedAt.UnixNano()
 	}
 
 	tx, err := conn.BeginTx(ctx, nil)
@@ -123,17 +137,18 @@ func (idx *Indexer) IndexSession(ctx context.Context, sessionID string) (bool, e
 	}
 
 	upsertMeta := `
-INSERT INTO sessions_meta(session_id, workspace, model, provider, updated_at, message_count, file_mod_time)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO sessions_meta(session_id, workspace, model, provider, updated_at, message_count, file_mod_time, file_signature)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(session_id) DO UPDATE SET
     workspace = excluded.workspace,
     model = excluded.model,
     provider = excluded.provider,
     updated_at = excluded.updated_at,
     message_count = excluded.message_count,
-    file_mod_time = excluded.file_mod_time;
+    file_mod_time = excluded.file_mod_time,
+    file_signature = excluded.file_signature;
 `
-	if _, err := tx.ExecContext(ctx, upsertMeta, sessionID, workspace, sess.Model, sess.Provider, updatedAtUnix, msgCount, modTimeNano); err != nil {
+	if _, err := tx.ExecContext(ctx, upsertMeta, sessionID, workspace, sess.Model, sess.Provider, updatedAtUnix, msgCount, modTimeNano, signature); err != nil {
 		return false, fmt.Errorf("failed to upsert session meta: %w", err)
 	}
 
@@ -141,29 +156,65 @@ ON CONFLICT(session_id) DO UPDATE SET
 		return false, fmt.Errorf("failed to commit indexing transaction: %w", err)
 	}
 
-	_ = targetPath // referenced
 	return true, nil
 }
 
+// fileSignature covers the primary session and any legacy JSON fallback used by
+// the loader. An encoding change can preserve the original file's mtime.
+func (idx *Indexer) fileSignature(id string) (int64, string, error) {
+	var signature strings.Builder
+	var primaryModTime int64
+	for _, suffix := range []string{".jsonl.zstd", ".jsonl", ".json"} {
+		if suffix == ".jsonl" && signature.Len() != 0 {
+			continue // session.LoadFromDir prefers compressed JSONL when both exist.
+		}
+		info, err := os.Stat(filepath.Join(idx.sessionsDir, id+suffix))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, "", err
+		}
+		if signature.Len() == 0 {
+			primaryModTime = info.ModTime().UnixNano()
+		}
+		fmt.Fprintf(&signature, "%s:%d:%d/", suffix, info.ModTime().UnixNano(), info.Size())
+	}
+	if signature.Len() == 0 {
+		return 0, "", fmt.Errorf("session %s: %w", id, session.ErrNotFound)
+	}
+	return primaryModTime, signature.String(), nil
+}
+
 func (idx *Indexer) removeSessionLocked(ctx context.Context, conn *sql.DB, sessionID string) error {
-	_, _ = conn.ExecContext(ctx, "DELETE FROM messages_fts WHERE session_id = ?", sessionID)
-	_, _ = conn.ExecContext(ctx, "DELETE FROM sessions_meta WHERE session_id = ?", sessionID)
-	return nil
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, "DELETE FROM messages_fts WHERE session_id = ?", sessionID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM sessions_meta WHERE session_id = ?", sessionID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // SyncAll incrementally indexes all session files in sessionsDir and removes deleted ones.
 func (idx *Indexer) SyncAll(ctx context.Context) (int, error) {
 	entries, err := os.ReadDir(idx.sessionsDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, nil
-		}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return 0, fmt.Errorf("failed to read sessions directory: %w", err)
 	}
 
 	activeIDs := make(map[string]bool)
 	indexedCount := 0
 
+	stored, err := session.StoredInventory(ctx, idx.sessionsDir)
+	if err != nil {
+		return 0, err
+	}
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return indexedCount, err
@@ -171,18 +222,22 @@ func (idx *Indexer) SyncAll(ctx context.Context) (int, error) {
 		if entry.IsDir() {
 			continue
 		}
-		name := entry.Name()
-		var sessionID string
-		if strings.HasSuffix(name, ".jsonl") {
-			sessionID = strings.TrimSuffix(name, ".jsonl")
-		} else if strings.HasSuffix(name, ".json") {
-			sessionID = strings.TrimSuffix(name, ".json")
-		} else {
+		sessionID, ok := session.IDFromFilename(entry.Name())
+		if !ok || stored[sessionID].Deleted {
 			continue
 		}
-
 		activeIDs[sessionID] = true
-		updated, err := idx.IndexSession(ctx, sessionID)
+	}
+	for id, entry := range stored {
+		if !entry.Deleted {
+			activeIDs[id] = true
+		}
+	}
+	for sessionID := range activeIDs {
+		if err := ctx.Err(); err != nil {
+			return indexedCount, err
+		}
+		updated, err := idx.indexSession(ctx, sessionID, stored[sessionID])
 		if err != nil {
 			continue
 		}
@@ -207,11 +262,12 @@ func (idx *Indexer) SyncAll(ctx context.Context) (int, error) {
 			}
 			_ = rows.Close()
 
-			idx.mu.Lock()
 			for _, id := range staleIDs {
-				_ = idx.removeSessionLocked(ctx, conn, id)
+				// The writer may have published an artifact since ReadDir.
+				if _, err := idx.IndexSession(ctx, id); err != nil && !errors.Is(err, session.ErrNotFound) {
+					return indexedCount, err
+				}
 			}
-			idx.mu.Unlock()
 		}
 	}
 

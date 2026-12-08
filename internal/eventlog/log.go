@@ -19,6 +19,7 @@ type Log struct {
 	byType   map[Type][]Event
 	seq      uint64
 	listener Listener
+	changed  chan struct{}
 }
 
 // New creates an empty log with opt as its observer.
@@ -51,6 +52,7 @@ func (l *Log) appendWithFlags(typ Type, data any, ignorable bool) {
 	ev := Event{Type: typ, Seq: l.seq, At: time.Now(), Data: data, Ignorable: ignorable}
 	l.events = append(l.events, ev)
 	l.byType[typ] = append(l.byType[typ], ev)
+	l.signalChange()
 	l.mu.Unlock()
 	if l.listener != nil {
 		l.listener(ev)
@@ -72,6 +74,14 @@ func (l *Log) OfType(typ Type) []Event {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return append([]Event(nil), l.byType[typ]...)
+}
+
+// LastSequence returns the newest sequence number, including on a rehydrated
+// journal whose first record has a nonzero offset.
+func (l *Log) LastSequence() uint64 {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.seq
 }
 
 // Len returns the number of durable events.
@@ -104,4 +114,23 @@ func Rehydrate(wire []WireEvent, opt Listener) (*Log, error) {
 		l.byType[ev.Type] = append(l.byType[ev.Type], ev)
 	}
 	return l, nil
+}
+
+// Changed returns a channel closed by the next append. Obtain it before
+// checking a cursor to avoid losing an event between reading and waiting.
+func (l *Log) Changed() <-chan struct{} {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.changed == nil {
+		l.changed = make(chan struct{})
+	}
+	return l.changed
+}
+
+// signalChange runs with the write lock held, and allocates nothing without subscribers.
+func (l *Log) signalChange() {
+	if l.changed != nil {
+		close(l.changed)
+		l.changed = nil
+	}
 }

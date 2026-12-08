@@ -78,7 +78,7 @@ func BuildLearnPrompt(ctx LearnContext) string {
 // GatherLearnContext collects project info for the advisor.
 func GatherLearnContext(dir string) LearnContext {
 	signals := AnalyzeProject(dir)
-	installed := LoadSmartSkills(DefaultSkillDirs())
+	installed := AvailableSmartSkills(dir)
 
 	var registry []SkillEntry
 	rc := NewRegistryClient()

@@ -1,0 +1,19 @@
+{
+  "id": "normalize-label",
+  "prompt": "Fix NormalizeLabel in label.go. Trim leading and trailing whitespace and lowercase the label. Preserve internal whitespace.",
+  "file": "label.go",
+  "source": "package main\n\nimport \"strings\"\n\nfunc NormalizeLabel(input string) string {\n\treturn strings.ToUpper(strings.TrimSpace(input))\n}\n",
+  "function": "NormalizeLabel",
+  "inputs": [
+    "  BuG  ",
+    "\tCafé\n",
+    "a  B",
+    "  "
+  ],
+  "expected": [
+    "bug",
+    "café",
+    "a  b",
+    ""
+  ]
+}

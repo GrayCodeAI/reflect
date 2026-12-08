@@ -77,6 +77,9 @@ func dynamicHelpText() string {
 	// Group entries by category.
 	catEntries := map[string][]entry{}
 	for _, sub := range all {
+		if !harnessEnabled("slash." + sub.Name()) {
+			continue
+		}
 		usage := sub.Usage()
 		if usage != "" && !strings.HasPrefix(usage, " ") {
 			usage = " " + usage

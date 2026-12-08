@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"sync"
@@ -12,6 +13,8 @@ import (
 	agentcontracts "github.com/GrayCodeAI/reflect/internal/contracts/agent"
 
 	"github.com/GrayCodeAI/reflect/internal/lint"
+	"github.com/GrayCodeAI/reflect/internal/schedule"
+	"github.com/GrayCodeAI/reflect/internal/terminal"
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
@@ -231,8 +234,13 @@ type CodeSearchResult struct {
 
 // ToolContext carries session-level functions for tools that need them.
 type ToolContext struct {
+	Tasks               func() (*TaskStore, error)
+	TerminalOwner       func() string
+	Terminals           *terminal.Store
+	Schedule            func() *schedule.Manager
 	AgentSpawnFn        AgentSpawnFn
 	AskUserFn           func(question string) (string, error)
+	AskUserQuestionFn   func(context.Context, AskUserInput) (string, error)
 	CodeSearchFn        func(ctx context.Context, query string, limit int) ([]CodeSearchResult, error)
 	RefreshCodeIndexFn  func(ctx context.Context) error
 	CommitMessageChatFn func(ctx context.Context, prompt string) (string, error)
@@ -297,6 +305,7 @@ func GetToolContext(ctx context.Context) *ToolContext {
 // redefining it inline. To add a new read-only tool, append its canonical
 // name here AND ensure canonicalToolName normalises all of its aliases.
 var ReadOnlyTools = map[string]bool{
+	"RemoteRead": true, "RemoteList": true,
 	"Read":       true,
 	"Grep":       true,
 	"Glob":       true,
@@ -422,7 +431,9 @@ func (r *Registry) Filter(allow []string) *Registry {
 			filtered = append(filtered, t)
 		}
 	}
-	return NewRegistry(filtered...)
+	child := NewRegistry(filtered...)
+	child.modelVisible = maps.Clone(r.modelVisible)
+	return child
 }
 
 // RelayTools converts model-visible tools to Reflect runtime tool definitions.

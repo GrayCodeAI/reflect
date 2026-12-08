@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS sessions_meta (
     provider TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
     message_count INTEGER NOT NULL,
-    file_mod_time INTEGER NOT NULL
+    file_mod_time INTEGER NOT NULL,
+    file_signature TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions_meta(workspace);
@@ -59,7 +60,7 @@ func OpenDB(dbPath string) (*DB, error) {
 	// Single writer connection pool
 	conn.SetMaxOpenConns(1)
 
-	if _, err := conn.ExecContext(context.Background(), schemaDDL); err != nil {
+	if err := initSchema(context.Background(), conn); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("failed to initialize session query schema: %w", err)
 	}
@@ -68,6 +69,29 @@ func OpenDB(dbPath string) (*DB, error) {
 		conn:   conn,
 		dbPath: dbPath,
 	}, nil
+}
+
+func initSchema(ctx context.Context, conn *sql.DB) error {
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, schemaDDL); err != nil {
+		return err
+	}
+	// Older caches only stored mtime. Leave their signature empty so the first
+	// search indexes each session using the currently available encodings.
+	var hasSignature bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pragma_table_info('sessions_meta') WHERE name = 'file_signature')").Scan(&hasSignature); err != nil {
+		return err
+	}
+	if !hasSignature {
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE sessions_meta ADD COLUMN file_signature TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // Close closes the underlying SQLite connection.

@@ -235,3 +235,28 @@ func TestLimitTracker_SetMaxBudgetUSD_SyncsCostLimit(t *testing.T) {
 		t.Fatal("SetMaxBudgetUSD should drive IsExceeded via MaxCostUSD fallback")
 	}
 }
+
+func TestChildLimitTrackerChargesAncestors(t *testing.T) {
+	root := NewLimitTracker(SafetyLimits{MaxTurns: 4, MaxBudgetUSD: 2})
+	first, second := root.Child(20), root.Child(3)
+	nested := first.Child(1)
+	if first.MaxTurns() != 4 || second.MaxTurns() != 3 || nested.MaxTurns() != 1 {
+		t.Fatal("child widened configured budget")
+	}
+	nested.RecordTurn()
+	if exhausted, _ := nested.IsExceeded(); !exhausted {
+		t.Fatal("nested turn ceiling ignored")
+	}
+	root.SetCostUSD(.5)
+	first.SetCostUSD(.5)
+	first.SetCostUSD(.5)
+	second.BeginRequest()
+	if exhausted, _ := second.IsExceeded(); exhausted {
+		t.Fatal("double counted absolute spend")
+	}
+	nested.RecordCost(1)
+	root.SetCostUSD(.5)
+	if exhausted, _ := second.IsExceeded(); !exhausted {
+		t.Fatal("ancestor spend not enforced on sibling")
+	}
+}

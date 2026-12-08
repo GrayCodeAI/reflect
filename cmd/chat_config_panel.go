@@ -986,7 +986,7 @@ func (m chatModel) selectConfigModelFromOptions(opts []configModelOption) (chatM
 	next.invalidateConnStatus()
 	next = next.stopConfigModelSearch(true)
 	next = next.closeConfigPanel()
-	if !reflectconfig.EvaluateSetupCached(context.Background()).NeedsSetup {
+	if !activeModelSetup().NeedsSetup {
 		next.messages = append(next.messages, displayMsg{
 			role:    "setup_complete",
 			content: next.session.Model(),

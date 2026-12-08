@@ -1,7 +1,6 @@
 package session
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 
@@ -18,12 +17,7 @@ func Rename(oldID, newID string) error {
 // RenameIn is the injectable-directory form used by tests and alternate
 // storage layouts.
 func RenameIn(dir, oldID, newID string) error {
-	if err := store.ValidateID(newID); err != nil {
-		return fmt.Errorf("invalid session name: %w", err)
-	}
-	oldPath := filepath.Join(dir, filepath.Base(oldID)+".jsonl")
-	newPath := filepath.Join(dir, newID+".jsonl")
-	return os.Rename(oldPath, newPath)
+	return store.RenameInDir(dir, oldID, newID)
 }
 
 // AddTag appends a label to a session's durable tag file.

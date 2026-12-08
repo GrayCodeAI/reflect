@@ -11,13 +11,20 @@ package evalloop
 import (
 	"context"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/engine"
 )
 
 // Event is a normalized view of one agent-loop step for evaluation reporting.
 type Event struct {
-	Type      string    `json:"type"` // "content", "error", "tool", ...
-	Content   string    `json:"content,omitempty"`
-	Timestamp time.Time `json:"timestamp"`
+	Type       string              `json:"type"` // "content", "error", "tool", ...
+	Content    string              `json:"content,omitempty"`
+	Timestamp  time.Time           `json:"timestamp"`
+	ToolName   string              `json:"tool_name,omitempty"`
+	ToolID     string              `json:"tool_id,omitempty"`
+	ToolState  string              `json:"tool_state,omitempty"`
+	ToolReason string              `json:"tool_reason,omitempty"`
+	Usage      *engine.StreamUsage `json:"usage,omitempty"`
 }
 
 // Result is the outcome of one agent-runtime evaluation.
@@ -29,9 +36,11 @@ type Result struct {
 	Output string `json:"output"`
 	// Events are the normalized loop events in order.
 	Events []Event `json:"events"`
-	// TokensUsed and CostUSD are reported by the backend, when known.
-	TokensUsed int     `json:"tokens_used"`
-	CostUSD    float64 `json:"cost_usd"`
+	// TokensEstimated identifies runs where one or more turns omitted provider usage.
+	// CostUSD uses the session pricing model. Local scripted runs are free.
+	TokensEstimated bool    `json:"tokens_estimated,omitempty"`
+	TokensUsed      int     `json:"tokens_used"`
+	CostUSD         float64 `json:"cost_usd"`
 	// Transcript is the snapshot of the session's raw messages, for offline
 	// replay of a failing run.
 	Transcript []byte `json:"-"`

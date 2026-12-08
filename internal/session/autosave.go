@@ -3,6 +3,7 @@ package session
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -103,6 +104,22 @@ type LockFile struct {
 	fl   *flock.Flock
 }
 
+// AcquireExistingLock takes the writer lock for a continuation. Since lock
+// files live past release, first verify the session before creating its first
+// lock file. A request for an unknown ID must not leave permanent files.
+// Callers load the current session after acquiring the lock.
+func AcquireExistingLock(id string) (*LockFile, error) {
+	if err := ValidateID(id); err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(filepath.Join(sessionsDir(), idElem(id)+".lock")); errors.Is(err, os.ErrNotExist) {
+		if _, err := Load(id); err != nil {
+			return nil, err
+		}
+	}
+	return AcquireLock(id)
+}
+
 // AcquireLock takes the session lock. Returns a *SessionLockedError if
 // another live instance holds it. A leftover lock file from a crashed
 // process is reclaimed automatically because its flock died with the process.
@@ -111,7 +128,10 @@ func AcquireLock(sessionID string) (*LockFile, error) {
 		return nil, err
 	}
 	dir := sessionsDir()
-	path := filepath.Join(dir, sessionID+".lock")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, idElem(sessionID)+".lock")
 
 	fl := flock.New(path)
 	ok, err := fl.TryLock()
@@ -234,28 +254,18 @@ func splitWords(s string) []string {
 
 // CleanOldSessions removes sessions older than the given duration.
 func CleanOldSessions(maxAge time.Duration) (int, error) {
-	dir := sessionsDir()
-	entries, err := os.ReadDir(dir)
+	entries, err := List()
 	if err != nil {
 		return 0, err
 	}
-
-	removed := 0
 	cutoff := time.Now().Add(-maxAge)
-
-	for _, e := range entries {
-		ext := filepath.Ext(e.Name())
-		if ext != ".jsonl" && ext != ".json" {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		if info.ModTime().Before(cutoff) {
-			if err := os.Remove(filepath.Join(dir, e.Name())); err == nil {
-				removed++
+	removed := 0
+	for _, entry := range entries {
+		if entry.UpdatedAt.Before(cutoff) {
+			if err := Delete(entry.ID); err != nil {
+				return removed, err
 			}
+			removed++
 		}
 	}
 	return removed, nil
@@ -292,8 +302,7 @@ func ExportToMarkdown(sess *Session) string {
 
 // SearchSessions searches across all sessions for content.
 func SearchSessions(query string, maxResults int) ([]SearchResult, error) {
-	dir := sessionsDir()
-	entries, err := os.ReadDir(dir)
+	entries, err := List()
 	if err != nil {
 		return nil, err
 	}
@@ -303,17 +312,10 @@ func SearchSessions(query string, maxResults int) ([]SearchResult, error) {
 		if len(results) >= maxResults {
 			break
 		}
-		ext := filepath.Ext(e.Name())
-		if ext != ".jsonl" && ext != ".json" {
-			continue
-		}
-
-		id := e.Name()[:len(e.Name())-len(ext)]
-		// Stream JSONL sessions line-by-line instead of loading the whole
-		// transcript into memory, and stop as soon as the limit is reached
-		// (Phase 3). Legacy single-document .json files still use Load.
-		if ext == ".jsonl" {
-			matches, serr := searchSessionFileStream(filepath.Join(dir, e.Name()), id, query, maxResults-len(results))
+		id := e.ID
+		// Plain JSONL can stop reading as soon as it reaches the result limit.
+		if filepath.Ext(e.ExportPath) == ".jsonl" {
+			matches, serr := searchSessionFileStream(e.ExportPath, id, query, maxResults-len(results))
 			if serr != nil {
 				continue
 			}

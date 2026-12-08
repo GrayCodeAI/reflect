@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"fmt"
+
 	"github.com/spf13/cobra"
 )
 
@@ -13,6 +15,19 @@ func init() {
 	cobra.AddTemplateFunc("gcHeader", func(s string) string { return auditTint(s, reflectColor) })
 	cobra.AddTemplateFunc("gcCmd", func(s string) string { return auditTint(s, textPrimary) })
 	cobra.AddTemplateFunc("gcDesc", func(s string) string { return auditTint(s, textMuted) })
+	cobra.AddTemplateFunc("gcEnabled", func(cmd *cobra.Command) bool { return harnessCommandEnabled(cmd, mountedHarness.Load()) })
+	help := rootCmd.HelpFunc()
+	rootCmd.SetHelpFunc(func(cmd *cobra.Command, args []string) {
+		// Cobra serves --help before its persistent pre-run hook.
+		plan, err := resolveHarnessPlan()
+		if err != nil {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), err)
+			return
+		}
+		prev := mountedHarness.Swap(&plan)
+		defer mountedHarness.Store(prev)
+		help(cmd, args)
+	})
 	rootCmd.SetUsageTemplate(modernUsageTemplate)
 }
 
@@ -26,13 +41,13 @@ const modernUsageTemplate = `{{gcHeader "Usage:"}}{{if .Runnable}}
 {{gcHeader "Examples:"}}
 {{.Example}}{{end}}{{if .HasAvailableSubCommands}}{{$cmds := .Commands}}{{if eq (len .Groups) 0}}
 
-{{gcHeader "Available Commands:"}}{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name "help"))}}
+{{gcHeader "Available Commands:"}}{{range $cmds}}{{if (and (gcEnabled .) (or .IsAvailableCommand (eq .Name "help")))}}
   {{gcCmd (rpad .Name .NamePadding)}} {{gcDesc .Short}}{{end}}{{end}}{{else}}{{range $group := .Groups}}
 
-{{gcHeader .Title}}{{range $cmds}}{{if (and (eq .GroupID $group.ID) (or .IsAvailableCommand (eq .Name "help")))}}
+{{gcHeader .Title}}{{range $cmds}}{{if (and (eq .GroupID $group.ID) (and (gcEnabled .) (or .IsAvailableCommand (eq .Name "help"))))}}
   {{gcCmd (rpad .Name .NamePadding)}} {{gcDesc .Short}}{{end}}{{end}}{{end}}{{if not .AllChildCommandsHaveGroup}}
 
-{{gcHeader "Additional Commands:"}}{{range $cmds}}{{if (and (eq .GroupID "") (or .IsAvailableCommand (eq .Name "help")))}}
+{{gcHeader "Additional Commands:"}}{{range $cmds}}{{if (and (eq .GroupID "") (and (gcEnabled .) (or .IsAvailableCommand (eq .Name "help"))))}}
   {{gcCmd (rpad .Name .NamePadding)}} {{gcDesc .Short}}{{end}}{{end}}{{end}}{{end}}{{end}}{{if .HasAvailableLocalFlags}}
 
 {{gcHeader "Flags:"}}

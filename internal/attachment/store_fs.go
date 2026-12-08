@@ -1,11 +1,14 @@
 package attachment
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -16,11 +19,18 @@ import (
 type FSStore struct {
 	root   string
 	limits Limits
+	reuse  bool
 }
 
 // NewFSStore creates a store rooted at dir with [DefaultLimits].
 func NewFSStore(root string) *FSStore {
 	return &FSStore{root: root, limits: DefaultLimits()}
+}
+
+// NewReusableFSStore accepts retries of the same verified object while
+// retaining the same image admission limits as NewFSStore.
+func NewReusableFSStore(root string) *FSStore {
+	return &FSStore{root: root, limits: DefaultLimits(), reuse: true}
 }
 
 // NewFSStoreWithLimits creates a store rooted at dir with an explicit policy.
@@ -75,31 +85,54 @@ func (s *FSStore) SaveImage(ctx context.Context, input SaveImage) (Ref, error) {
 	return s.saveImage(ctx, input)
 }
 
-func (s *FSStore) saveImage(_ context.Context, input SaveImage) (Ref, error) {
-	id := contentID(input.Data)
-	path := filepath.Join(s.root, string(id))
-
-	// Content-addressed objects are immutable: duplicate writes are rejected.
-	if _, err := os.Stat(path); err == nil {
-		return Ref{}, &Error{Code: CodeWriteFailed, Msg: "duplicate attachment write rejected (object already exists)"}
+func (s *FSStore) saveImage(ctx context.Context, input SaveImage) (Ref, error) {
+	ref, err := Reference(input)
+	if err != nil {
+		return Ref{}, err
 	}
-	if err := os.MkdirAll(s.root, 0o755); err != nil {
+	path := filepath.Join(s.root, string(ref.AttachmentID))
+	if err := os.MkdirAll(s.root, 0o700); err != nil {
 		return Ref{}, &Error{Code: CodeWriteFailed, Msg: "cannot create attachment root", Err: err}
 	}
-	if err := os.WriteFile(path, input.Data, 0o644); err != nil {
+	// Publish a complete immutable file without racing concurrent readers or
+	// two uploads of identical bytes.
+	tmp, err := os.CreateTemp(s.root, ".upload-*")
+	if err != nil {
+		return Ref{}, &Error{Code: CodeWriteFailed, Msg: "cannot stage attachment", Err: err}
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	_, err = tmp.Write(input.Data)
+	closeErr := tmp.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		return Ref{}, &Error{Code: CodeWriteFailed, Msg: "cannot persist attachment", Err: err}
 	}
-	width, height, _, err := decodeInfo(input.Data)
+	if err := os.Link(tmp.Name(), path); err != nil {
+		if s.reuse && errors.Is(err, os.ErrExist) {
+			_, err := s.ReadImage(ctx, ref)
+			return ref, err
+		}
+		return Ref{}, &Error{Code: CodeWriteFailed, Msg: "cannot publish immutable attachment", Err: err}
+	}
+	return ref, nil
+}
+
+// Reference reconstructs an object's content address from inline session
+// bytes. Store.ReadImage verifies that reference before exposing an object.
+func Reference(input SaveImage) (Ref, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(input.Data))
 	if err != nil {
 		// Validated above; unreachable unless the file was mutated underneath.
 		return Ref{}, &Error{Code: CodeCorrupt, Msg: "validated image no longer decodes", Err: err}
 	}
 	return Ref{
-		AttachmentID: id,
+		AttachmentID: contentID(input.Data),
 		MediaType:    input.MediaType,
 		Bytes:        len(input.Data),
-		Width:        width,
-		Height:       height,
+		Width:        cfg.Width,
+		Height:       cfg.Height,
 		Name:         input.Name,
 	}, nil
 }
@@ -111,11 +144,16 @@ func (s *FSStore) ReadImage(_ context.Context, ref Ref) (Stored, error) {
 		return Stored{}, err
 	}
 	path := filepath.Join(s.root, string(ref.AttachmentID))
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path) // #nosec G304 -- validated object name under the fixed store root
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return Stored{}, &Error{Code: CodeNotFound, Msg: "attachment object not found", Err: err}
 		}
+		return Stored{}, &Error{Code: CodeReadFailed, Msg: "cannot read attachment object", Err: err}
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, int64(s.limits.MaxImageBytes)+1))
+	if err != nil {
 		return Stored{}, &Error{Code: CodeReadFailed, Msg: "cannot read attachment object", Err: err}
 	}
 	if contentID(data) != ref.AttachmentID {
@@ -132,7 +170,7 @@ func (s *FSStore) ReadImage(_ context.Context, ref Ref) (Stored, error) {
 
 // validateRef rejects structurally invalid references before any I/O.
 func validateRef(ref Ref) error {
-	if ref.AttachmentID == "" {
+	if ref.AttachmentID == "" || filepath.Base(string(ref.AttachmentID)) != string(ref.AttachmentID) || !filepath.IsLocal(string(ref.AttachmentID)) {
 		return &Error{Code: CodeInvalidRef, Msg: "attachment id is empty"}
 	}
 	if formatFor(ref.MediaType) == "" {

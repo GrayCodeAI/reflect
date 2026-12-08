@@ -17,14 +17,34 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
+// WorkerSessionFactory creates an independent session for a feature. Allowed
+// contains the tools permitted by the role, including the read-only validator.
+type WorkerSessionFactory func(ctx context.Context, provider, model, prompt string, allowed []tool.Tool) (*engine.Session, error)
+
+func (cfg Config) newWorkerSession(ctx context.Context, provider, model, prompt, workDir string, allowed []tool.Tool) (*engine.Session, error) {
+	if cfg.WorkerModel != "" {
+		model = cfg.WorkerModel
+	}
+	var sess *engine.Session
+	if cfg.SessionFactory != nil {
+		var err error
+		sess, err = cfg.SessionFactory(ctx, provider, model, prompt, allowed)
+		if err != nil {
+			return nil, fmt.Errorf("mount mission worker: %w", err)
+		}
+	} else {
+		selection := reflectconfig.EffectiveSelection(ctx, reflectconfig.SelectionOptions{ProviderOverride: provider, ModelOverride: model})
+		sess = engine.NewReflectSession(ctx, selection, provider, model, prompt, tool.NewRegistry(allowed...))
+	}
+	sess.Tools().SetWorkingDir(workDir)
+	sess.SetAllowedDirs([]string{workDir})
+	return sess, nil
+}
+
 // EngineWorker returns a WorkerFunc that runs an actual engine session
 // in an isolated git worktree for each feature.
 func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
 	return func(ctx context.Context, feature *Feature, missionDir string, cfg Config) (*Handoff, error) {
-		if cfg.WorkerModel != "" {
-			model = cfg.WorkerModel
-		}
-
 		// Create worktree for isolation
 		wtPath, err := createWorktree(ctx, cfg.RepoDir, cfg.BaseBranch, feature.Branch)
 		if err != nil {
@@ -55,12 +75,10 @@ func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
 		}
 
 		// Create engine session with tools
-		registry := tool.NewRegistry(baseWorkerTools()...)
-		selection := reflectconfig.EffectiveSelection(ctx, reflectconfig.SelectionOptions{
-			ProviderOverride: provider,
-			ModelOverride:    model,
-		})
-		sess := engine.NewReflectSession(ctx, selection, provider, model, systemPrompt, registry)
+		sess, err := cfg.newWorkerSession(ctx, provider, model, systemPrompt, wtPath, baseWorkerTools())
+		if err != nil {
+			return nil, err
+		}
 		// Attribute this worker's usage-ledger records to the mission and
 		// feature (per-helper cost reporting).
 		sess.SetUsageAttribution(engine.UsageAttribution{
@@ -122,8 +140,11 @@ func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
 
 		// Collect output and persist assistant content as it streams.
 		var response strings.Builder
+		var streamErr error
 		for ev := range events {
 			switch ev.Type {
+			case "error":
+				streamErr = fmt.Errorf("worker model turn: %s", ev.Content)
 			case "content":
 				response.WriteString(ev.Content)
 				_ = writer.Write(types.RelayMessage{Role: "assistant", Content: ev.Content})
@@ -133,6 +154,10 @@ func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
 					ToolUse: []types.ToolCall{{Name: ev.ToolName, ID: ev.ToolID}},
 				})
 			}
+		}
+
+		if streamErr != nil {
+			return nil, streamErr
 		}
 
 		// Check for commit
@@ -225,10 +250,6 @@ func readOnlyWorkerTools() []tool.Tool {
 // the agent that writes the code is never the agent that signs off on it.
 func ReadOnlyValidationWorker(provider, model, systemPrompt string) WorkerFunc {
 	return func(ctx context.Context, feature *Feature, missionDir string, cfg Config) (*Handoff, error) {
-		if cfg.WorkerModel != "" {
-			model = cfg.WorkerModel
-		}
-
 		wtPath, err := createWorktree(ctx, cfg.RepoDir, cfg.BaseBranch, feature.Branch)
 		if err != nil {
 			return nil, fmt.Errorf("worktree: %w", err)
@@ -250,12 +271,10 @@ func ReadOnlyValidationWorker(provider, model, systemPrompt string) WorkerFunc {
 			feature.ID, feature.Description, feature.ExpectedBehavior, wtPath,
 		)
 
-		registry := tool.NewRegistry(readOnlyWorkerTools()...)
-		selection := reflectconfig.EffectiveSelection(ctx, reflectconfig.SelectionOptions{
-			ProviderOverride: provider,
-			ModelOverride:    model,
-		})
-		sess := engine.NewReflectSession(ctx, selection, provider, model, systemPrompt, registry)
+		sess, err := cfg.newWorkerSession(ctx, provider, model, systemPrompt, wtPath, readOnlyWorkerTools())
+		if err != nil {
+			return nil, err
+		}
 		// Attribute the read-only validator's usage-ledger records to the
 		// mission and feature (per-helper cost reporting).
 		sess.SetUsageAttribution(engine.UsageAttribution{
@@ -285,10 +304,17 @@ func ReadOnlyValidationWorker(provider, model, systemPrompt string) WorkerFunc {
 		}
 
 		var response strings.Builder
+		var streamErr error
 		for ev := range events {
-			if ev.Type == "content" {
+			switch ev.Type {
+			case "content":
 				response.WriteString(ev.Content)
+			case "error":
+				streamErr = fmt.Errorf("validation model turn: %s", ev.Content)
 			}
+		}
+		if streamErr != nil {
+			return nil, streamErr
 		}
 
 		return &Handoff{

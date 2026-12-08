@@ -3,6 +3,7 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -112,7 +113,7 @@ func TestClientServer_PermissionRequest(t *testing.T) {
 		"toolName":  "FileWrite",
 		"summary":   "Write main.go",
 	}
-	resp, ok := server.call("session/request_permission", reqPermPayload, 5*time.Second)
+	resp, ok := server.callContext(t.Context(), "session/request_permission", reqPermPayload, 5*time.Second)
 	if !ok {
 		t.Fatal("server.call timed out or failed")
 	}
@@ -160,5 +161,64 @@ func TestClient_HandshakeFailureTimeout(t *testing.T) {
 	_, err := Connect(ctx, r, w, WithTimeout(50*time.Millisecond))
 	if err == nil {
 		t.Fatal("expected handshake timeout error, got nil")
+	}
+}
+
+func TestClientRoutesStructuredQuestionsAndPermissionDetails(t *testing.T) {
+	questions := make(chan Question, 1)
+	approvals := make(chan PermissionRequest, 1)
+	client, server, cleanup := setupClientServer(t,
+		WithOnStructuredQuestion(func(_ string, q Question) (string, error) { questions <- q; return "two", nil }),
+		WithOnPermissionRequest(func(req PermissionRequest) (bool, error) { approvals <- req; return false, nil }))
+	defer cleanup()
+	id, err := client.NewSession(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, ok := server.callContext(t.Context(), "session/askUser", map[string]any{"sessionId": id, "question": "choose", "input": map[string]any{"question": "choose", "options": []string{"one", "two"}, "multi_select": true}}, time.Second)
+	if !ok || string(reply.Result) != `{"answer":"two"}` {
+		t.Fatalf("answer: %+v", reply)
+	}
+	q := <-questions
+	if len(q.Options) != 2 || !q.MultiSelect {
+		t.Fatal(q)
+	}
+	reply, ok = server.callContext(t.Context(), "session/request_permission", map[string]any{"sessionId": id, "toolName": "FileWrite", "identity": "write exact path", "toolCall": map[string]any{"toolCallId": "tc-1", "title": "write fixture"}, "options": []map[string]string{{"kind": "reject_once", "optionId": "reject-fixture"}}}, time.Second)
+	if !ok || !strings.Contains(string(reply.Result), "reject-fixture") {
+		t.Fatal(string(reply.Result))
+	}
+	a := <-approvals
+	if a.ToolName != "FileWrite" || a.ToolCallID != "tc-1" || a.Summary != "write fixture" || a.Identity != "write exact path" {
+		t.Fatal(a)
+	}
+}
+
+func TestJournalWatchWakesForSurfaceAppend(t *testing.T) {
+	client, server, cleanup := setupClientServer(t)
+	defer cleanup()
+	id, err := client.NewSession(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := client.Events(t.Context(), id, 0, 64)
+	if err != nil || page.Next == 0 {
+		t.Fatalf("initial journal: %+v %v", page, err)
+	}
+	cursor := page.Next
+	done := make(chan error, 1)
+	go func() {
+		p, err := client.WatchEvents(t.Context(), id, cursor, 1, 2*time.Second)
+		if err == nil && (len(p.Events) != 1 || p.Next <= cursor) {
+			err = fmt.Errorf("unexpected page: %+v", p)
+		}
+		done <- err
+	}()
+	server.lookupSession(id).sess.AddUser("wake the SDK reader")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	page, err = client.WatchEvents(t.Context(), id, cursor+1, 1, time.Millisecond)
+	if err != nil || len(page.Events) != 0 || page.Next != cursor+1 {
+		t.Fatalf("timeout page: %+v %v", page, err)
 	}
 }

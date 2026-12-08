@@ -12,6 +12,7 @@ import (
 // Agent is a user-defined persona with a custom system prompt.
 // Stored as markdown files with YAML frontmatter in Reflect user state.
 type Agent struct {
+	Preset      string `json:"preset,omitempty"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Model       string `json:"model,omitempty"`
@@ -70,6 +71,8 @@ func Parse(content, filePath string) (*Agent, error) {
 		switch key {
 		case "name":
 			agent.Name = val
+		case "preset":
+			agent.Preset = val
 		case "description":
 			agent.Description = val
 		case "model":

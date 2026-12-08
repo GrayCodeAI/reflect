@@ -38,6 +38,7 @@ type turnContext struct {
 	activeModel string
 	maxTok      int
 	smallTalk   bool
+	noTools     bool
 	lastUserMsg string
 	taskType    string
 }
@@ -60,7 +61,11 @@ func (s *Session) buildTurnOptions(tc turnContext) types.ChatOptions {
 		// schemas. Those instructions can turn a greeting into repository work.
 		// Omit tool choice along with tools: strict gateways reject even
 		// "none" when no tool definitions are supplied.
-		return s.ChatLLM().BuildOptions(prompt.System(), activeModel, maxTok, nil)
+		system := prompt.System()
+		if fixed := s.operatorPrompt(); fixed != nil {
+			system = *fixed
+		}
+		return s.ChatLLM().BuildOptions(system, activeModel, maxTok, nil)
 	}
 	baseOpts := s.ChatLLM().BuildOptions(baseSystem, activeModel, maxTok, nil)
 	opts := baseOpts
@@ -123,7 +128,7 @@ func (s *Session) buildTurnOptions(tc turnContext) types.ChatOptions {
 	if addon := s.workModeSystemAddon(); addon != "" {
 		opts.System += "\n\n" + addon
 	}
-	if s.Tools() != nil && s.Tools().Registry() != nil {
+	if !tc.noTools && s.Tools() != nil && s.Tools().Registry() != nil {
 		// Promote only the small set of registered tools that match the
 		// current request. This keeps the default schema compact while
 		// making URL, verification, git, and code-intelligence requests
@@ -138,13 +143,29 @@ func (s *Session) buildTurnOptions(tc turnContext) types.ChatOptions {
 
 // Stream runs the agentic loop: LLM → tool_use → execute → loop.
 func (s *Session) Stream(ctx context.Context) (<-chan StreamEvent, error) {
+	if s.evalStateDir != "" {
+		ctx = hooks.WithRegistry(ctx, hooks.NewRegistry())
+	}
+	s.mu.Lock()
+	ctx = hooks.WithAdditionalHooks(ctx, s.pluginHooks)
+	s.harnessStarted = true
+	driver, err := s.harness.driver, s.harnessErr
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if driver == nil {
+		driver = agentDriver
+	}
 	ch := make(chan StreamEvent, 64)
-	go s.agentLoop(ctx, ch)
+	go func() {
+		defer close(ch)
+		driver(ctx, s, ch)
+	}()
 	return ch, nil
 }
 
-func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
-	defer close(ch)
+func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowTools bool) {
 	// emit sends an event to the consumer, but abandons the send (instead of
 	// blocking forever) if the context is already done — e.g. the consumer
 	// exited early after an error. This bounds the agentLoop goroutine and
@@ -233,10 +254,31 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 	}
 
 	// Auto-skill: load smart skills once at session start for per-turn matching
-	s.LifecycleSvc().LoadSmartSkills()
+	s.LifecycleSvc().LoadSmartSkills(s.WorkingDir())
 
 	recoveryCount := 0
 	turnCount := 0
+	// Provider retry/turn limits restart with each user prompt. Journal turn
+	// numbers continue across the persisted conversation, including cold resume.
+	journal := s.Persistence().Journal()
+	journalTurn := 0
+	if journal != nil {
+		starts := journal.OfType(eventlog.TurnStart)
+		if len(starts) > 0 {
+			if last, ok := starts[len(starts)-1].Data.(eventlog.BoundaryFact); ok {
+				journalTurn = last.Turn
+			}
+		}
+	}
+	openBoundary := false
+	closeBoundary := func(reason string) {
+		if openBoundary {
+			journal.AppendStepEnd(journalTurn, 1)
+			journal.AppendTurnEnd(journalTurn, reason)
+			openBoundary = false
+		}
+	}
+	defer closeBoundary("interrupted")
 	toolTurns := 0 // turns that used tools (for skill distillation)
 	var toolsUsedSet map[string]bool
 	var filesModifiedSet map[string]bool
@@ -249,19 +291,18 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 		// Close the boundary of the previous turn before evaluating whether to
 		// start another. Doing this first keeps the guard-condition exit path
 		// from leaving the prior turn unclosed.
-		if j := s.Persistence().Journal(); j != nil && turnCount > 0 {
-			j.AppendStepEnd(turnCount, 1)
-			j.AppendTurnEnd(turnCount, "completed")
-		}
+		closeBoundary("completed")
 		if !s.checkGuardConditions(ctx, ch, turnCount, snowball, loopDet) {
 			return
 		}
 		s.EnsureSkillCatalogStatement()
 		turnCount++
 
-		if j := s.Persistence().Journal(); j != nil {
-			j.AppendTurnStart(turnCount)
-			j.AppendStepStart(turnCount, 1)
+		if journal != nil {
+			journalTurn++
+			journal.AppendTurnStart(journalTurn)
+			journal.AppendStepStart(journalTurn, 1)
+			openBoundary = true
 		}
 
 		if s.LifecycleSvc().Limits() != nil {
@@ -319,7 +360,7 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 					})
 				}
 				// Apply adaptive system prompt if generated
-				if preResult.SystemPrompt != "" {
+				if preResult.SystemPrompt != "" && s.operatorPrompt() == nil {
 					s.Persistence().SetSystem(preResult.SystemPrompt)
 				}
 			}
@@ -433,6 +474,7 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 			activeModel: activeModel,
 			maxTok:      maxTok,
 			smallTalk:   smallTalk,
+			noTools:     !allowTools,
 			lastUserMsg: lastUserMsg,
 			taskType:    taskType,
 		})
@@ -505,7 +547,7 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 			sawThinking = false
 			// Emit stream block-start lifecycle event (DSH block-start seam).
 			if j := s.Persistence().Journal(); j != nil {
-				j.AppendStreamBlockStart(turnCount, streamAttempt+1)
+				j.AppendStreamBlockStart(journalTurn, 1)
 			}
 		eventLoop:
 			for {
@@ -534,7 +576,7 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 					case "content":
 						textContent.WriteString(ev.Content)
 						if j := s.Persistence().Journal(); j != nil {
-							j.AppendAssistantChunk(turnCount, 1, ev.Content)
+							j.AppendAssistantChunk(journalTurn, 1, ev.Content)
 						}
 						ch <- StreamEvent{Type: "content", Content: ev.Content}
 					case "thinking":
@@ -542,7 +584,7 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 							sawThinking = true
 							thinkingContent.WriteString(ev.Thinking)
 							if j := s.Persistence().Journal(); j != nil {
-								j.AppendAssistantThinkingChunk(turnCount, 1, ev.Thinking)
+								j.AppendAssistantThinkingChunk(journalTurn, 1, ev.Thinking)
 							}
 						}
 						ch <- StreamEvent{Type: "thinking", Content: ev.Thinking}
@@ -557,14 +599,14 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 										deltaArgs = str
 									}
 								}
-								j.AppendToolCallDelta(turnCount, 1, ev.ToolCall.Name, deltaArgs)
+								j.AppendToolCallDelta(journalTurn, 1, ev.ToolCall.Name, deltaArgs)
 							}
 						}
 					case "usage":
 						if ev.Usage != nil {
 							lastUsage = ev.Usage
 							if usageLedger.shouldRecord(ev.Usage, false) {
-								s.recordStreamUsage(ch, ev.Usage, resolvedProvider, resolvedModel, taskType, apiStart)
+								s.recordStreamUsage(ch, ev.Usage, resolvedProvider, resolvedModel, taskType, apiStart, false)
 							}
 						}
 					case "error":
@@ -582,7 +624,7 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 						if ev.Usage != nil {
 							lastUsage = ev.Usage
 							if usageLedger.shouldRecord(ev.Usage, true) {
-								s.recordStreamUsage(ch, ev.Usage, resolvedProvider, resolvedModel, taskType, apiStart)
+								s.recordStreamUsage(ch, ev.Usage, resolvedProvider, resolvedModel, taskType, apiStart, false)
 							}
 						}
 					}
@@ -605,7 +647,7 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 					}
 					if resp.Usage != nil {
 						lastUsage = resp.Usage
-						s.recordStreamUsage(ch, resp.Usage, resolvedProvider, resolvedModel, taskType, apiStart)
+						s.recordStreamUsage(ch, resp.Usage, resolvedProvider, resolvedModel, taskType, apiStart, false)
 					}
 					streamErr = nil
 					break
@@ -667,8 +709,8 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 		}
 		// Emit stream block-end + finish lifecycle events (DSH block-end/finish seam).
 		if j := s.Persistence().Journal(); j != nil {
-			j.AppendStreamBlockEnd(turnCount, 1)
-			j.AppendStreamFinish(turnCount, 1, stopReason)
+			j.AppendStreamBlockEnd(journalTurn, 1)
+			j.AppendStreamFinish(journalTurn, 1, stopReason)
 		}
 		if streamErr != nil {
 			emit(StreamEvent{Type: "error", Content: streamErr.Error()})
@@ -683,7 +725,7 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 					PromptTokens:     inputTokens,
 					CompletionTokens: completionEst,
 				}
-				s.recordStreamUsage(ch, lastUsage, resolvedProvider, resolvedModel, taskType, apiStart)
+				s.recordStreamUsage(ch, lastUsage, resolvedProvider, resolvedModel, taskType, apiStart, true)
 			}
 		}
 
@@ -736,10 +778,13 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 		// Tool-free turns are authoritative even if a provider emits unsolicited
 		// tool calls. Do not inspect the repository or render tool activity just
 		// because a model returned tools that were not offered for this turn.
-		if smallTalk && len(toolCalls) > 0 {
+		if (smallTalk || !allowTools) && len(toolCalls) > 0 {
 			toolCalls = nil
 			if strings.TrimSpace(textContent.String()) == "" {
 				reply := "I'm Reflect, developed by GrayCodeAI. How can I help?"
+				if !allowTools {
+					reply = "This chat profile has tool calls disabled."
+				}
 				textContent.WriteString(reply)
 				emit(StreamEvent{Type: "content", Content: reply})
 			}
@@ -776,7 +821,7 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 		// continuation and exposes one normalized stream to Reflect. Legacy clients
 		// retain the historical synthetic turn so injected integrations do not
 		// change behavior while they migrate to the facade.
-		if !managesResilience && stopReason == "max_tokens" && len(toolCalls) == 0 && recoveryCount < maxRecoveryRetries {
+		if allowTools && !managesResilience && stopReason == "max_tokens" && len(toolCalls) == 0 && recoveryCount < maxRecoveryRetries {
 			recoveryCount++
 			assistantThinking := thinkingContent.String()
 			if strings.TrimSpace(assistantThinking) == "" {
@@ -790,10 +835,7 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 		// No tool calls — done
 		if len(toolCalls) == 0 {
 			// This is the end of the stream; close the active boundaries.
-			if j := s.Persistence().Journal(); j != nil {
-				j.AppendStepEnd(turnCount, 1)
-				j.AppendTurnEnd(turnCount, "completed")
-			}
+			closeBoundary("completed")
 			// Integration pipeline: post-response (format, score, redact, cache, learn)
 			if s.LifecycleSvc().Pipeline() != nil && textContent.Len() > 0 {
 				postResult := s.LifecycleSvc().Pipeline().PostResponse(textContent.String(), s.Persistence().RawMessages())
@@ -898,13 +940,26 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 						j.AppendToolCodeDispatchStart(lang)
 					}
 				}
+				if cn == "RunCode" {
+					j.AppendToolCodeDispatchStart("wasm")
+				}
 				if cn == "WebSearch" {
 					j.AppendWebDeepSeekSearch(extractWebSearchQuery(tc.Arguments))
 				}
 			}
 		}
 
+		if journal != nil {
+			for _, call := range toolCalls {
+				journal.Append(eventlog.ToolWorkflowStart, eventlog.ToolWorkflowBounds{Turn: journalTurn, CallID: call.ID, Tool: call.Name})
+			}
+		}
 		results := s.Tools().ExecuteAll(ctx, toolCalls, ch, turnCount, textContent.String())
+		if journal != nil {
+			for _, result := range results {
+				journal.Append(eventlog.ToolWorkflowEnd, eventlog.ToolWorkflowBounds{Turn: journalTurn, CallID: result.tc.ID, Tool: result.tc.Name, Status: string(result.state)})
+			}
+		}
 
 		// Emit command.done events for Bash tool calls after execution (DSH
 		// command.done seam). command.run fires before execution; command.done
@@ -927,6 +982,9 @@ func (s *Session) agentLoop(ctx context.Context, ch chan<- StreamEvent) {
 					if lang := detectCodeLanguage(cmd); lang != "" {
 						j.AppendToolCodeDispatch(lang)
 					}
+				}
+				if canonicalToolName(r.tc.Name) == "RunCode" {
+					j.AppendToolCodeDispatch("wasm")
 				}
 			}
 		}

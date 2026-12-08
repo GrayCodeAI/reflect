@@ -66,7 +66,7 @@ func DecompressSession(id string) (*Session, error) {
 	// Try .jsonl.gz first, then .json.gz
 	var gzPath string
 	for _, ext := range []string{".jsonl.gz", ".json.gz"} {
-		candidate := filepath.Join(dir, id+ext)
+		candidate := filepath.Join(dir, idElem(id)+ext)
 		if _, err := os.Stat(candidate); err == nil {
 			gzPath = candidate
 			break

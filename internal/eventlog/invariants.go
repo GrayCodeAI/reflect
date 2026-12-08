@@ -208,7 +208,14 @@ func ValidateRelations(events []Event) error {
 			if callID != "" {
 				delete(trace.pendingCalls, callID)
 			}
-		case TodoWrite, RequestHeader, RequestContext:
+		case RequestHeader:
+			// Reflect records the initial system prompt and tool catalog when the session
+			// is created, before the first user message opens a turn.
+			if f, ok := ev.Data.(RequestHeaderFact); ok && f.Reason == RequestHeaderInitial && trace.nextTurn == 1 {
+				continue
+			}
+			fallthrough
+		case TodoWrite, RequestContext:
 			// Core execution events must be turn-enclosed.
 			if trace.openTurn == 0 {
 				return fmt.Errorf("eventlog: %s appended outside any open turn (index %d)", ev.Type, i)

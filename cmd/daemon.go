@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -129,9 +130,6 @@ func runDaemonStart(_ *cobra.Command, _ []string) error {
 		})))
 	}
 
-	// Replace the discarded logger with the real file-backed logger.
-	newSession := newConfiguredReflectSessionFactory(settings, daemonLogger)
-
 	// Log startup banner.
 	daemonLogger.Info("reflect daemon starting", map[string]interface{}{
 		"host":              daemonHost,
@@ -160,44 +158,19 @@ func runDaemonStart(_ *cobra.Command, _ []string) error {
 		secLog = l
 	}
 
-	factory := func(req daemon.ChatRequest) (*engine.Session, error) {
-		systemPrompt, err := buildSystemPrompt()
-		if err != nil {
-			return nil, err
-		}
-		var agentModel string
-		systemPrompt, agentModel, err = daemonAgentConfig(req.Agent, systemPrompt)
-		if err != nil {
-			return nil, err
-		}
-		modelOverride := ""
-		if req.Model != "" {
-			modelOverride = req.Model
-		} else if agentModel != "" {
-			modelOverride = agentModel
-		}
-		session, err := newSession(systemPrompt, modelOverride)
-		if err != nil {
-			return nil, err
-		}
-		// Wire the audit log into the session's tool service so tool
-		// executions are recorded in the tamper-evident log.
-		if secLog != nil {
-			session.Tools().WithAuditLog(secLog)
-		}
-		return session, nil
-	}
+	factory := daemonSessionFactory(settings, daemonLogger, secLog)
 
 	daemon.SetVersion(version)
 	srv := daemon.New(daemon.Config{
-		Port:        daemonPort,
-		Host:        daemonHost,
-		APIKey:      apiKey,
-		CORSOrigins: daemonCORSOrigins,
-		TLSCertFile: daemonTLSCertFile,
-		TLSKeyFile:  daemonTLSKeyFile,
-		SecurityLog: secLog,
-		MaxAutonomy: daemonAutonomyFromFlag(daemonAutonomy),
+		Port:           daemonPort,
+		Host:           daemonHost,
+		APIKey:         apiKey,
+		CORSOrigins:    daemonCORSOrigins,
+		TLSCertFile:    daemonTLSCertFile,
+		TLSKeyFile:     daemonTLSKeyFile,
+		SecurityLog:    secLog,
+		MaxAutonomy:    daemonAutonomyFromFlag(daemonAutonomy),
+		MaxAutonomySet: true,
 	}, factory)
 	srv.SetGraphFactory(func(ctx context.Context, req daemon.GraphRequest) (executiongraph.Export, error) {
 		if err := ctx.Err(); err != nil {
@@ -211,9 +184,7 @@ func runDaemonStart(_ *cobra.Command, _ []string) error {
 		)
 	})
 
-	// Wire Relay's authoritative local preflight into GET /v1/ready. A session
-	// factory only proves Reflect can attempt construction; readiness additionally
-	// requires Relay's provider state, catalog, credentials, and model selection.
+	// Readiness checks the selected model service's local configuration.
 	srv.SetReadyFn(daemonReadyProbe(factory))
 	addr, err := srv.Start()
 	if err != nil {
@@ -331,18 +302,31 @@ func slogLevelFromString(s string) slog.Level {
 	}
 }
 
-// daemonReadyProbe builds the readiness function installed via SetReadyFn. It
-// performs Relay's local preflight (provider state, catalog, credentials, and
-// model selection) under a short timeout:
-//
-//   - No session factory wired      -> not ready ("engine not configured").
-//   - Preflight reports ready        -> ready.
-//   - Preflight reports incomplete   -> not ready with the failed Relay check.
-//
-// This never performs a paid/live model call — Relay preflight only inspects
-// local catalog/credential/model state — so it is safe to call on every probe.
+// daemonReadyProbe checks the selected backend without running inference.
 func daemonReadyProbe(factory daemon.SessionFactory) func() (bool, string) {
-	return daemonReadyProbeWithPreflight(factory, reflectconfig.EnginePreflightReport)
+	p := mountedHarness.Load()
+	if p == nil || p.Choice("model") == "model.relay" {
+		return daemonReadyProbeWithPreflight(factory, reflectconfig.EnginePreflightReport)
+	}
+	return func() (bool, string) {
+		if factory == nil {
+			return false, "engine not configured"
+		}
+		if p.Choice("model") == "model.command" {
+			cfg, err := commandModel(p.Config("model"))
+			if err == nil {
+				_, err = exec.LookPath(cfg.Executable)
+			}
+			if err != nil {
+				return false, err.Error()
+			}
+			return true, ""
+		}
+		if p.Choice("model") == "model.offline" || nativeHarnessModel(p.Choice("model")) {
+			return true, ""
+		}
+		return false, "model plugin unavailable"
+	}
 }
 
 func daemonReadyProbeWithPreflight(factory daemon.SessionFactory, preflight func(context.Context) reflectconfig.EnginePreflight) func() (bool, string) {
@@ -372,6 +356,37 @@ func daemonReadyProbeWithPreflight(factory daemon.SessionFactory, preflight func
 			return false, "Relay preflight timed out"
 		}
 		return false, "Relay preflight is not ready"
+	}
+}
+
+func daemonSessionFactory(settings reflectconfig.Settings, sessionLogger *logger.Logger, secLog *securitylog.Log) daemon.SessionFactory {
+	newSession := newConfiguredReflectSessionFactory(settings, sessionLogger)
+	return func(req daemon.ChatRequest) (*engine.Session, error) {
+		systemPrompt, err := buildSystemPromptWithOptions(req.CWD, true, true)
+		if err != nil {
+			return nil, err
+		}
+		var agentModel string
+		systemPrompt, agentModel, err = daemonAgentConfig(req.Agent, systemPrompt)
+		if err != nil {
+			return nil, err
+		}
+		modelOverride := ""
+		if req.Model != "" {
+			modelOverride = req.Model
+		} else if agentModel != "" {
+			modelOverride = agentModel
+		}
+		session, err := newSession(req.CWD, systemPrompt, modelOverride)
+		if err != nil {
+			return nil, err
+		}
+		// Wire the audit log into the session's tool service so tool
+		// executions are recorded in the tamper-evident log.
+		if secLog != nil {
+			session.Tools().WithAuditLog(secLog)
+		}
+		return session, nil
 	}
 }
 
@@ -412,7 +427,7 @@ func daemonAutonomyFromFlag(s string) safety.AutonomyLevel {
 		s = os.Getenv("REFLECT_DAEMON_AUTONOMY")
 	}
 	if s == "" {
-		return 0 // zero => DefaultMaxAutonomy in the daemon
+		return daemon.DefaultMaxAutonomy
 	}
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "0", "supervised":

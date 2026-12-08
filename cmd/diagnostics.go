@@ -285,8 +285,15 @@ func sessionsSummary() string {
 }
 
 func builtInToolsSummary() string {
-	essential := essentialTools()
-	optional := optionalTools()
+	plan, err := activeHarnessPlan()
+	if err != nil {
+		return err.Error()
+	}
+	eager, lazy := selectedNativeTools(plan)
+	return formatBuiltInTools(eager, lazy)
+}
+
+func formatBuiltInTools(essential, optional []tool.Tool) string {
 	var b strings.Builder
 	b.WriteString(auditTint(fmt.Sprintf("Built-in tools (%d total: %d essential, %d optional):", len(essential)+len(optional), len(essential), len(optional)), textPrimary) + "\n")
 	b.WriteString("  " + auditTint("Essential (loaded at startup):", textMuted) + "\n")
@@ -297,9 +304,11 @@ func builtInToolsSummary() string {
 	for _, t := range optional {
 		b.WriteString(fmt.Sprintf("    %s - %s\n", auditTint(t.Name(), textPrimary), t.Description()))
 	}
-	b.WriteString("\n" + auditTint("Intent bundles:", textMuted) + "\n")
-	for _, summary := range tool.IntentBundleSummary() {
-		b.WriteString("  " + summary + "\n")
+	if summaries := tool.IntentBundleSummary(append(essential, optional...)); len(summaries) > 0 {
+		b.WriteString("\n" + auditTint("Intent bundles:", textMuted) + "\n")
+		for _, summary := range summaries {
+			b.WriteString("  " + summary + "\n")
+		}
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

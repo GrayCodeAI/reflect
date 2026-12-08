@@ -2,6 +2,7 @@ package sessionquery
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +32,65 @@ func createTestSessionFile(t *testing.T, dir, sessionID, workspace string, messa
 	if err := session.Save(sess); err != nil {
 		t.Fatalf("failed to save test session %s: %v", sessionID, err)
 	}
+}
+
+func TestReopenOlderIndexWithCompressedAndLegacySessions(t *testing.T) {
+	svc, tmpDir, sessDir := setupTestService(t)
+	sess := &session.Session{ID: "same", CWD: tmpDir, Messages: []session.Message{{Role: "user", Content: "legacy"}}}
+	raw, err := json.Marshal(sess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(sessDir, sess.ID+".json")
+	if err := os.WriteFile(legacy, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Unix(1700000000, 0)
+	if err := os.Chtimes(legacy, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if n, err := svc.Indexer().SyncAll(ctx); err != nil || n != 1 {
+		t.Fatalf("legacy indexing = %d, %v", n, err)
+	}
+	// Reproduce a pre-signature cache with a legacy row at the same mtime.
+	if _, err := svc.DB().Conn().ExecContext(ctx, "ALTER TABLE sessions_meta DROP COLUMN file_signature"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sess.Messages[0].Content = "compressed"
+	if err := session.SaveWithZstd(sess); err != nil {
+		t.Fatal(err)
+	}
+	compressed := filepath.Join(sessDir, sess.ID+".jsonl.zstd")
+	if err := os.Chtimes(compressed, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	// Explicitly configured indexes must read from their own directory.
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	reopened, err := NewService(filepath.Join(tmpDir, "test_session_query.db"), sessDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	syncAndCheck := func(want int, term string) {
+		t.Helper()
+		if n, err := reopened.Indexer().SyncAll(ctx); err != nil || n != want {
+			t.Fatalf("indexing = %d, %v, want %d updated", n, err, want)
+		}
+		res, err := reopened.Search(ctx, SearchParams{Query: term})
+		if err != nil || len(res.Matches) != 1 || res.Matches[0].SessionID != sess.ID {
+			t.Fatalf("search for %q returned %+v, %v", term, res, err)
+		}
+	}
+	syncAndCheck(1, "compressed")
+	syncAndCheck(0, "compressed")
+	if err := os.Remove(compressed); err != nil {
+		t.Fatal(err)
+	}
+	syncAndCheck(1, "legacy")
 }
 
 func setupTestService(t *testing.T) (*Service, string, string) {

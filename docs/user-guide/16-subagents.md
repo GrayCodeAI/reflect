@@ -52,6 +52,7 @@ Parameters for the `Agent` tool:
 | `prompt` | Task description for the subagent |
 | `description` | Short label (3-5 words) |
 | `subagent_type` | `general-purpose`, `explore`, or `plan` |
+| `persona` | Name of an installed persona for this child |
 | `background` | Run in background (returns subagent ID) |
 | `capability_mode` | Tool restrictions |
 | `isolation` | `none` or `worktree` |
@@ -74,22 +75,57 @@ This creates an isolated git worktree, preventing conflicts with the parent sess
 
 ## Personas
 
-Personas are behavioral overlays applied to subagents. Define them in `~/.reflect/settings.json`:
+The `Agent` tool and each structured `MultiAgent` task accept a `persona` name.
+Store its Markdown definition in `$REFLECT_STATE_DIR/agents/reviewer.md`.
+The user-state `agents/agents.yaml` registry also accepts the `preset` field.
+
+```markdown
+---
+name: reviewer
+preset: review
+read_only: true
+tools: [Read, Grep, Glob]
+---
+Report findings with file paths.
+```
+
+Declare the named preset in the invocation's harness profile or a selected bundle.
 
 ```json
 {
-  "personas": {
-    "researcher": {
-      "instructions": "Be thorough. Always cite file paths.",
-      "model": "gpt-4o"
+  "presets": {
+    "review": {
+      "plugins": [
+        {"id": "tool.Glob", "enabled": false},
+        {"id": "prompt", "plugin": "prompt.text", "config": {"text": "Check error handling."}}
+      ]
     }
   }
 }
 ```
 
-Personas are applied during subagent resolution and shape tone and focus.
+A child request such as `{"prompt":"Review the parser","persona":"reviewer"}` uses
+the intersection of parent tools, subagent mode, persona tool list and preset
+restrictions. `tools.empty` removes all tools. A child preset can add prompt
+instructions using `prompt.text` or `prompt.service`. The latter borrows an
+active parent service in a private realm for the lifetime of the child.
+A preset can also bind `model` and `loop`. For example, select `model.offline` and
+`loop.chat` for a diagnostic child. Native model and loop providers that need
+setup use the binding already mounted by the invocation. A chat-only parent
+keeps delegated sessions chat-only. Each child inherits permission rules and
+spending ceilings.
+The parent's launch-time preset declarations also govern nested delegations.
 
 ---
+
+## Shared task board
+
+A session and its delegated agents share tasks created with `TaskCreate`. Use
+`TaskUpdate` to assign an owner, set dependencies or change status. `TaskList`
+and the chat command `/tasks` read the same board. Separate root sessions own
+separate boards. Task changes are recorded in the root journal, including
+changes made by nested agents. A durable journal restores them on resume.
+In browser chat, open **Session activity** to inspect task subjects, owners and status.
 
 ## Viewing Subagents
 
@@ -105,7 +141,7 @@ Press `q` or `Esc` to return to the parent view.
 
 ## Depth Limits
 
-Subagents cannot spawn their own subagents. Maximum nesting depth is one. This prevents runaway spawning.
+A top-level agent can start a child, and that child can start one further level. The spawn controller rejects requests beyond those two levels.
 
 ---
 

@@ -357,3 +357,13 @@ func indexOf(s, sub string) int {
 	}
 	return -1
 }
+
+// bind commits one plugin's complete transport identity under one lock.
+func (c *ChatService) bind(b ModelBinding) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.client = b.Client
+	c.provider = b.Provider
+	c.model = b.Model
+	c.deploymentRouting = b.DeploymentRouting
+}

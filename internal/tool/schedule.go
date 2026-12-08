@@ -56,7 +56,7 @@ func (ScheduleCreateTool) Parameters() map[string]interface{} {
 // scheduleCreateSchema is the single source of truth for ScheduleCreate's input schema.
 var scheduleCreateSchema = ScheduleCreateTool{}.Schema()
 
-func (t ScheduleCreateTool) Execute(_ context.Context, input json.RawMessage) (string, error) {
+func (t ScheduleCreateTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
 	var p ScheduleCreateInput
 	if len(input) > 0 && string(input) != "null" {
 		decoded, err := DecodeInput[ScheduleCreateInput]("ScheduleCreate", input)
@@ -70,10 +70,7 @@ func (t ScheduleCreateTool) Execute(_ context.Context, input json.RawMessage) (s
 		return "", fmt.Errorf("prompt is required")
 	}
 
-	mgr := t.Manager
-	if mgr == nil {
-		mgr = schedule.DefaultManager()
-	}
+	mgr := sessionScheduleManager(ctx, t.Manager)
 
 	now := time.Now()
 	var dueAt time.Time
@@ -138,11 +135,8 @@ func (ScheduleListTool) Parameters() map[string]interface{} {
 // scheduleListSchema is the single source of truth for ScheduleList's input schema.
 var scheduleListSchema = ScheduleListTool{}.Schema()
 
-func (t ScheduleListTool) Execute(_ context.Context, _ json.RawMessage) (string, error) {
-	mgr := t.Manager
-	if mgr == nil {
-		mgr = schedule.DefaultManager()
-	}
+func (t ScheduleListTool) Execute(ctx context.Context, _ json.RawMessage) (string, error) {
+	mgr := sessionScheduleManager(ctx, t.Manager)
 
 	items := mgr.List()
 	if len(items) == 0 {
@@ -202,7 +196,7 @@ func (ScheduleDeleteTool) Parameters() map[string]interface{} {
 // scheduleDeleteSchema is the single source of truth for ScheduleDelete's input schema.
 var scheduleDeleteSchema = ScheduleDeleteTool{}.Schema()
 
-func (t ScheduleDeleteTool) Execute(_ context.Context, input json.RawMessage) (string, error) {
+func (t ScheduleDeleteTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
 	var p ScheduleDeleteInput
 	if len(input) > 0 && string(input) != "null" {
 		decoded, err := DecodeInput[ScheduleDeleteInput]("ScheduleDelete", input)
@@ -216,14 +210,23 @@ func (t ScheduleDeleteTool) Execute(_ context.Context, input json.RawMessage) (s
 		return "", fmt.Errorf("id parameter is required")
 	}
 
-	mgr := t.Manager
-	if mgr == nil {
-		mgr = schedule.DefaultManager()
-	}
+	mgr := sessionScheduleManager(ctx, t.Manager)
 
 	if err := mgr.Delete(p.ID, p.Reason); err != nil {
 		return "", err
 	}
 
 	return fmt.Sprintf("Cancelled scheduled reminder `%s`.", p.ID), nil
+}
+
+// A registry can be reused by several sessions. The executing session owns
+// the reminder journal, regardless of which registry supplied the descriptor.
+func sessionScheduleManager(ctx context.Context, override *schedule.Manager) *schedule.Manager {
+	if override != nil {
+		return override
+	}
+	if tc := GetToolContext(ctx); tc != nil && tc.Schedule != nil {
+		return tc.Schedule()
+	}
+	return schedule.DefaultManager()
 }

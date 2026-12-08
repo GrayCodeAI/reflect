@@ -12,12 +12,13 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/GrayCodeAI/reflect/internal/trust"
 )
 
 // --- Config tests ---
 
 func TestLoadConfig_WithProjectConfig(t *testing.T) {
-	ResetConfig()
+	t.Setenv("REFLECT_Y0_FOLDER_TRUST", "0")
 	// Create a temp project dir with lsp.json
 	tmpDir := t.TempDir()
 	agentsDir := filepath.Join(tmpDir, ".agents")
@@ -45,11 +46,9 @@ func TestLoadConfig_WithProjectConfig(t *testing.T) {
 	if cfg.Servers["python"].Command != "pylsp" {
 		t.Errorf("python command = %q, want %q", cfg.Servers["python"].Command, "pylsp")
 	}
-	ResetConfig()
 }
 
 func TestLoadConfig_EmptyProjectDir(t *testing.T) {
-	ResetConfig()
 	cfg := LoadConfig("")
 	if cfg == nil {
 		t.Fatal("expected non-nil config")
@@ -58,21 +57,38 @@ func TestLoadConfig_EmptyProjectDir(t *testing.T) {
 	if len(cfg.Servers) == 0 {
 		t.Error("expected default servers")
 	}
-	ResetConfig()
 }
 
-func TestResetConfig(t *testing.T) {
-	ResetConfig()
-	// Load config to populate
-	LoadConfig("")
-	// Reset
-	ResetConfig()
-	// Load again to verify it works after reset
-	cfg := LoadConfig("")
-	if cfg == nil {
-		t.Error("expected non-nil config after reset")
+func TestSessionLSPConfigUsesTrustedWorkspace(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	t.Setenv("REFLECT_Y0_FOLDER_TRUST", "1")
+	a, b := t.TempDir(), t.TempDir()
+	store, err := trust.Open("")
+	if err != nil {
+		t.Fatal(err)
 	}
-	ResetConfig()
+	for _, cwd := range []string{a, b} {
+		dir := filepath.Join(cwd, ".agents")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "lsp.json"), []byte(`{"lsp":{"go":{"command":"workspace-gopls"}}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Trust(a, "test"); err != nil {
+		t.Fatal(err)
+	}
+	left, right := LoadConfig(a), LoadConfig(b)
+	if left.Servers["go"].Command != "workspace-gopls" || right.Servers["go"].Command != "gopls" {
+		t.Fatal("wrong project LSP configuration")
+	}
+	if err := store.Untrust(a); err != nil {
+		t.Fatal(err)
+	}
+	if LoadConfig(a).Servers["go"].Command != "gopls" {
+		t.Fatal("reused a revoked project configuration")
+	}
 }
 
 func TestLoadConfigFile_ValidFile(t *testing.T) {
@@ -319,7 +335,6 @@ func TestLSPError_Error(t *testing.T) {
 }
 
 func TestNewManagerFromProject(t *testing.T) {
-	ResetConfig()
 	m := NewManagerFromProject("")
 	defer m.Close()
 
@@ -329,7 +344,6 @@ func TestNewManagerFromProject(t *testing.T) {
 	if m.Config() == nil {
 		t.Error("expected non-nil config")
 	}
-	ResetConfig()
 }
 
 func TestReapIdle_IdleClient(t *testing.T) {
@@ -581,7 +595,6 @@ func TestManager_StatusConcurrent(t *testing.T) {
 // --- Storage integration test ---
 
 func TestLoadConfig_WithGlobalConfig(t *testing.T) {
-	ResetConfig()
 	// The global config file may or may not exist, but LoadConfig should handle both cases
 	cfg := LoadConfig("")
 	if cfg == nil {
@@ -591,7 +604,6 @@ func TestLoadConfig_WithGlobalConfig(t *testing.T) {
 	if len(cfg.Servers) < 4 {
 		t.Errorf("expected at least 4 default servers, got %d", len(cfg.Servers))
 	}
-	ResetConfig()
 }
 
 // --- JSON marshaling tests ---

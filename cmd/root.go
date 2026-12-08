@@ -125,15 +125,18 @@ Run reflect and use /config to set up your first provider.`, registeredProviderC
 	// not just the bare root command. This keeps `reflect --cwd X <sub>` working
 	// and validates the path once, early.
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		return applyCwdFlag()
+		if err := applyCwdFlag(); err != nil {
+			return err
+		}
+		return prepareHarness(cmd)
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if dumpHarness {
+			return printHarnessPlan(cmd)
+		}
 		if versionFlag {
 			cmd.Println(versionLine())
 			return nil
-		}
-		if promptFlag == "" && len(args) > 0 {
-			promptFlag = strings.Join(args, " ")
 		}
 		toolsFlagSet = cmd.Flags().Changed("tools")
 		if err := validateRootFlags(); err != nil {
@@ -143,6 +146,13 @@ Run reflect and use /config to set up your first provider.`, registeredProviderC
 			if err := confirmDangerousSkipPermissions(); err != nil {
 				return err
 			}
+		}
+
+		if handled, err := runProfileApplication(cmd, args); handled || err != nil {
+			return err
+		}
+		if promptFlag == "" && len(args) > 0 {
+			promptFlag = strings.Join(args, " ")
 		}
 
 		if settings, err := loadEffectiveSettings(); err == nil {
@@ -246,10 +256,10 @@ func init() {
 	rootCmd.Flags().BoolVar(&dryRunFlag, "dry-run", false, "deny every tool call unconditionally (preview only, nothing executes)")
 	rootCmd.Flags().IntVar(&maxTurns, "max-turns", 0, "maximum number of agentic turns in non-interactive mode")
 	rootCmd.Flags().Float64Var(&maxBudgetUSD, "max-budget-usd", 0, "maximum estimated API spend in USD")
-	rootCmd.Flags().StringVar(&systemPromptFlag, "system-prompt", "", "system prompt to use for the session")
-	rootCmd.Flags().StringVar(&systemPromptFile, "system-prompt-file", "", "read system prompt from a file")
-	rootCmd.Flags().StringVar(&appendSystemPromptFlag, "append-system-prompt", "", "append text to the default or custom system prompt")
-	rootCmd.Flags().StringVar(&appendSystemPromptFile, "append-system-prompt-file", "", "read text from a file and append it to the system prompt")
+	rootCmd.PersistentFlags().StringVar(&systemPromptFlag, "system-prompt", "", "system prompt to use for the session")
+	rootCmd.PersistentFlags().StringVar(&systemPromptFile, "system-prompt-file", "", "read system prompt from a file")
+	rootCmd.PersistentFlags().StringVar(&appendSystemPromptFlag, "append-system-prompt", "", "append text to the default or custom system prompt")
+	rootCmd.PersistentFlags().StringVar(&appendSystemPromptFile, "append-system-prompt-file", "", "read text from a file and append it to the system prompt")
 	rootCmd.Flags().BoolVar(&autoCommitFlag, "auto-commit", false, "auto-commit file changes made by Write and Edit tools")
 	rootCmd.Flags().BoolVar(&watchFlag, "watch", false, "watch the working directory for file changes and re-run on changes")
 	rootCmd.Flags().BoolVar(&showcaseFlag, "showcase", false, "explore the UI with synthetic conversation history (no model or real tools)")
@@ -295,6 +305,7 @@ func init() {
 	rootCmd.AddCommand(featuresCmd)
 	rootCmd.AddCommand(execCmd)
 	rootCmd.AddCommand(daemonCmd)
+	rootCmd.AddCommand(webCmd)
 	rootCmd.AddCommand(agentCmd)
 	rootCmd.AddCommand(missionCmd)
 	rootCmd.AddCommand(searchCmd)
@@ -341,6 +352,7 @@ func groupRootCommands() {
 		// Core: the primary product surfaces.
 		"exec":    groupCore,
 		"daemon":  groupCore,
+		"web":     groupCore,
 		"agent":   groupCore,
 		"mission": groupCore,
 		"acp":     groupCore,
@@ -925,10 +937,21 @@ var toolsJSON bool
 
 var toolsCmd = &cobra.Command{
 	Use:   "tools",
-	Short: "List built-in tools",
-	Run: func(cmd *cobra.Command, args []string) {
+	Short: "List tools supplied by the selected harness",
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		plan, err := activeHarnessPlan()
+		if err != nil {
+			return err
+		}
+		eager, lazy := selectedNativeTools(plan)
+		if name := plan.Choice("tools"); name != "tools.standard" {
+			eager, err = replacementTools(cmd.Context(), plan, "")
+			if err != nil {
+				return err
+			}
+		}
 		if toolsJSON {
-			tools := allTools()
+			tools := append(eager, lazy...)
 			type toolEntry struct {
 				Name        string   `json:"name"`
 				Description string   `json:"description"`
@@ -952,11 +975,16 @@ var toolsCmd = &cobra.Command{
 					ReadOnly: tool.IsReadOnly(t.Name()), Categories: tool.IntentCategoriesForTool(t.Name()), Aliases: aliases,
 				}
 			}
-			data, _ := json.MarshalIndent(entries, "", "  ")
-			cmd.Println(string(data))
-			return
+			enc := json.NewEncoder(cmd.OutOrStdout())
+			enc.SetIndent("", "  ")
+			return enc.Encode(entries)
 		}
-		cmd.Println(builtInToolsSummary())
+		if plan.Choice("tools") != "tools.standard" {
+			cmd.Println(formatReplacementTools(eager))
+			return nil
+		}
+		cmd.Println(formatBuiltInTools(eager, lazy))
+		return nil
 	},
 }
 
@@ -1078,7 +1106,7 @@ func applyCwdFlag() error {
 	return nil
 }
 
-func Execute() error {
+func executeRoot() error {
 	if err := validateChatCommandComposition(); err != nil {
 		return fmt.Errorf("invalid slash-command composition: %w", err)
 	}
@@ -1086,19 +1114,13 @@ func Execute() error {
 	// The process entrypoint must make stdout/stderr semantics explicit so
 	// scripts can safely pipe data and diagnostics never corrupt structured
 	// output.
-	setCommandWriters(rootCmd)
+	rootCmd.SetOut(os.Stdout)
+	rootCmd.SetErr(os.Stderr)
 	// Assign help groups after every package init() has registered its
 	// command, so the grouping sees the complete command tree.
 	groupRootCommands()
+	defer mountedHarness.Store(nil)
 	return rootCmd.Execute()
-}
-
-func setCommandWriters(cmd *cobra.Command) {
-	cmd.SetOut(os.Stdout)
-	cmd.SetErr(os.Stderr)
-	for _, child := range cmd.Commands() {
-		setCommandWriters(child)
-	}
 }
 
 var recoverCmd = &cobra.Command{

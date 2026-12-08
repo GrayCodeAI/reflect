@@ -3,11 +3,16 @@ package evalloop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/tool"
+	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
 // SessionRuntime drives the real engine.Session agent loop with an injected
@@ -23,6 +28,8 @@ type SessionRuntime struct {
 	Registry *tool.Registry
 	// Config carries loop limits and the system prompt.
 	Config Config
+	// Harness configures service bindings for a profiled trial.
+	Harness *TrialHarness
 }
 
 // NewSessionRuntime builds a SessionRuntime.
@@ -46,55 +53,125 @@ func (r *SessionRuntime) Run(ctx context.Context, workDir, prompt string) (Resul
 		registry = tool.NewRegistry()
 	}
 
+	if workDir == "" {
+		return Result{}, fmt.Errorf("evalloop: working directory is required")
+	}
+	dir, err := filepath.Abs(workDir)
+	if err != nil {
+		return Result{}, err
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return Result{}, fmt.Errorf("evalloop: workspace: %w", err)
+	}
+	if !info.IsDir() {
+		return Result{}, fmt.Errorf("evalloop: %q is not a directory", dir)
+	}
+	if r.Harness != nil && r.Harness.BuildPrompt != nil {
+		systemPrompt, err = r.Harness.BuildPrompt(ctx, dir)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+	schemas, err := json.Marshal(registry.RelayTools())
+	if err != nil {
+		return Result{}, fmt.Errorf("evalloop: tool schemas: %w", err)
+	}
+	stateDir, err := os.MkdirTemp("", "reflect-eval-state-*")
+	if err != nil {
+		return Result{}, fmt.Errorf("evalloop: create trial state: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(stateDir) }()
+
 	start := time.Now()
-	sess := engine.NewSessionWithClient(r.Client, r.Provider, r.Model, systemPrompt, registry, false)
-	if r.Config.MaxTurns > 0 {
-		_ = sess.SetMaxTurns(r.Config.MaxTurns)
+	sess := engine.NewEvaluationSession(r.Client, r.Provider, r.Model, systemPrompt, registry, dir, stateDir, maxGradeSource)
+	if r.Harness != nil {
+		if r.Harness.Mount == nil {
+			return Result{}, errors.New("evalloop: missing harness mount")
+		}
+		if err := r.Harness.Mount(sess); err != nil {
+			return Result{}, fmt.Errorf("evalloop: mount harness: %w", err)
+		}
+	}
+	allowWorkspaceFileTools(sess, registry)
+	if r.Config.MaxTurns != 0 {
+		if err := sess.SetMaxTurns(r.Config.MaxTurns); err != nil {
+			return Result{}, err
+		}
 	}
 	sess.AddUser(prompt)
 
+	result := Result{Model: sess.Model(), Provider: sess.Provider()}
+	var output, partial, thinking strings.Builder
+	var runErr error
 	ch, err := sess.Stream(ctx)
 	if err != nil {
-		return Result{}, fmt.Errorf("evalloop: start stream: %w", err)
-	}
-
-	var result Result
-	for ev := range ch {
-		event := Event{Type: ev.Type, Content: ev.Content, Timestamp: time.Now()}
-		result.Events = append(result.Events, event)
-		switch ev.Type {
-		case "content":
-			result.Output += ev.Content
-		case "error":
-			result.Events = append(result.Events, event)
+		runErr = fmt.Errorf("evalloop: start stream: %w", err)
+	} else {
+		for ev := range ch {
+			result.Events = append(result.Events, Event{
+				Type: ev.Type, Content: ev.Content, Timestamp: time.Now(),
+				ToolName: ev.ToolName, ToolID: ev.ToolID,
+				ToolState: string(ev.ToolState), ToolReason: string(ev.ToolReason), Usage: ev.Usage,
+			})
+			switch ev.Type {
+			case "content":
+				partial.WriteString(ev.Content)
+			case "usage":
+				if ev.Usage != nil && ev.Usage.Estimated {
+					result.TokensEstimated = true
+				}
+			case "thinking":
+				thinking.WriteString(ev.Content)
+			case "tool_result":
+				output.WriteString(partial.String())
+				partial.Reset()
+				thinking.Reset()
+			case "retry":
+				partial.Reset()
+				thinking.Reset()
+			case "error":
+				runErr = fmt.Errorf("evalloop: %s", ev.Content)
+			}
 		}
 	}
+	if ctx.Err() != nil {
+		runErr = ctx.Err()
+	}
+	output.WriteString(partial.String())
+	result.Output = output.String()
 	result.Duration = time.Since(start)
-	result.Model = r.Model
-	result.Provider = r.Provider
-
-	// Snapshot the transcript for offline replay of failing runs.
-	if msgs := sess.Persistence().RawMessages(); msgs != nil {
-		if data, err := json.MarshalIndent(msgs, "", "  "); err == nil {
-			result.Transcript = data
-		}
-	}
-
-	// Reproducibility hash over the fixed inputs and the transcript.
-	result.ReproHash = ReproHashOf(Inputs{
-		Model: r.Model, Provider: r.Provider, Prompt: prompt,
-		ConfigVersion: evalConfigVersion,
-	}, result.Transcript)
-
-	// Report usage/cost when the backend exposes it via the session cost model.
-	cost := sess.CostValue()
-	if cost != nil {
-		usage := cost.Snapshot()
+	usage := sess.CostValue().Snapshot()
+	// Local fixture and diagnostic responses carry no provider charge.
+	if _, scripted := sess.ChatLLM().Client().(scriptedClient); !scripted && result.Provider != "offline" {
 		result.CostUSD = usage.TotalCostUSD
 	}
-	return result, nil
+	result.TokensUsed = usage.PromptTokens + usage.CompletionTokens
+
+	// Only completed turns reach session persistence. Preserve the in-flight
+	// assistant response in the offline artifact when a stream fails midway.
+	msgs := sess.Persistence().Messages()
+	if runErr != nil && (partial.Len() > 0 || thinking.Len() > 0) &&
+		(len(msgs) == 0 || msgs[len(msgs)-1].Role != "assistant") {
+		msgs = append(msgs, types.RelayMessage{Role: "assistant", Content: partial.String(), Thinking: thinking.String()})
+	}
+	result.Transcript, err = json.MarshalIndent(msgs, "", "  ")
+	if err != nil {
+		return result, errors.Join(runErr, fmt.Errorf("evalloop: snapshot transcript: %w", err))
+	}
+	inputs := Inputs{
+		Model: result.Model, Provider: result.Provider, Prompt: prompt,
+		ConfigVersion: evalConfigVersion, SystemPrompt: systemPrompt,
+		MaxTurns: r.Config.MaxTurns, ToolSchemas: string(schemas),
+		Services: r.Harness.services(),
+	}
+	if runErr != nil {
+		inputs.Error = runErr.Error()
+	}
+	result.ReproHash = ReproHashOf(inputs, result.Transcript)
+	return result, runErr
 }
 
 // evalConfigVersion is bumped whenever loop limits or system-prompt semantics
 // change, so reproducibility hashes are invalidated across versions.
-const evalConfigVersion = 1
+const evalConfigVersion = 2

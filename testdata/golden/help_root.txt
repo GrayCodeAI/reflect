@@ -38,6 +38,7 @@ Core:
   init        Interactive onboarding wizard for first-time setup
   mission     Run a multi-agent mission (parallel feature execution)
   setup       Run first-time setup again
+  web         Chat with Reflect in a local browser
 
 Workflow:
   checkpoint  Save and restore named session checkpoints
@@ -74,7 +75,7 @@ Configure:
   plugin      Manage plugins
   rules       Detect, import, and export AI coding rules between tool formats
   skills      Manage skills (list, search, install, remove, audit, info, trending)
-  tools       List built-in tools
+  tools       List tools supplied by the selected harness
   toolset     List or resolve composable tool groups
   trust       Manage folder trust for project automation
 
@@ -119,6 +120,7 @@ Flags:
       --dangerously-skip-permissions       skip normal permission prompts (hooks, spec gates, and dry-run still apply)
       --disallowed-tools stringArray       comma or space-separated tool permission rules to deny (e.g. "Bash(git:*) Edit")
       --dry-run                            deny every tool call unconditionally (preview only, nothing executes)
+      --dump-config                        Print the resolved harness plugin tree and exit
       --fork-session                       when resuming, create a new session ID instead of reusing the original
   -h, --help                               help for reflect
       --input-format string                input format for --print: "text" or "stream-json" (default "text")
@@ -132,8 +134,11 @@ Flags:
       --no-session-persistence             disable session persistence in print mode
       --output-fields string               comma-separated field whitelist for --output-format json (e.g. "result,session_id")
       --output-format string               output format for --print: "text", "json", "stream-json", or "transcript" (default "text")
+      --patch stringArray                  Apply a harness profile patch from a JSON file (repeatable)
       --power int                          power level 1-10 (auto-configures model, context, review depth) (default 5)
+      --preset stringArray                 Apply a named harness preset (repeatable)
   -p, --print                              print response and exit
+      --profile string                     Harness profile name (default: REFLECT_PROFILE or default)
       --prompt string                      send a single prompt and exit (legacy alias for --print)
       --provider string                    LLM provider (anthropic, openai, gemini, etc.)
   -q, --quiet                              suppress non-essential output (spinners, progress, decoration); machine-parseable output only

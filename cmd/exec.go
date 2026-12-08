@@ -36,7 +36,6 @@ var (
 	execAutoLevel    string
 	execModel        string
 	execMaxTurns     int
-	execCWD          string
 	execAgent        string
 	execSessionID    string
 	execTag          string
@@ -116,9 +115,11 @@ func init() {
 	execCmd.Flags().StringVar(&execAutoLevel, "auto", "", "Autonomy level: supervised|basic|semi|full|yolo")
 	execCmd.Flags().StringVarP(&execModel, "model", "m", "", "Model ID to use")
 	execCmd.Flags().IntVar(&execMaxTurns, "max-turns", 0, "Maximum agentic turns (0 = unlimited)")
-	execCmd.Flags().StringVar(&execCWD, "cwd", "", "Working directory")
 	execCmd.Flags().StringVar(&execAgent, "agent", "", "Agent persona to use (from Reflect user state)")
 	execCmd.Flags().StringVarP(&execSessionID, "session-id", "s", "", "Continue an existing session")
+	execCmd.Flags().StringVar(&resumeID, "resume", "", "Resume a session by ID (use --session-id to name a fork)")
+	execCmd.Flags().BoolVar(&forkSessionFlag, "fork-session", false, "Fork the resumed conversation into an independent session")
+	execCmd.Flags().BoolVar(&continueFlag, "continue", false, "Continue the latest session in this workspace")
 	execCmd.Flags().StringVar(&execTag, "tag", "", "Session tag for categorization")
 	execCmd.Flags().BoolVarP(&execWorktree, "worktree", "w", false, "Run in an isolated git worktree")
 	execCmd.Flags().IntVar(&execFanout, "fanout", 0, "Best-of-N: run the same prompt N times (2-5) in parallel-kept worktrees and print a comparison report; pick the winner to merge")
@@ -128,7 +129,7 @@ func init() {
 	execCmd.Flags().StringVar(&execSteerFile, "steer-file", "", "Feed steering guidance from a file ('-' for live stdin lines): each non-empty line splices into the run between tool batches")
 }
 
-func runExec(_ *cobra.Command, args []string) error {
+func runExec(command *cobra.Command, args []string) error {
 	start := time.Now()
 
 	if execJSON {
@@ -155,26 +156,21 @@ func runExec(_ *cobra.Command, args []string) error {
 		}
 	}
 
-	// Skill dispatch: a prompt beginning with "/" is a slash-command skill
-	// invocation. Expand it into the skill's instructions before running.
-	if isSkillDispatch(prompt) {
-		expanded, derr := dispatchSkill(defaultSkillRunner, prompt)
-		if derr != nil {
-			return derr
-		}
-		prompt = expanded
+	plan, err := activeHarnessPlan()
+	if err != nil {
+		return err
 	}
-
+	if (execFanout > 1 || execWorktree) && (plan.Choice("tools") == "tools.ssh" || execSessionID != "" || resumeID != "" || continueFlag || forkSessionFlag || sessionIDFlag != "") {
+		return errors.New("local worktree isolation requires a fresh local session")
+	}
 	// Best-of-N fan-out: run the same prompt in N isolated worktrees and
 	// print a comparison report so the winner can be picked and merged.
 	if execFanout > 1 {
-		return runExecFanout(prompt, execFanout)
-	}
-
-	if execCWD != "" {
-		if chdirErr := os.Chdir(execCWD); chdirErr != nil {
-			return fmt.Errorf("chdir %s: %w", execCWD, chdirErr)
+		prompt, err = expandExecSkill(prompt)
+		if err != nil {
+			return err
 		}
+		return runExecFanout(prompt, execFanout)
 	}
 
 	// Worktree isolation: create a temporary worktree and chdir into it
@@ -196,17 +192,53 @@ func runExec(_ *cobra.Command, args []string) error {
 		if chdirErr := os.Chdir(wtPath); chdirErr != nil {
 			return fmt.Errorf("chdir worktree: %w", chdirErr)
 		}
+		defer func() { _ = os.Chdir(cwd) }()
 	}
 
-	// Load settings
-	settings := reflectconfig.LoadSettings()
-
-	// Build system prompt
-	systemPrompt, err := buildSystemPrompt()
+	ctx := command.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	workspace, err := headlessWorkspace(ctx, plan)
+	if err != nil {
+		return err
+	}
+	record, writer, err := openExecRecord(cwd, workspace)
+	if err != nil {
+		return err
+	}
+	defer writer.Release()
+	var settings reflectconfig.Settings
+	if workspace.remote == nil {
+		if record.CWD != "" && record.CWD != cwd {
+			if err := os.Chdir(record.CWD); err != nil {
+				return fmt.Errorf("saved working directory %q: %w", record.CWD, err)
+			}
+			defer func(original string) { _ = os.Chdir(original) }(cwd)
+			cwd = record.CWD
+		}
+		settings = reflectconfig.LoadSettings()
+	} else {
+		settings = reflectconfig.LoadGlobalSettings()
+	}
+	prompt, err = expandExecSkill(prompt)
 	if err != nil {
 		return err
 	}
 
+	systemPrompt, err := buildSystemPromptWithOptions(cwd, true, true)
+	if err != nil {
+		return err
+	}
 	// If --agent is specified, prepend the agent persona
 	var agentModel string
 	if execAgent != "" {
@@ -219,7 +251,7 @@ func runExec(_ *cobra.Command, args []string) error {
 	}
 
 	// Create tool registry
-	registry, err := defaultRegistry(settings)
+	registry, err := workspace.registry(plan, settings, cwd)
 	if err != nil {
 		return err
 	}
@@ -235,12 +267,9 @@ func runExec(_ *cobra.Command, args []string) error {
 	}
 
 	// Create engine session
-	sess, cfgErr := newConfiguredReflectSession(settings, effectiveProvider, effectiveModel, systemPrompt, registry, logger.New(io.Discard, logger.Error), execMaxTurns)
+	sess, cfgErr := newConfiguredSessionInWorkspace(cwd, settings, effectiveProvider, effectiveModel, systemPrompt, registry, logger.New(io.Discard, logger.Error), execMaxTurns)
 	if cfgErr != nil {
 		return cfgErr
-	}
-	if _, err := os.Getwd(); err != nil {
-		return fmt.Errorf("resolve project directory: %w", err)
 	}
 
 	// Apply autonomy level
@@ -271,15 +300,9 @@ func runExec(_ *cobra.Command, args []string) error {
 		}
 	})
 
-	// Resume existing session if --session-id provided
-	if execSessionID != "" {
-		saved, lookupErr := session.Load(execSessionID)
-		if lookupErr != nil {
-			return fmt.Errorf("resume session %s: %w", execSessionID, lookupErr)
-		}
-		sess.LoadMessages(session.ToRuntimeMessages(saved.Messages))
+	if err := restoreExecRecord(sess, record); err != nil {
+		return fmt.Errorf("resume session %s: %w", record.ID, err)
 	}
-
 	// Add the user prompt
 	sess.AddUser(prompt)
 
@@ -292,13 +315,6 @@ func runExec(_ *cobra.Command, args []string) error {
 	}
 
 	// Run the agent loop
-	ctx := context.Background()
-	if timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
-
 	events, err := sess.Stream(ctx)
 	if err != nil {
 		return fmt.Errorf("stream: %w", err)
@@ -383,7 +399,7 @@ func runExec(_ *cobra.Command, args []string) error {
 	if execErr != "" {
 		exitCode = 1
 	}
-	sessionID := fmt.Sprintf("exec-%d-%s", start.UnixMilli(), randomHex(4))
+	sessionID := record.ID
 
 	// Optional GrayCode Cloud accounting is fail-open: it never changes the
 	// result, and the deferred wait is bounded by cloudUsageWait so a slow or
@@ -408,7 +424,9 @@ func runExec(_ *cobra.Command, args []string) error {
 
 	// Persist session for resume/search (skip in ephemeral/CI mode)
 	if !execEphemeral {
-		persistExecSession(sessionID, effectiveModel, effectiveProvider, prompt, response.String())
+		if err := persistExecSession(record, sess); err != nil {
+			return fmt.Errorf("save exec session %s: %w", record.ID, err)
+		}
 	}
 
 	if execOutputFormat == "text" {
@@ -729,7 +747,7 @@ type skillRunner interface {
 type pluginSkillRunner struct{}
 
 func (pluginSkillRunner) Run(name string) (string, error) {
-	skills := plugin.LoadSmartSkills(plugin.DefaultSkillDirs())
+	skills := plugin.AvailableSmartSkills("")
 	for _, s := range skills {
 		if strings.EqualFold(s.Name, name) {
 			return fmt.Sprintf("[Skill: %s]\n\n%s", s.Name, s.Content), nil
@@ -746,6 +764,16 @@ var defaultSkillRunner skillRunner = pluginSkillRunner{}
 func isSkillDispatch(prompt string) bool {
 	p := strings.TrimSpace(prompt)
 	return strings.HasPrefix(p, "/") && len(p) > 1 && !strings.HasPrefix(p, "//")
+}
+
+func expandExecSkill(prompt string) (string, error) {
+	if !isSkillDispatch(prompt) {
+		return prompt, nil
+	}
+	if !harnessEnabled("extensions.skill-invocations") {
+		return "", fmt.Errorf("skill invocations are disabled by harness profile %q", harnessName())
+	}
+	return dispatchSkill(defaultSkillRunner, prompt)
 }
 
 // parseSkillInvocation splits a "/name arg1 arg2" prompt into the skill name
@@ -776,21 +804,6 @@ func dispatchSkill(runner skillRunner, prompt string) (string, error) {
 		return rendered + "\n\nArguments: " + args, nil
 	}
 	return rendered, nil
-}
-
-func persistExecSession(id, model, provider, userMsg, assistantMsg string) {
-	s := &session.Session{
-		ID:       id,
-		Model:    model,
-		Provider: provider,
-		Messages: []session.Message{
-			{Role: "user", Content: userMsg},
-			{Role: "assistant", Content: assistantMsg},
-		},
-	}
-	if err := session.Save(s); err != nil {
-		fmt.Fprintf(os.Stderr, "%s\n", auditTint(fmt.Sprintf("warning: failed to persist exec session %s: %v", id, err), warnAmber))
-	}
 }
 
 func createExecWorktree(repoDir, baseBranch, branch string) (string, error) {
@@ -1039,6 +1052,8 @@ func execOnceInWorktree(prompt string, attemptIdx int) (*ExecResult, error) {
 		}
 	})
 
+	sessionID := fmt.Sprintf("exec-fanout%d-%d-%s", attemptIdx, time.Now().UnixMilli(), randomHex(4))
+	sess.SetPersistID(sessionID)
 	sess.AddUser(prompt)
 
 	// Apply the same mid-run steering as the single-run path so --steer-file
@@ -1082,9 +1097,10 @@ func execOnceInWorktree(prompt string, attemptIdx int) (*ExecResult, error) {
 	if execErr != "" {
 		exitCode = 1
 	}
-	sessionID := fmt.Sprintf("exec-fanout%d-%d-%s", attemptIdx, time.Now().UnixMilli(), randomHex(4))
 	if !execEphemeral {
-		persistExecSession(sessionID, effectiveModel, effectiveProvider, prompt, response.String())
+		if err := persistExecSession(&session.Session{ID: sessionID}, sess); err != nil {
+			return nil, err
+		}
 	}
 	return &ExecResult{
 		SessionID:  sessionID,

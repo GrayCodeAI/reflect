@@ -30,7 +30,7 @@ func (c *workspacesSubcommand) Handle(m *chatModel, args []string, text string) 
 	var b strings.Builder
 	b.WriteString("Sessions:\n")
 	for i, e := range entries {
-		b.WriteString(fmt.Sprintf("  %d. %s (id=%s)\n", i+1, e.Preview, e.ID))
+		b.WriteString(fmt.Sprintf("  %d. %s (id=%s)\n", i+1, e.Label(), e.ID))
 	}
 	m.messages = append(m.messages, displayMsg{role: "system", content: b.String()})
 	return m, nil

@@ -74,7 +74,7 @@ func DiscoverScopeDirs(projectRoot string) []ScopeDir {
 	if projectRoot != "" {
 		proj := filepath.Join(projectRoot, ".reflect", "plugins")
 		if st, err := os.Stat(proj); err == nil && st.IsDir() {
-			if err := trust.AllowLoadPath(proj); err == nil {
+			if err := trust.AllowProjectAutomation(projectRoot); err == nil && withinPlugin(projectRoot, filepath.Join(".reflect", "plugins")) == nil {
 				out = append(out, ScopeDir{Scope: ScopeProject, Path: proj})
 			}
 		}

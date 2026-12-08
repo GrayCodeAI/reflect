@@ -196,7 +196,7 @@ func TestLoadPreview(t *testing.T) {
 `
 	os.WriteFile(path, []byte(content), 0o644)
 
-	preview := loadPreview(path)
+	preview := fileSummary(path).Preview
 	if preview != "What is the meaning of life?" {
 		t.Errorf("expected user message preview, got %q", preview)
 	}

@@ -23,11 +23,14 @@ import (
 	"time"
 
 	reflectmod "github.com/GrayCodeAI/reflect"
+	"github.com/GrayCodeAI/reflect/internal/attachment"
+	"github.com/GrayCodeAI/reflect/internal/terminal"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/engine/streaming"
+	"github.com/GrayCodeAI/reflect/internal/harness/document"
 	"github.com/GrayCodeAI/reflect/internal/netutil"
 	"github.com/GrayCodeAI/reflect/internal/observability/metrics"
 	"github.com/GrayCodeAI/reflect/internal/securitylog"
@@ -92,10 +95,20 @@ type Server struct {
 	// A fixed stripe set serializes continuation and deletion for the same
 	// durable ID without allowing arbitrary client-supplied IDs to grow a lock
 	// map for the lifetime of the daemon.
-	sessionLocks [64]sync.Mutex
-	newSession   SessionFactory
-	apiKey       string
-	gateways     *gatewayManager
+	sessionLocks          [64]sync.Mutex
+	newSession            SessionFactory
+	apiKey                string
+	browser               bool
+	browserCancel         context.CancelFunc
+	browserPrompts        sync.Map // unguessable request ID -> *pendingBrowserPrompt
+	browserPlugins        func() (BrowserInventory, error)
+	browserImages         attachment.Store
+	browserSchedules      func() BrowserScheduleControls
+	browserDocument       func() document.Provider
+	browserTerminalAccess func() bool
+	browserTerminals      *terminal.Store
+	browserJournals       sync.Map // session ID -> liveActivityJournal, only for the duration of a browser turn
+	gateways              *gatewayManager
 
 	// readyFn reports whether Relay's preflight/readiness dependencies are
 	// initialized and the server can serve real traffic. It is consulted by
@@ -172,6 +185,14 @@ type Config struct {
 	Host    string `json:"host"`
 	LogFile string `json:"log_file"`
 	APIKey  string `json:"api_key,omitempty"`
+	// BrowserPairingCode enables an independent, loopback-only browser server.
+	// The code can be exchanged once for the API key by the launched browser.
+	BrowserPairingCode    string                           `json:"-"`
+	BrowserPlugins        func() (BrowserInventory, error) `json:"-"`
+	BrowserImages         attachment.Store                 `json:"-"`
+	BrowserSchedules      func() BrowserScheduleControls   `json:"-"`
+	BrowserDocument       func() document.Provider         `json:"-"`
+	BrowserTerminalAccess func() bool                      `json:"-"`
 	// Gateways configures optional messaging bridges (Telegram/Discord/Slack).
 	// All are disabled by default; the daemon starts normally when none are set.
 	Gateways GatewaysConfig `json:"gateways,omitempty"`
@@ -185,13 +206,11 @@ type Config struct {
 	// SecurityLog provides the audit log instance for tool execution
 	// auditing. If nil, the server creates one from DefaultDir().
 	SecurityLog *securitylog.Log `json:"-"`
-	// MaxAutonomy caps the autonomy tier a client may request via
-	// POST /v1/chat. The daemon is non-interactive: it has no human to
-	// approve permission prompts, so remote callers must not be able to
-	// escalate to full/YOLO autonomy on their own. Zero means the default
-	// cap (AutonomySemi) applies; set explicitly (e.g. to AutonomyFull)
-	// only for trusted, operator-owned deployments.
+	// MaxAutonomy caps both inherited settings and explicit chat requests.
+	// A zero-value Config defaults to AutonomySemi.
 	MaxAutonomy safety.AutonomyLevel `json:"-"`
+	// MaxAutonomySet distinguishes an explicit supervised cap (zero) from the default.
+	MaxAutonomySet bool `json:"-"`
 	// GraphLedger durably retains accepted POST /v1/graph/sync payloads for
 	// idempotency across daemon restarts. If nil, the server uses an
 	// in-memory ledger (survives only the process lifetime).
@@ -215,13 +234,14 @@ func DefaultConfig() Config {
 
 // ChatRequest is the JSON body for POST /v1/chat.
 type ChatRequest struct {
-	Prompt    string `json:"prompt"`
-	SessionID string `json:"session_id,omitempty"`
-	Model     string `json:"model,omitempty"`
-	MaxTurns  int    `json:"max_turns,omitempty"`
-	Autonomy  string `json:"autonomy,omitempty"`
-	CWD       string `json:"cwd,omitempty"`
-	Agent     string `json:"agent,omitempty"`
+	Prompt    string      `json:"prompt"`
+	SessionID string      `json:"session_id,omitempty"`
+	Model     string      `json:"model,omitempty"`
+	MaxTurns  int         `json:"max_turns,omitempty"`
+	Autonomy  string      `json:"autonomy,omitempty"`
+	CWD       string      `json:"cwd,omitempty"`
+	Agent     string      `json:"agent,omitempty"`
+	Images    []ChatImage `json:"images,omitempty"`
 }
 
 // ChatResponse is the JSON response from POST /v1/chat.
@@ -263,23 +283,35 @@ func New(cfg Config, factory SessionFactory) *Server {
 	}
 
 	s := &Server{
-		addr:           fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
-		relay:          http.NewServeMux(),
-		startedAt:      time.Now(),
-		newSession:     factory,
-		apiKey:         cfg.APIKey,
-		concurrencySem: make(chan struct{}, maxConcurrentFromEnv()),
-		cancels:        make(map[string]*cancelEntry),
-		steerers:       make(map[string]*streaming.SteeringQueue),
-		apiLimiter:     newIPLimiter(defaultAPIRatePerMin/60, defaultAPIBurst),
-		chatLimiter:    newIPLimiter(defaultChatRatePerMin/60, defaultChatBurst),
-		metrics:        metrics.NewRegistry(),
-		graphLedger:    cfg.GraphLedger,
+		addr:             fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
+		relay:            http.NewServeMux(),
+		startedAt:        time.Now(),
+		newSession:       factory,
+		apiKey:           cfg.APIKey,
+		browser:          cfg.BrowserPairingCode != "",
+		browserPlugins:   cfg.BrowserPlugins,
+		browserImages:    cfg.BrowserImages,
+		browserSchedules: cfg.BrowserSchedules,
+		concurrencySem:   make(chan struct{}, maxConcurrentFromEnv()),
+		cancels:          make(map[string]*cancelEntry),
+		steerers:         make(map[string]*streaming.SteeringQueue),
+		apiLimiter:       newIPLimiter(defaultAPIRatePerMin/60, defaultAPIBurst),
+		chatLimiter:      newIPLimiter(defaultChatRatePerMin/60, defaultChatBurst),
+		metrics:          metrics.NewRegistry(),
+		graphLedger:      cfg.GraphLedger,
 	}
 	if s.graphLedger == nil {
 		s.graphLedger = newMemoryGraphLedger()
 	}
 	s.routes()
+	if s.browser {
+		s.browserDocument = cfg.BrowserDocument
+		if s.browserDocument == nil {
+			s.browserDocument = func() document.Provider { return LocalDocumentPreview }
+		}
+		s.browserTerminalAccess = cfg.BrowserTerminalAccess
+		s.browserRoutes(cfg.BrowserPairingCode)
+	}
 	// Build the messaging-bridge manager. The daemon URL is finalised in Start
 	// (port 0 resolves to a real port there); we pass the configured addr now so
 	// Slack can register its webhook route on the relay, and patch the forward URL
@@ -289,6 +321,9 @@ func New(cfg Config, factory SessionFactory) *Server {
 	s.tlsCertFile = cfg.TLSCertFile
 	s.tlsKeyFile = cfg.TLSKeyFile
 	s.maxAutonomy = cfg.MaxAutonomy
+	if !cfg.MaxAutonomySet && cfg.MaxAutonomy == 0 {
+		s.maxAutonomy = DefaultMaxAutonomy
+	}
 
 	// Initialize the tamper-evident security event log. If a log is provided
 	// in the config, use it; otherwise create one from the default directory.
@@ -311,6 +346,12 @@ func New(cfg Config, factory SessionFactory) *Server {
 		TLSConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 		},
+	}
+	if s.browser {
+		ctx, cancel := context.WithCancel(context.Background())
+		s.browserCancel = cancel
+		s.browserTerminals = terminal.NewHostStore(ctx)
+		s.server.BaseContext = func(net.Listener) context.Context { return ctx }
 	}
 	// Install middleware stack: request IDs → security headers → CORS → logging.
 	s.installMiddleware()
@@ -348,8 +389,10 @@ func (s *Server) Start() (string, error) {
 		}
 	}()
 
-	if err := s.writePIDFile(); err != nil {
-		slog.Warn("failed to write PID file", "error", err)
+	if !s.browser {
+		if err := s.writePIDFile(); err != nil {
+			slog.Warn("failed to write PID file", "error", err)
+		}
 	}
 
 	// Point poll-based gateways at the now-resolved daemon URL and launch them.
@@ -367,6 +410,12 @@ func (s *Server) Start() (string, error) {
 // request when apiKey == "", so a misconfigured production daemon would
 // be wide open. The only safe no-key mode is loopback bind.
 func (s *Server) validateAuthConfig() error {
+	if s.browser {
+		host, _, err := net.SplitHostPort(s.addr)
+		if err != nil || !isLoopbackHost(host) || s.apiKey == "" {
+			return fmt.Errorf("browser chat requires a loopback address and an API key")
+		}
+	}
 	if s.apiKey == "" {
 		host, _, err := net.SplitHostPort(s.addr)
 		if err != nil {
@@ -423,11 +472,17 @@ func (s *Server) SecurityLog() *securitylog.Log {
 }
 
 func (s *Server) Stop(ctx context.Context) error {
+	if s.browserTerminals != nil {
+		s.browserTerminals.Close()
+	}
+	if s.browserCancel != nil {
+		s.browserCancel()
+	}
 	if s.gateways != nil {
 		s.gateways.Stop()
 	}
 	if s.securityLog != nil {
-		_ = s.securityLog.Close()
+		defer func() { _ = s.securityLog.Close() }()
 	}
 	// Wait for in-flight review subprocesses, bounded by the caller's context.
 	reviewsDone := make(chan struct{})
@@ -439,9 +494,15 @@ func (s *Server) Stop(ctx context.Context) error {
 	case <-reviewsDone:
 	case <-ctx.Done():
 	}
-	_ = s.removePIDFile()
+	if !s.browser {
+		_ = s.removePIDFile()
+	}
 	return s.server.Shutdown(ctx)
 }
+
+// ServeHTTP dispatches a request through the complete configured middleware
+// and authentication chain. Hosts may embed the same routes without listening.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.server.Handler.ServeHTTP(w, r) }
 
 // Addr returns the listening address.
 func (s *Server) Addr() string {
@@ -651,7 +712,11 @@ func constantTimeEqual(a, b string) bool {
 }
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+	return decodeJSONLimit(w, r, dst, maxRequestBodyBytes)
+}
+
+func decodeJSONLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
@@ -704,27 +769,26 @@ func wantsSSE(r *http.Request) bool {
 }
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
-	var req ChatRequest
-	if !decodeJSONBody(w, r, &req) {
+	// Reserve capacity before reading image batches as well as running
+	// inference, so parallel uploads share the daemon's memory bound.
+	select {
+	case s.concurrencySem <- struct{}{}:
+		defer func() { <-s.concurrencySem }()
+	default:
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "server busy: too many concurrent generations in flight"})
 		return
 	}
-	if req.Prompt == "" {
+	var req ChatRequest
+	if !s.decodeChat(w, r, &req) {
+		return
+	}
+	if req.Prompt == "" && len(req.Images) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "prompt is required"})
 		return
 	}
 
 	if s.newSession == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "engine not configured"})
-		return
-	}
-
-	// Global concurrency cap (H9): refuse rather than queue when too many
-	// generations are in flight, so a burst cannot build an unbounded backlog.
-	select {
-	case s.concurrencySem <- struct{}{}:
-		defer func() { <-s.concurrencySem }()
-	default:
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "server busy: too many concurrent generations in flight"})
 		return
 	}
 
@@ -754,22 +818,33 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	defer lock.Unlock()
 
 	var saved *reflectsession.Session
+	var writer *reflectsession.LockFile
+	var loadErr error
 	if requestedID != "" {
-		var loadErr error
-		saved, loadErr = reflectsession.Load(sessionID)
-		if loadErr != nil {
-			if !errors.Is(loadErr, reflectsession.ErrNotFound) {
-				slog.Error("load continuation session failed", "err", loadErr, "session_id", sessionID)
-				writeJSON(w, http.StatusInternalServerError, ErrorResponse{
-					Error: "session load failed",
-					Code:  "session_load_failed",
-				})
-				return
-			}
-			writeJSON(w, http.StatusNotFound, ErrorResponse{
-				Error: "session not found",
-				Code:  "session_not_found",
-			})
+		writer, loadErr = reflectsession.AcquireExistingLock(sessionID)
+		if loadErr == nil {
+			saved, loadErr = reflectsession.Load(sessionID)
+		}
+	} else {
+		writer, loadErr = reflectsession.AcquireLock(sessionID)
+	}
+	defer writer.Release()
+	if loadErr != nil {
+		var busy *reflectsession.SessionLockedError
+		switch {
+		case errors.As(loadErr, &busy):
+			writeJSON(w, http.StatusConflict, ErrorResponse{Error: "session is open in another frontend", Code: "session_locked"})
+		case errors.Is(loadErr, reflectsession.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, ErrorResponse{Error: "session not found", Code: "session_not_found"})
+		default:
+			slog.Error("open chat session failed", "err", loadErr, "session_id", sessionID)
+			writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "session load failed", Code: "session_load_failed"})
+		}
+		return
+	}
+	if saved != nil {
+		if err := saved.CheckWorkspace(nil); err != nil {
+			writeJSON(w, http.StatusConflict, ErrorResponse{Error: err.Error(), Code: "session_workspace_mismatch"})
 			return
 		}
 		if strings.TrimSpace(req.Model) == "" {
@@ -829,9 +904,20 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "session creation failed"})
 		return
 	}
+	sess.SetPersistID(sessionID)
+	if s.browserTerminals != nil {
+		sess.Tools().SetTerminalStore(s.browserTerminals)
+	}
 	if saved != nil {
-		sess.LoadMessages(reflectsession.ToRuntimeMessages(saved.Messages))
-		if err := sess.ReplayJournal(saved.Events); err != nil {
+		sess.RestoreSpendUSD(saved.SpentUSD)
+		if saved.WorkMode != "" {
+			if err := sess.SetWorkMode(engine.WorkMode(saved.WorkMode)); err != nil {
+				slog.Error("restore saved work mode failed", "err", err, "session_id", sessionID)
+				writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "invalid saved work mode", Code: "session_load_failed"})
+				return
+			}
+		}
+		if err := sess.RestoreConversation(reflectsession.ToRuntimeMessages(saved.Messages), saved.Events); err != nil {
 			slog.Error("replay session event journal failed", "err", err, "session_id", sessionID)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "session event journal replay failed"})
 			return
@@ -840,27 +926,24 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		// this marker came from the seed; events after are live (DSH
 		// session-endseed seam).
 		sess.Persistence().Journal().AppendSessionEndSeed()
+	} else {
+		saved = &reflectsession.Session{ID: sessionID, CreatedAt: start}
 	}
 
-	// Set autonomy, capped by server-side policy. The daemon is
-	// non-interactive — no human can approve permission prompts — so a
-	// client must not be able to escalate to full/YOLO autonomy on its own.
-	// Operators opt in to higher tiers explicitly via Config.MaxAutonomy.
+	// Both interactive browser turns and noninteractive API turns observe the
+	// server ceiling, including when the factory inherited personal settings.
+	level := min(sess.PermSvc().RuntimeState().Autonomy, s.maxAutonomy)
 	if req.Autonomy != "" {
-		requested := safety.ParseAutonomyLevel(req.Autonomy)
-		max := s.maxAutonomy
-		if max == 0 {
-			max = DefaultMaxAutonomy
-		}
-		if requested > max {
+		level = safety.ParseAutonomyLevel(req.Autonomy)
+		if level > s.maxAutonomy {
 			writeJSON(w, http.StatusBadRequest, ErrorResponse{
-				Error: fmt.Sprintf("autonomy %q exceeds the daemon's configured maximum (%s); the daemon is non-interactive and cannot approve escalated permissions. Raise Config.MaxAutonomy (REFLECT_DAEMON_AUTONOMY) to allow it", requested.String(), max.String()),
+				Error: fmt.Sprintf("autonomy %q exceeds the daemon's configured maximum (%s)", level.String(), s.maxAutonomy.String()),
 				Code:  "autonomy_denied",
 			})
 			return
 		}
-		sess.PermSvc().SetAutonomy(requested)
 	}
+	sess.PermSvc().SetBoundedAutonomy(level)
 
 	// The central PermissionEngine auto-allows calls permitted by the active
 	// profile. If it reaches this callback, the daemon has no human UI to answer
@@ -879,12 +962,38 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	sess.AddUser(req.Prompt)
+	sess.ResumeTurnSchedules()
+	if len(req.Images) == 0 {
+		sess.AddUser(req.Prompt)
+	} else if !s.admitChatImages(w, r, sess, req) {
+		return
+	}
+	req.Images = nil
 
 	// Derive a cancellable generation context so POST /v1/cancel can abort an
 	// in-flight generation for this session (H10). The entry lives for the
 	// duration of the generation only.
 	genCtx, genCancel := context.WithCancel(r.Context())
+	defer genCancel()
+	var browserEvents <-chan browserEvent
+	if s.browser && wantsSSE(r) && r.Header.Get("X-Reflect-Interactive") == "1" {
+		turn := &browserTurn{ctx: genCtx, session: sessionID, events: make(chan browserEvent, 8), pending: &s.browserPrompts}
+		turn.attach(sess)
+		browserEvents = turn.events
+	}
+	if s.browser {
+		// Reclaim a cancelled generation's PTYs while this request still
+		// owns the session writer lock. A subsequent turn cannot race it.
+		defer func() {
+			if genCtx.Err() != nil {
+				s.browserTerminals.CloseSession(sessionID)
+			}
+		}()
+		if log := sess.Journal(); log != nil {
+			s.browserJournals.Store(sessionID, liveActivityJournal{journal: log, after: log.LastSequence()})
+			defer s.browserJournals.Delete(sessionID)
+		}
+	}
 	s.registerCancel(sessionID, genCancel)
 	defer s.unregisterCancel(sessionID, genCancel)
 	// Expose the live generation's steering queue so POST
@@ -894,23 +1003,25 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	s.registerSteerer(sessionID, steerSQ)
 	defer s.unregisterSteerer(sessionID, steerSQ)
 
+	if wantsSSE(r) {
+		// Publish the user turn before exposing the session ID in streaming
+		// response headers. Even if the client disconnects mid-stream, the ID
+		// it received remains retrievable and resumable.
+		if saveErr := persistDaemonSession(req, sess, saved); saveErr != nil {
+			slog.Error("persist streaming session start failed", "err", saveErr, "session_id", sessionID)
+			writeSessionSaveError(w, saveErr)
+			return
+		}
+	}
+
 	events, err := sess.Stream(genCtx)
 	if err != nil {
 		slog.Error("stream failed", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "stream failed"})
 		return
 	}
-
 	if wantsSSE(r) {
-		// Publish the user turn before exposing the session ID in streaming
-		// response headers. Even if the client disconnects mid-stream, the ID
-		// it received remains retrievable and resumable.
-		if saveErr := persistDaemonSession(sessionID, req, sess, saved, start); saveErr != nil {
-			slog.Error("persist streaming session start failed", "err", saveErr, "session_id", sessionID)
-			writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "session persistence failed"})
-			return
-		}
-		streamSSE(s, w, r, events, sessionID, req, sess, saved, start)
+		streamSSE(s, w, r, events, browserEvents, sessionID, req, sess, saved, start)
 		return
 	}
 
@@ -920,7 +1031,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 // streamSSE writes a streaming response as SSE events, observing client
 // disconnect via r.Context().Done() so the handler does not keep pushing
 // events to a dead connection.
-func streamSSE(s *Server, w http.ResponseWriter, r *http.Request, events <-chan engine.StreamEvent, sessionID string, req ChatRequest, sess *engine.Session, saved *reflectsession.Session, start time.Time) {
+func streamSSE(s *Server, w http.ResponseWriter, r *http.Request, events <-chan engine.StreamEvent, browserEvents <-chan browserEvent, sessionID string, req ChatRequest, sess *engine.Session, saved *reflectsession.Session, start time.Time) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -931,17 +1042,26 @@ func streamSSE(s *Server, w http.ResponseWriter, r *http.Request, events <-chan 
 	rc := http.NewResponseController(w)
 	var totalIn, totalOut, turns int
 	var streamErr string
+	var lastBrowserStatus string
 
 	for {
 		select {
+		case update := <-browserEvents:
+			payload, err := json.Marshal(update.payload)
+			if err != nil || !writeSSE(w, rc, "event: %s\ndata: %s\n\n", update.name, payload) {
+				s.abortStreamedSession(sessionID)
+				return
+			}
+			flushSSE(flusher)
 		case <-r.Context().Done():
 			slog.Info("SSE client disconnected", "session_id", sessionID)
 			return
 		case ev, ok := <-events:
 			if !ok {
-				if saveErr := persistDaemonSession(sessionID, req, sess, saved, start); saveErr != nil {
+				if saveErr := persistDaemonSession(req, sess, saved); saveErr != nil {
 					slog.Error("persist streaming session failed", "err", saveErr, "session_id", sessionID)
-					if writeSSE(w, rc, "event: error\ndata: session persistence failed\n\n") {
+					_, detail := sessionSaveError(saveErr)
+					if writeSSE(w, rc, "event: error\ndata: %s\n\n", detail.Error) {
 						flushSSE(flusher)
 					}
 					return
@@ -949,7 +1069,8 @@ func streamSSE(s *Server, w http.ResponseWriter, r *http.Request, events <-chan 
 				s.trackSession(sessionID, req, saved, start, turns)
 				if streamErr != "" {
 					slog.Error("chat generation failed", "err", streamErr, "session_id", sessionID)
-					if writeSSE(w, rc, "event: error\ndata: %s\n\n", streamErr) {
+					data := strings.ReplaceAll(strings.ReplaceAll(streamErr, "\r\n", "\n"), "\r", "\n")
+					if writeSSE(w, rc, "event: error\ndata: %s\n\n", strings.ReplaceAll(data, "\n", "\ndata: ")) {
 						flushSSE(flusher)
 					}
 					return
@@ -965,9 +1086,20 @@ func streamSSE(s *Server, w http.ResponseWriter, r *http.Request, events <-chan 
 				}
 				return
 			}
+			if browserEvents != nil {
+				if status, ok := browserStatus(ev); ok && status != lastBrowserStatus {
+					payload, _ := json.Marshal(status)
+					if !writeSSE(w, rc, "event: status\ndata: %s\n\n", payload) {
+						s.abortStreamedSession(sessionID)
+						return
+					}
+					lastBrowserStatus = status
+				}
+			}
 			switch ev.Type {
 			case "content":
-				for _, line := range strings.Split(ev.Content, "\n") {
+				data := strings.ReplaceAll(strings.ReplaceAll(ev.Content, "\r\n", "\n"), "\r", "\n")
+				for _, line := range strings.Split(data, "\n") {
 					if !writeSSE(w, rc, "data: %s\n", line) {
 						s.abortStreamedSession(sessionID)
 						return
@@ -1053,9 +1185,9 @@ func writeJSONResponse(s *Server, w http.ResponseWriter, events <-chan engine.St
 		}
 	}
 
-	if saveErr := persistDaemonSession(sessionID, req, sess, saved, start); saveErr != nil {
+	if saveErr := persistDaemonSession(req, sess, saved); saveErr != nil {
 		slog.Error("persist session failed", "err", saveErr, "session_id", sessionID)
-		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "session persistence failed"})
+		writeSessionSaveError(w, saveErr)
 		return
 	}
 	s.trackSession(sessionID, req, saved, start, turns)
@@ -1193,32 +1325,36 @@ func (s *Server) sessionLock(id string) *sync.Mutex {
 	return &s.sessionLocks[hash%uint64(len(s.sessionLocks))]
 }
 
-func persistDaemonSession(id string, req ChatRequest, sess *engine.Session, previous *reflectsession.Session, startedAt time.Time) error {
-	createdAt := startedAt
-	name := ""
-	if previous != nil {
-		createdAt = previous.CreatedAt
-		name = previous.Name
+func persistDaemonSession(req ChatRequest, sess *engine.Session, saved *reflectsession.Session) error {
+	// Keep the durable record across both stream writes. It carries the store's
+	// revision and metadata owned by other frontends and delegated agents.
+	if saved.Name == "" {
+		saved.Name = sess.JournalTitle()
+		if j := sess.Persistence().Journal(); j != nil && saved.Name != "" {
+			j.AppendSessionTitle(saved.Name)
+		}
 	}
-	if name == "" {
-		name = sess.JournalTitle()
+	saved.Model = sess.Model()
+	saved.Provider = sess.Provider()
+	saved.Agent = req.Agent
+	saved.CWD = req.CWD
+	saved.WorkMode = string(sess.WorkMode())
+	saved.SpentUSD = sess.SpentUSD()
+	saved.Messages = reflectsession.FromRuntimeMessages(sess.RawMessages())
+	saved.Events = sess.JournalWire()
+	return reflectsession.Save(saved)
+}
+
+func sessionSaveError(err error) (int, ErrorResponse) {
+	if errors.Is(err, reflectsession.ErrWriteConflict) {
+		return http.StatusConflict, ErrorResponse{Error: "session changed during this turn", Code: "session_write_conflict"}
 	}
-	// Emit the computed title as a journal event so the event spine
-	// records how the session was named (DSH session.title seam, Phase 3).
-	if j := sess.Persistence().Journal(); j != nil {
-		j.AppendSessionTitle(name)
-	}
-	return reflectsession.Save(&reflectsession.Session{
-		ID:        id,
-		Model:     sess.Model(),
-		Provider:  sess.Provider(),
-		Agent:     req.Agent,
-		CWD:       req.CWD,
-		Name:      name,
-		Messages:  reflectsession.FromRuntimeMessages(sess.RawMessages()),
-		Events:    sess.JournalWire(),
-		CreatedAt: createdAt,
-	})
+	return http.StatusInternalServerError, ErrorResponse{Error: "session persistence failed"}
+}
+
+func writeSessionSaveError(w http.ResponseWriter, err error) {
+	status, detail := sessionSaveError(err)
+	writeJSON(w, status, detail)
 }
 
 func (s *Server) trackSession(id string, req ChatRequest, previous *reflectsession.Session, startedAt time.Time, turns int) {
@@ -1285,7 +1421,11 @@ func (s *Server) evictStaleSessions(maxKeep int) {
 	}
 }
 
-func (s *Server) handleListSessions(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("scope") == "saved" {
+		listSavedSessions(w)
+		return
+	}
 	var sessions []*Session
 	s.sessions.Range(func(_, v any) bool {
 		if sess, ok := v.(*Session); ok {

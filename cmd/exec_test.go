@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 )
 
@@ -256,7 +258,16 @@ func TestPersistExecSession(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("REFLECT_STATE_DIR", filepath.Join(dir, "state"))
 
-	persistExecSession("test-123", "claude-opus", "anthropic", "hello", "world")
+	sess := engine.NewSessionWithClient(engine.OfflineChatClient(), "offline", "diagnostic", "", nil, false)
+	sess.AddUser("hello")
+	sess.AddAssistant("world")
+	if err := persistExecSession(&session.Session{ID: "test-123"}, sess); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := session.Load("test-123")
+	if err != nil || len(saved.Messages) != 2 || len(saved.Events) < 2 {
+		t.Fatalf("save lost transcript or journal: %v, %v", saved, err)
+	}
 
 	// Check file exists
 	path := filepath.Join(storage.SessionsDir(), "test-123.jsonl")

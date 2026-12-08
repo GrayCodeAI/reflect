@@ -20,20 +20,22 @@ import (
 const maxPluginOutputBytes = 8 << 20
 
 type cappedBuffer struct {
-	bytes.Buffer
+	buffer   bytes.Buffer
 	maxBytes int
 }
 
+func (b *cappedBuffer) String() string { return b.buffer.String() }
+
 func (b *cappedBuffer) Write(p []byte) (int, error) {
-	remaining := b.maxBytes - b.Len()
+	remaining := b.maxBytes - b.buffer.Len()
 	if remaining <= 0 {
 		return 0, fmt.Errorf("plugin output exceeds %d bytes", b.maxBytes)
 	}
 	if len(p) > remaining {
-		_, _ = b.Buffer.Write(p[:remaining])
+		_, _ = b.buffer.Write(p[:remaining])
 		return remaining, fmt.Errorf("plugin output exceeds %d bytes", b.maxBytes)
 	}
-	return b.Buffer.Write(p)
+	return b.buffer.Write(p)
 }
 
 // Plugin represents a loaded plugin with its tools and metadata.
@@ -51,6 +53,7 @@ type Plugin struct {
 
 // PluginTool represents a single tool provided by a plugin.
 type PluginTool struct {
+	argv        []string
 	Name        string
 	Description string
 	InputSchema map[string]interface{}
@@ -58,6 +61,15 @@ type PluginTool struct {
 	Timeout     time.Duration
 	PluginName  string // namespaced: which plugin owns this tool
 	IsWasm      bool   // true if this tool is from a WASM plugin
+}
+
+// commandParts preserves an explicitly configured argv. Legacy string commands
+// continue to accept quoting without invoking a shell.
+func (t PluginTool) commandParts() []string {
+	if len(t.argv) > 0 {
+		return t.argv
+	}
+	return splitCommand(t.Command)
 }
 
 // ToolManifest is the manifest loaded from plugin.json for subprocess-based plugins.
@@ -268,7 +280,7 @@ func (pm *PluginManager) Execute(ctx context.Context, pluginName, toolName strin
 
 	// Parse command and args (subprocess-based). Quoted arguments are preserved;
 	// shell evaluation is intentionally not supported.
-	parts := splitCommand(tool.Command)
+	parts := tool.commandParts()
 	if len(parts) == 0 {
 		return "", fmt.Errorf("tool %q has empty command", toolName)
 	}
@@ -482,8 +494,10 @@ func manifestToPlugin(manifest *ToolManifest, path string) *Plugin {
 		}
 
 		command := mt.Command
+		var argv []string
 		if len(mt.Args) > 0 {
-			command = command + " " + strings.Join(mt.Args, " ")
+			argv = append([]string{mt.Command}, mt.Args...)
+			command = strings.Join(argv, " ")
 		}
 
 		p.Tools = append(p.Tools, PluginTool{
@@ -491,6 +505,7 @@ func manifestToPlugin(manifest *ToolManifest, path string) *Plugin {
 			Description: mt.Description,
 			InputSchema: mt.InputSchema,
 			Command:     command,
+			argv:        argv,
 			Timeout:     timeout,
 			PluginName:  manifest.Name,
 		})

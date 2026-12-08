@@ -15,8 +15,26 @@ import (
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/daemon"
 	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 )
+
+func TestDaemonAutonomyCapFromSettings(t *testing.T) {
+	t.Setenv("REFLECT_DAEMON_AUTONOMY", "")
+	if got := daemonAutonomyFromFlag(""); got != daemon.DefaultMaxAutonomy {
+		t.Fatalf("default ceiling: %v", got)
+	}
+	t.Setenv("REFLECT_DAEMON_AUTONOMY", "supervised")
+	if got := daemonAutonomyFromFlag(""); got != safety.AutonomySupervised {
+		t.Fatalf("supervised ceiling: %v", got)
+	}
+	if got := daemonAutonomyFromFlag("unknown"); got != safety.AutonomySupervised {
+		t.Fatalf("invalid ceiling: %v", got)
+	}
+	if got := daemonAutonomyFromFlag("basic"); got != safety.AutonomyBasic {
+		t.Fatalf("flag override: %v", got)
+	}
+}
 
 // TestDaemonReadyProbe_NilFactory verifies the probe reports not-ready when no
 // session factory is wired.

@@ -51,7 +51,7 @@ func (c *SpawnController) Spawn(ctx context.Context, req agentcontracts.SpawnReq
 	if c.session.Tools() != nil && c.session.Tools().AgentSpawnFn() == nil {
 		c.session.WireAgentTool()
 	}
-	return c.session.spawnSubAgentRequest(ctx, req, 0)
+	return c.session.spawnSubAgentRequest(ctx, req, c.session.agentDepth)
 }
 
 // SpawnBackground starts a subagent on the unified task registry and returns its id.

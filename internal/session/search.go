@@ -1,12 +1,8 @@
 package session
 
 import (
-	"bufio"
-	"encoding/json"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -442,120 +438,27 @@ func (se *SearchEngine) RebuildIndex() error {
 	se.Index = make(map[string]*SessionIndex)
 	se.mu.Unlock()
 
-	entries, err := os.ReadDir(se.SessionDir)
+	entries, err := listFromDir(se.SessionDir)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("read session directory: %w", err)
+		return err
 	}
-
 	for _, entry := range entries {
-		ext := filepath.Ext(entry.Name())
-		if ext != ".jsonl" && ext != ".json" {
-			continue
-		}
-
-		id := entry.Name()[:len(entry.Name())-len(ext)]
-		messages, meta, err := se.loadSessionMessages(filepath.Join(se.SessionDir, entry.Name()))
+		sess, err := LoadFromDir(se.SessionDir, entry.ID)
 		if err != nil {
-			continue // skip unreadable sessions
-		}
-
-		if err := se.IndexSession(id, messages); err != nil {
 			continue
 		}
-
-		// Apply metadata if available
+		if err := se.IndexSession(entry.ID, sess.Messages); err != nil {
+			return err
+		}
 		se.mu.Lock()
-		if idx, ok := se.Index[id]; ok {
-			idx.CreatedAt = meta.createdAt
-			idx.Model = meta.model
-			idx.Provider = meta.provider
+		if idx, ok := se.Index[entry.ID]; ok {
+			idx.CreatedAt = sess.CreatedAt
+			idx.Model = sess.Model
+			idx.Provider = sess.Provider
 		}
 		se.mu.Unlock()
 	}
-
 	return nil
-}
-
-type sessionMeta struct {
-	createdAt time.Time
-	model     string
-	provider  string
-}
-
-// loadSessionMessages reads a session file and returns its messages.
-func (se *SearchEngine) loadSessionMessages(path string) ([]Message, sessionMeta, error) {
-	f, err := os.Open(path) // #nosec G304 -- path built from se.SessionDir + directory entry name from os.ReadDir
-	if err != nil {
-		return nil, sessionMeta{}, err
-	}
-	defer func() { _ = f.Close() }()
-
-	ext := filepath.Ext(path)
-	if ext == ".json" {
-		return se.loadLegacyJSON(f)
-	}
-
-	return se.loadJSONL(f)
-}
-
-func (se *SearchEngine) loadJSONL(f *os.File) ([]Message, sessionMeta, error) {
-	var messages []Message
-	var meta sessionMeta
-
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
-	firstLine := true
-
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-
-		if firstLine {
-			firstLine = false
-			var raw map[string]interface{}
-			if json.Unmarshal(line, &raw) == nil {
-				if raw["type"] == "session_meta" {
-					if v, ok := raw["model"].(string); ok {
-						meta.model = v
-					}
-					if v, ok := raw["provider"].(string); ok {
-						meta.provider = v
-					}
-					if v, ok := raw["created_at"].(string); ok {
-						meta.createdAt, _ = time.Parse(time.RFC3339, v)
-					}
-					continue
-				}
-			}
-		}
-
-		var msg Message
-		if err := json.Unmarshal(line, &msg); err != nil {
-			continue
-		}
-		messages = append(messages, msg)
-	}
-
-	return messages, meta, scanner.Err()
-}
-
-func (se *SearchEngine) loadLegacyJSON(f *os.File) ([]Message, sessionMeta, error) {
-	var s Session
-	reflect := json.NewDecoder(f)
-	if err := reflect.Decode(&s); err != nil {
-		return nil, sessionMeta{}, err
-	}
-	meta := sessionMeta{
-		createdAt: s.CreatedAt,
-		model:     s.Model,
-		provider:  s.Provider,
-	}
-	return s.Messages, meta, nil
 }
 
 // tokenize splits text into lowercase terms for indexing and searching.

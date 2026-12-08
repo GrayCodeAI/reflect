@@ -18,12 +18,15 @@ type welcomeStatusSnapshot struct {
 	agentsOK bool
 }
 
-func loadWelcomeStatusSnapshot() welcomeStatusSnapshot {
-	ctx := context.Background()
-	return welcomeStatusSnapshot{
-		setup:    reflectconfig.EvaluateSetupCached(ctx),
-		agentsOK: reflectconfig.LoadAgentsMD() != "",
+func activeModelSetup() reflectconfig.SetupState {
+	if usingRelayModel() {
+		return reflectconfig.EvaluateSetupCached(context.Background())
 	}
+	return reflectconfig.SetupState{HasModel: true}
+}
+
+func loadWelcomeStatusSnapshot() welcomeStatusSnapshot {
+	return welcomeStatusSnapshot{setup: activeModelSetup(), agentsOK: reflectconfig.LoadAgentsMD() != ""}
 }
 
 func (m *chatModel) refreshWelcomeStatusSnapshot() {

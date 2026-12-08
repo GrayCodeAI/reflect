@@ -2,6 +2,7 @@ package sessionquery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -77,8 +78,11 @@ func (s *Service) DB() *DB {
 func (s *Service) Search(ctx context.Context, params SearchParams) (*SearchResponse, error) {
 	// Sync index before searching with a short timeout
 	syncCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	_, _ = s.indexer.SyncAll(syncCtx)
+	_, err := s.indexer.SyncAll(syncCtx)
 	cancel()
+	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		return nil, fmt.Errorf("synchronize session index: %w", err)
+	}
 
 	return s.db.Search(ctx, params)
 }

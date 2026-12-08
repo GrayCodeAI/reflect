@@ -144,7 +144,7 @@ func TestACP_ParseError(t *testing.T) {
 
 func TestACP_SessionLoad(t *testing.T) {
 	tempDir := t.TempDir()
-	t.Setenv("REFLECT_SESSIONS_DIR", tempDir)
+	t.Setenv("REFLECT_STATE_DIR", tempDir)
 
 	// Create and persist a session
 	sessID := "acp-load-test-1"
@@ -195,7 +195,7 @@ func TestACP_SessionLoad(t *testing.T) {
 
 func TestACP_SessionList(t *testing.T) {
 	tempDir := t.TempDir()
-	t.Setenv("REFLECT_SESSIONS_DIR", tempDir)
+	t.Setenv("REFLECT_STATE_DIR", tempDir)
 
 	prior := &session.Session{
 		ID:    "acp-list-test-1",
@@ -235,7 +235,10 @@ func TestACP_SessionList(t *testing.T) {
 	}
 	found := false
 	for _, s := range r.Sessions {
-		if s.ID == "acp-list-test-1" {
+		if s.ID == prior.ID {
+			if s.Name != prior.Name {
+				t.Fatalf("listed title %q, want %q", s.Name, prior.Name)
+			}
 			found = true
 			break
 		}

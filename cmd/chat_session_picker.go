@@ -139,7 +139,7 @@ func formatSessionEntry(e session.Entry, query string, maxWidth int) string {
 		idStr = idStr[:8]
 	}
 
-	preview := e.Preview
+	preview := e.Label()
 	if preview == "" {
 		preview = "(no messages)"
 	}
@@ -230,21 +230,27 @@ func formatTimeAgo(t time.Time) string {
 // resumeSessionByID loads a session by ID and updates the model state.
 func (m *chatModel) resumeSessionByID(id string) (tea.Model, tea.Cmd) {
 	saved, err := session.Load(id)
+	if err == nil {
+		err = saved.CheckWorkspace(nil)
+	}
 	if err != nil {
 		m.messages = append(m.messages, displayMsg{role: "error", content: "Failed to load session: " + err.Error()})
 		m.viewDirty = true
 		m.updateViewportContent()
 		return m, nil
 	}
+	hydrated := sessionfeature.Hydrate(saved)
+	if err := m.session.RestoreConversation(hydrated.Runtime, saved.Events); err != nil {
+		m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
+		return m, nil
+	}
 	m.sessionID = saved.ID
 	m.invalidateViewportCache()
 	m.messages = []displayMsg{{role: "welcome", content: m.welcomeCache}}
 	m.toolResultExpanded = nil
-	hydrated := sessionfeature.Hydrate(saved)
 	for _, message := range hydrated.Display {
 		m.messages = append(m.messages, displayFromHydrated(message))
 	}
-	m.session.LoadMessages(hydrated.Runtime)
 	m.messages = append(m.messages, displayMsg{role: "system", content: "Resumed session " + saved.ID})
 	m.viewDirty = true
 	m.autoScroll = false

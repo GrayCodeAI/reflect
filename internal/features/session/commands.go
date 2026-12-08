@@ -24,7 +24,7 @@ func HistoryReport() (report string, found bool, err error) {
 func formatHistory(entries []store.Entry) string {
 	var b strings.Builder
 	for _, entry := range entries {
-		fmt.Fprintf(&b, "  %s  %s  %s\n", entry.ID, entry.UpdatedAt.Format("Jan 02 15:04"), entry.Preview)
+		fmt.Fprintf(&b, "  %s  %s  %s\n", entry.ID, entry.UpdatedAt.Format("Jan 02 15:04"), entry.Label())
 	}
 	return b.String()
 }

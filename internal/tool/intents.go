@@ -109,12 +109,20 @@ func (r *Registry) PromoteForIntent(request string) []string {
 	return promoted
 }
 
-// IntentBundleSummary returns concise descriptions suitable for diagnostics
-// and the startup/help UI without exposing every tool schema to the model.
-func IntentBundleSummary() []string {
+// IntentBundleSummary describes bundles that can promote at least one available tool.
+func IntentBundleSummary(available []Tool) []string {
+	names := make(map[string]bool, len(available))
+	for _, t := range available {
+		names[t.Name()] = true
+	}
 	result := make([]string, 0, len(intentBundles))
 	for _, bundle := range intentBundles {
-		result = append(result, bundle.Name+": "+bundle.Description)
+		for _, name := range bundle.Tools {
+			if names[name] {
+				result = append(result, bundle.Name+": "+bundle.Description)
+				break
+			}
+		}
 	}
 	return result
 }

@@ -1,0 +1,10 @@
+{
+  "name": "service-prompt",
+  "version": "1.0.0",
+  "description": "Build a review prompt from two local services.",
+  "harness_bundle": "harness.json",
+  "services": [
+    {"name": "style", "command": "service.py", "args": ["style"]},
+    {"name": "prompt", "command": "service.py", "args": ["prompt"], "requires": ["review.style"]}
+  ]
+}

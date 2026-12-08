@@ -13,7 +13,7 @@ import (
 // zeroAssertionBaseline is the number of Test* functions without an assertion
 // as of this writing. The guard fails when the count grows, so new tests cannot
 // silently add to the debt; reduce the baseline as tests are fixed.
-const zeroAssertionBaseline = 229
+const zeroAssertionBaseline = 221
 
 // assertionCall reports whether an expression is a test assertion
 // (t.Error/Fatal/Fail/FailNow, require.*, assert.*, or a helper that calls
@@ -74,7 +74,8 @@ func TestNoZeroAssertionTests(t *testing.T) {
 		rel, _ := filepath.Rel(root, path)
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") {
+			// TestMain is package setup, not a test; it has nothing to assert.
+			if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") || fn.Name.Name == "TestMain" {
 				continue
 			}
 			if !assertionCall(fn) {

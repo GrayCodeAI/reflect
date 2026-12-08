@@ -13,6 +13,9 @@ var (
 )
 
 func ensureCatalogBeforeAgent(ctx context.Context, strict bool) error {
+	if !usingRelayModel() {
+		return nil
+	}
 	opts := reflectconfig.CatalogStartupOptions{
 		ForceRefresh:    refreshCatalogFlag,
 		SkipAutoRefresh: skipCatalogRefreshFlag,
@@ -26,7 +29,7 @@ func ensureCatalogBeforeAgent(ctx context.Context, strict bool) error {
 }
 
 func startBackgroundCatalogRefresh(ctx context.Context) {
-	if skipCatalogRefreshFlag {
+	if skipCatalogRefreshFlag || !usingRelayModel() {
 		return
 	}
 	reflectconfig.ScheduleBackgroundCatalogRefresh(ctx)

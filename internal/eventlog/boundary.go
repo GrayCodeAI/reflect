@@ -42,10 +42,13 @@ type CompactionFact struct {
 	Manual       bool   `json:"manual,omitempty"`
 }
 
-// ToolWorkflowBounds records one tool-execution run. Tool and Error are informational;
-// commands report the observable effect of the run.
+// ToolWorkflowBounds records the identity and lifecycle of a tool invocation.
+// Older writers recorded only the tool name.
 type ToolWorkflowBounds struct {
-	Tool string `json:"tool,omitempty"`
+	Tool   string `json:"tool,omitempty"`
+	CallID string `json:"call_id,omitempty"`
+	Turn   int    `json:"turn,omitempty"`
+	Status string `json:"status,omitempty"`
 }
 
 // LLMRetryFact records a stream retry decision.

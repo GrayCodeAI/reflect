@@ -67,8 +67,12 @@ func (TaskRunTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 		timeout = 300 * time.Second
 	}
 
+	store, err := taskStoreFor(ctx)
+	if err != nil {
+		return "", err
+	}
 	runner := NewTaskRunner(TaskRunnerOptions{
-		Store:          GetTaskStore(),
+		Store:          store,
 		Execute:        tc.TaskExecutor,
 		DefaultTimeout: timeout,
 		MaxTotalTasks:  p.MaxTotalTasks,

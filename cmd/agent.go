@@ -164,6 +164,9 @@ func runAgentShow(_ *cobra.Command, args []string) error {
 		model = "(inherit from session)"
 	}
 	fmt.Printf("%s %s\n", auditTint("Model:", textMuted), auditTint(model, textPrimary))
+	if a.Preset != "" {
+		fmt.Printf("%s %s\n", auditTint("Child preset:", textMuted), auditTint(a.Preset, textPrimary))
+	}
 	fmt.Printf("%s %s\n", auditTint("File:", textMuted), auditTint(a.FilePath, textPrimary))
 	fmt.Printf("\n%s\n%s\n", auditTint("--- Prompt ---", reflectColor), a.Prompt)
 	return nil

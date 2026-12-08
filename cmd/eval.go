@@ -5,14 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
-	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/features/eval"
-	"github.com/GrayCodeAI/reflect/internal/features/evalloop"
-	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/spf13/cobra"
 )
 
@@ -25,9 +21,6 @@ var (
 	evalTaskDir     string
 	evalListJSON    bool
 	evalResultsJSON bool
-	evalLoopPrompt  string
-	evalLoopModel   string
-	evalLoopReport  bool
 )
 
 var evalCmd = &cobra.Command{
@@ -66,12 +59,6 @@ var evalCacheCmd = &cobra.Command{
 	},
 }
 
-var evalLoopCmd = &cobra.Command{
-	Use:   "loop",
-	Short: "Evaluate the agent end-to-end through its real tool loop",
-	RunE:  runEvalLoop,
-}
-
 func init() {
 	evalRunCmd.Flags().StringVar(&evalTasks, "tasks", "", "Comma-separated task IDs (default: all)")
 	evalRunCmd.Flags().StringVar(&evalModel, "model", "", "Model to evaluate")
@@ -81,88 +68,12 @@ func init() {
 	evalRunCmd.Flags().StringVar(&evalTaskDir, "task-dir", "", "Directory with YAML task definitions")
 	evalListCmd.Flags().BoolVar(&evalListJSON, "json", false, "output tasks as JSON")
 	evalResultsCmd.Flags().BoolVar(&evalResultsJSON, "json", false, "output results as JSON")
-	evalLoopCmd.Flags().StringVar(&evalLoopPrompt, "prompt", "", "Task prompt to run through the agent loop")
-	evalLoopCmd.Flags().StringVar(&evalLoopModel, "model", "", "Model to use (defaults to active model)")
-	evalLoopCmd.Flags().BoolVar(&evalLoopReport, "report", false, "print the comparative/reproducibility report")
 
 	evalCmd.AddCommand(evalRunCmd)
 	evalCmd.AddCommand(evalListCmd)
 	evalCmd.AddCommand(evalResultsCmd)
 	evalCmd.AddCommand(evalCacheCmd)
-	evalCmd.AddCommand(evalLoopCmd)
-}
-
-// runEvalLoop runs the agent end-to-end through its real tool loop in an
-// isolated temp directory and prints a JSON report with the transcript path.
-func runEvalLoop(cmd *cobra.Command, _ []string) error {
-	if strings.TrimSpace(evalLoopPrompt) == "" {
-		return fmt.Errorf("--prompt is required")
-	}
-	settings := reflectconfig.LoadGlobalSettings()
-	ctx := context.Background()
-
-	gw, err := reflectconfig.NewRelayEngineForSettings(settings)
-	if err != nil {
-		return fmt.Errorf("eval loop: build engine client: %w", err)
-	}
-	model := strings.TrimSpace(evalLoopModel)
-	if model == "" {
-		model = strings.TrimSpace(reflectconfig.ActiveModel(ctx))
-	}
-	if model == "" {
-		model = strings.TrimSpace(settings.Model)
-	}
-
-	workDir, err := os.MkdirTemp("", "reflect-eval-loop-*")
-	if err != nil {
-		return fmt.Errorf("eval loop: create temp dir: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(workDir) }()
-
-	cfg := evalloop.DefaultConfig()
-	runtime := evalloop.NewSessionRuntime(gw.ChatClient(), "eval", model, tool.NewRegistry(), cfg)
-
-	// The agent loop is the slow part; show a TTY-only animated indicator.
-	// It clears before the JSON report prints, so piped and structured
-	// output stay pure.
-	prog := NewCLIProgress("Eval", []string{"Running agent loop"})
-	defer prog.Abort()
-	prog.StartStep(0)
-	result, err := runtime.Run(ctx, workDir, evalLoopPrompt)
-	if err != nil {
-		return fmt.Errorf("eval loop: %w", err)
-	}
-	prog.CompleteStep(0)
-	prog.Done()
-
-	transcriptPath := ""
-	if len(result.Transcript) > 0 {
-		transcriptPath = filepath.Join(workDir, "transcript.json")
-		_ = os.WriteFile(transcriptPath, result.Transcript, 0o600) // #nosec G304 -- path is the isolated eval temp dir
-	}
-
-	report := map[string]any{
-		"model":           model,
-		"output":          result.Output,
-		"events":          len(result.Events),
-		"tokens_used":     result.TokensUsed,
-		"cost_usd":        result.CostUSD,
-		"duration":        result.Duration.String(),
-		"transcript_path": transcriptPath,
-		"repro_hash":      result.ReproHash,
-	}
-	if evalLoopReport {
-		cmp := evalloop.Compare([]evalloop.Result{result})
-		if _, err := fmt.Fprintln(cmd.OutOrStdout(), evalloop.FormatComparison(cmp)); err != nil {
-			return err
-		}
-	}
-	data, err := json.MarshalIndent(report, "", "  ")
-	if err != nil {
-		return err
-	}
-	_, err = cmd.OutOrStdout().Write(append(data, '\n'))
-	return err
+	evalCmd.AddCommand(newEvalLoopCmd())
 }
 
 func runEval(_ *cobra.Command, _ []string) error {

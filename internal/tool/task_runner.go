@@ -184,7 +184,7 @@ func (s *TaskStore) MarkFailed(id, errMsg string) (bool, error) {
 		t.Status = TaskStatusFailed
 	}
 	persist := s.persist
-	s.mu.Unlock()
+	s.unlockChange(t, nil, false)
 	if persist != nil {
 		_ = s.Save("")
 	}
@@ -206,7 +206,7 @@ func (s *TaskStore) Requeue(id string) (bool, error) {
 	t.LastError = ""
 	t.UpdatedAt = time.Now()
 	persist := s.persist
-	s.mu.Unlock()
+	s.unlockChange(t, nil, false)
 	if persist != nil {
 		_ = s.Save("")
 	}
@@ -235,7 +235,7 @@ func (s *TaskStore) Skip(id, reason string) (bool, error) {
 	}
 	t.UpdatedAt = time.Now()
 	persist := s.persist
-	s.mu.Unlock()
+	s.unlockChange(t, nil, false)
 	if persist != nil {
 		_ = s.Save("")
 	}
@@ -264,7 +264,7 @@ func (s *TaskStore) Cancel(id, reason string) (bool, error) {
 	}
 	t.UpdatedAt = time.Now()
 	persist := s.persist
-	s.mu.Unlock()
+	s.unlockChange(t, nil, false)
 	if persist != nil {
 		_ = s.Save("")
 	}
@@ -288,7 +288,7 @@ func (s *TaskStore) Checkpoint(id string, data map[string]any) (bool, error) {
 	}
 	t.UpdatedAt = time.Now()
 	persist := s.persist
-	s.mu.Unlock()
+	s.unlockChange(t, nil, false)
 	if persist != nil {
 		_ = s.Save("")
 	}

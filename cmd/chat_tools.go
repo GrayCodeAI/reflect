@@ -8,14 +8,10 @@ import (
 	"time"
 
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
-	"github.com/GrayCodeAI/reflect/internal/lsp"
+	"github.com/GrayCodeAI/reflect/internal/harness/profile"
 	"github.com/GrayCodeAI/reflect/internal/plugin"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 )
-
-// This file holds the tool-registry construction used by the chat TUI:
-// the essential/optional tool sets and the registry builder that wires in
-// MCP servers and CLI tool filters. Split out of chat.go for clarity.
 
 const startupMCPToolLoadTimeout = 1500 * time.Millisecond
 
@@ -40,157 +36,12 @@ type startupMCPServerSpec struct {
 
 func (s startupMCPServerSpec) isRemote() bool { return s.serverType != "" }
 
-func essentialTools() []tool.Tool {
-	// Core tools needed for basic agent operation - always loaded at startup
-	return []tool.Tool{
-		tool.BashTool{},
-		tool.FileReadTool{},
-		tool.FileWriteTool{},
-		tool.FileEditTool{},
-		tool.StructuredEditTool{},
-		tool.LSTool{},
-		tool.GlobTool{},
-		tool.GrepTool{},
-		tool.WebFetchTool{},
-		tool.WebSearchTool{},
-		tool.ToolSearchTool{},
-		tool.SkillTool{},
-		tool.SessionQueryTool{},
-		tool.ScheduleCreateTool{},
-		tool.ScheduleListTool{},
-		tool.ScheduleDeleteTool{},
-		tool.TerminalCreateTool{},
-		tool.TerminalSendTool{},
-		tool.TerminalReadTool{},
-		tool.TerminalListTool{},
-		tool.TerminalResizeTool{},
-		tool.TerminalKillTool{},
-		tool.AgentTool{},
-		tool.AskUserQuestionTool{},
-		tool.TodoWriteTool{},
-		tool.TaskOutputTool{},
-		tool.TaskStopTool{},
-		tool.WaitTasksTool{},
-		tool.KillTaskTool{},
-		tool.MonitorTool{},
-		tool.MultiEditTool{},
-		tool.BrowserTool{},
-		tool.ScreenshotTool{},
-		tool.ToolHealthTool{},
-		tool.RequestCredentialTool{Gateway: func() tool.CredentialGateFn {
-			// The actual gateway is wired at session start via SetCredentialGate.
-			// This returns nil until then; the tool checks for nil and errors.
-			if fn := credentialGate.Load(); fn != nil {
-				if gateFn, ok := fn.(tool.CredentialGateFn); ok {
-					return gateFn
-				}
-			}
-			return nil
-		}},
-	}
-}
-
-func optionalTools() []tool.Tool {
-	// Specialized tools that can be lazy-loaded on demand
-	return []tool.Tool{
-		// Structured developer workflows. These stay lazy until the intent
-		// router or ToolSearch promotes them, keeping the startup schema small.
-		tool.GitTool{},
-		tool.OutlineTool{},
-		&tool.SmartReaderTool{},
-		tool.PatchTool{},
-		tool.BatchTool{},
-		tool.TransactionTool{},
-		tool.NewAutoImportTool(),
-		tool.ImportOrganizerTool{},
-		tool.NewRefactorTool(),
-		tool.ConflictResolverTool{},
-		tool.DebuggerTool{},
-		tool.ProjectVerifyTool{},
-		tool.AppVerifyTool{},
-		tool.GenerateMediaTool{},
-		tool.DependencyAuditTool{},
-		tool.GitHubTool{},
-		&tool.PRGeneratorTool{},
-		tool.SpecifyTool{},
-		tool.PlanTool{},
-		tool.TasksTool{},
-		tool.ApproveImplementationTool{},
-		tool.SpecStatusTool{},
-		tool.SpecEditTool{},
-		tool.SpecListTool{},
-		tool.SpecResetTool{},
-		tool.SpecConfigTool{},
-		tool.ClarifyTool{},
-		// Advanced specification workflows are lazy-loaded here rather than
-		// left as compile-only tools. ToolSearch can now discover the complete
-		// spec surface without making these startup-critical.
-		tool.SpecAdaptiveTool{},
-		tool.SpecAdrTool{},
-		tool.AnalyzeTool{},
-		tool.SpecBddTool{},
-		tool.SpecBlastTool{},
-		tool.ChecklistTool{},
-		tool.ConstitutionTool{},
-		tool.ConvergeTool{},
-		tool.SpecDriftTool{},
-		tool.SpecGroundTool{},
-		tool.SpecLinksTool{},
-		tool.SpecMasterTool{},
-		tool.SpecParallelTool{},
-		tool.SpecPlanVariationsTool{},
-		tool.SpecProgressTool{},
-		tool.SpecPropertiesTool{},
-		tool.SpecProvenanceTool{},
-		tool.SpecReviewTool{},
-		tool.SpecScaleTool{},
-		tool.SpecSuperTool{},
-		tool.SpecTestFirstTool{},
-		tool.SpecTestGenTool{},
-		tool.SpecTraceTool{},
-		tool.SpecVersionTool{},
-		tool.TasksToIssuesTool{},
-		tool.NotebookEditTool{},
-		tool.EnterWorktreeTool{},
-		tool.ExitWorktreeTool{},
-		tool.ListMcpResourcesTool{},
-		tool.ReadMcpResourceTool{},
-		tool.ConfigTool{},
-		tool.BriefTool{},
-		tool.TaskCreateTool{},
-		tool.TaskGetTool{},
-		tool.TaskListTool{},
-		tool.TaskUpdateTool{},
-		tool.TaskRunTool{},
-		tool.SleepTool{},
-		tool.CronCreateTool{},
-		tool.CronDeleteTool{},
-		tool.CronListTool{},
-		tool.VerifyPlanExecutionTool{},
-		tool.WorkflowTool{},
-		tool.McpAuthTool{},
-		tool.DiagnosticsTool{},
-		tool.CodeSearchTool{},
-		tool.CodeMatchTool{},
-		tool.FuzzyFindTool{},
-		tool.BatchExecTool{},
-		tool.SearchXTool{},
-		tool.ComputerUseTool{},
-		tool.ToolsetTool{},
-		tool.DownloadTool{},
-		tool.AgenticFetchTool{},
-		tool.ImpactTool{},
-		tool.GitHistoryTool{},
-		tool.CodeGraphTool{},
-		tool.NilAwayTool{},
-		tool.ReviveTool{},
-		tool.MCPLanguageServerTool{},
-		tool.SQLTool{},
-		tool.JobsTool{},
-	}
-}
-
 func configuredStartupMCPServers(settings reflectconfig.Settings) []startupMCPServerSpec {
+	cwd, _ := os.Getwd()
+	return startupMCPServersForWorkspace(settings, cwd)
+}
+
+func startupMCPServersForWorkspace(settings reflectconfig.Settings, cwd string) []startupMCPServerSpec {
 	servers := make([]startupMCPServerSpec, 0, len(settings.MCPServers)+len(mcpServers))
 	for _, cfg := range settings.MCPServers {
 		if cfg.Name == "" {
@@ -237,8 +88,7 @@ func configuredStartupMCPServers(settings reflectconfig.Settings) []startupMCPSe
 	for _, server := range servers {
 		seen[server.name] = true
 	}
-	cwd, err := os.Getwd()
-	if err == nil {
+	if cwd != "" {
 		for _, spec := range plugin.InstalledMCPServers(cwd) {
 			if spec.Name == "" || seen[spec.Name] {
 				continue
@@ -310,77 +160,177 @@ func loadStartupMCPToolSetsWith(loadMCP func(context.Context, string, string, ..
 	return results
 }
 
+// defaultRegistry is shared by chat, exec, print, daemon and ACP sessions.
 func defaultRegistry(settings reflectconfig.Settings) (*tool.Registry, error) {
-	// Load essential tools first for fast startup
-	tools := essentialTools()
-	if tool.IsPowerShellAvailable() {
-		tools = append(tools, tool.PowerShellTool{})
-	}
-
-	filtered, err := filterAvailableTools(
-		tools,
-		toolsFlagSet,
-		parseToolListFromCLI(toolsFlag),
-		parseToolListFromCLI(disallowedToolsFlag),
-	)
+	plan, err := activeHarnessPlan()
 	if err != nil {
 		return nil, err
 	}
-	filtered = append(filtered, tool.LSPTool{Manager: lsp.NewManagerFromProject(".")})
-	registry := tool.NewRegistry(filtered...)
-	// Lazy model surface: only essential tools are sent to the LLM.
-	// Optional tools register for Get/ToolSearch and promote via select:.
-	essentialNames := make([]string, 0, len(filtered))
-	for _, t := range filtered {
-		essentialNames = append(essentialNames, t.Name())
-	}
-	registry.EnableLazyModelSurface(essentialNames)
+	return registryForPlan(plan, settings)
+}
 
-	// Register optional tools synchronously. Registration only adds in-memory
-	// schemas; keeping it deterministic ensures intent promotion cannot race
-	// the first user turn. They remain hidden from the model until promoted.
-	for _, t := range optionalTools() {
-		_ = registry.Register(t)
+func registryForPlan(plan profile.Plan, settings reflectconfig.Settings) (*tool.Registry, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
 	}
+	return registryForWorkspace(plan, settings, cwd)
+}
 
-	// Host tools: external (e.g. Python) tools registered via manifests in
-	// ~/.reflect/host_tools/*.json (Mirror-style host tool contributions).
-	for _, t := range tool.LoadHostTools() {
-		_ = registry.Register(t)
-	}
-
-	// Load MCP tools in the background so a hung/absent stdio server delays
-	// tool availability — not first paint. loadStartupMCPToolSets can block up
-	// to 1.5s per configured server. The CLI tool filters still apply.
-	// The loader functions are captured by value so tests that override the
-	// package vars cannot race with the async goroutine.
-	loadMCP := defaultRegistryLoadMCPTools
-	loadRemoteMCP := defaultRegistryLoadRemoteMCPTools
-	go func() {
-		mcpTools := loadStartupMCPToolSetsWith(loadMCP, loadRemoteMCP, configuredStartupMCPServers(settings))
-		var all []tool.Tool
-		for _, set := range mcpTools {
-			all = append(all, set...)
-		}
-		filteredMCP, err := filterAvailableTools(
-			all,
-			toolsFlagSet,
-			parseToolListFromCLI(toolsFlag),
-			parseToolListFromCLI(disallowedToolsFlag),
-		)
+func registryForWorkspace(plan profile.Plan, settings reflectconfig.Settings, cwd string) (*tool.Registry, error) {
+	if plan.Choice("tools") != "tools.standard" {
+		selected, err := replacementTools(context.Background(), plan, cwd)
 		if err != nil {
-			return
+			return nil, err
 		}
-		for _, t := range filteredMCP {
-			_ = registry.Register(t)
+		return tool.NewRegistry(selected...), nil
+	}
+	plugins := nativeToolPlugins()
+	candidates := make([]tool.Tool, 0, len(plugins))
+	native := make(map[string]nativeToolPlugin)
+	reserved := make(map[string]bool)
+	runCode := tool.RunCodeTool{}
+	reserveToolNames(reserved, runCode)
+	if plan.Choice("program") == "program.wasm" {
+		runCode, err := programTool(plan.Config("program"))
+		if err != nil {
+			return nil, err
 		}
-	}()
+		candidates = append(candidates, runCode)
+		native[runCode.Name()] = nativeToolPlugin{tool: runCode, eager: true}
+	}
+	for _, p := range plugins {
+		reserveToolNames(reserved, p.tool)
+		if !p.enabled(plan) || (p.localPTY && !tool.LocalPTYAllowed(settings.Sandbox)) {
+			continue
+		}
+		candidates = append(candidates, p.tool)
+		native[p.tool.Name()] = p
+	}
+	// A disabled native tool still owns its wire names. An external tool
+	// cannot inherit its alias or its privileged permission policy.
+	if plan.Enabled("tools.host") {
+		candidates = appendExternalTools(candidates, reserved, tool.LoadHostTools())
+	}
+	if plan.Enabled("tools.installed") {
+		installed, err := installedHarnessTools(cwd)
+		if err != nil {
+			return nil, err
+		}
+		candidates = appendExternalTools(candidates, reserved, installed)
+	}
 
+	// Capture the requested filter and MCP loaders before spawning any
+	// background work. Explicitly requested remote names require discovery
+	// before validating the allowlist. Normal startup discovers them lazily.
+	allow, deny := parseToolListFromCLI(toolsFlag), parseToolListFromCLI(disallowedToolsFlag)
+	explicit := toolsFlagSet
+	discoverMCP := plan.Enabled("tools.mcp")
+	loadStdio, loadRemote := defaultRegistryLoadMCPTools, defaultRegistryLoadRemoteMCPTools
+	var servers []startupMCPServerSpec
+	if discoverMCP && (!explicit || len(allow) > 0) {
+		servers = startupMCPServersForWorkspace(settings, cwd)
+	}
+	loadMCP := func() []tool.Tool {
+		var found []tool.Tool
+		for _, set := range loadStartupMCPToolSetsWith(loadStdio, loadRemote, servers) {
+			found = appendExternalTools(found, reserved, set)
+		}
+		return found
+	}
+	loadAsync := len(servers) > 0
+	if explicit && loadAsync {
+		// Only await servers if an explicit name is otherwise unresolved.
+		for _, spec := range allow {
+			if !strings.EqualFold(spec, "default") && findToolBySpec(candidates, spec) == nil {
+				candidates = append(candidates, loadMCP()...)
+				loadAsync = false
+				break
+			}
+		}
+	}
+
+	selected, err := filterAvailableTools(candidates, explicit, allow, deny)
+	if err != nil {
+		return nil, err
+	}
+	var visible []string
+	for i, t := range selected {
+		p := native[t.Name()]
+		if _, ok := t.(tool.BashTool); ok {
+			bash, err := profileShell(plan)
+			if err != nil {
+				return nil, err
+			}
+			selected[i] = bash
+		}
+		if p.start != nil {
+			selected[i] = p.start(cwd)
+		}
+		// An explicit --tools entry must be callable even when ToolSearch is
+		// absent. A default bundle keeps the normal lazy model surface.
+		if p.eager || explicitlySelectedTool(t, allow) {
+			visible = append(visible, t.Name())
+		}
+	}
+	registry := tool.NewRegistry(selected...)
+	registry.EnableLazyModelSurface(visible)
+	if loadAsync && (!explicit || containsDefaultTools(allow)) {
+		go func() {
+			external, _ := filterAvailableTools(loadMCP(), false, nil, deny)
+			for _, t := range external {
+				_ = registry.Register(t)
+			}
+		}()
+	}
 	return registry, nil
 }
 
-func allTools() []tool.Tool {
-	t := essentialTools()
-	t = append(t, optionalTools()...)
-	return t
+func explicitlySelectedTool(t tool.Tool, specs []string) bool {
+	for _, spec := range specs {
+		if toolNameMatches(t, toolSpecName(spec)) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsDefaultTools(specs []string) bool {
+	for _, spec := range specs {
+		if strings.EqualFold(spec, "default") {
+			return true
+		}
+	}
+	return false
+}
+
+func toolWireNames(t tool.Tool) []string {
+	names := []string{t.Name()}
+	if aliased, ok := t.(tool.AliasedTool); ok {
+		names = append(names, aliased.Aliases()...)
+	}
+	return names
+}
+
+func reserveToolNames(reserved map[string]bool, t tool.Tool) {
+	for _, name := range toolWireNames(t) {
+		reserved[strings.ToLower(name)] = true
+	}
+}
+
+func appendExternalTools(current []tool.Tool, reserved map[string]bool, incoming []tool.Tool) []tool.Tool {
+	for _, t := range incoming {
+		collision := false
+		for _, name := range toolWireNames(t) {
+			if reserved[strings.ToLower(name)] {
+				collision = true
+				break
+			}
+		}
+		if !collision {
+			reserveToolNames(reserved, t)
+			current = append(current, t)
+		}
+	}
+	return current
 }
