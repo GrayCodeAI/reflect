@@ -201,12 +201,12 @@ func renderPDF(ctx context.Context, data []byte) ([]document.RasterPage, error) 
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	input := filepath.Join(dir, "input.pdf")
 	if err = os.WriteFile(input, data, 0600); err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, bin, "-f", "1", "-l", "8", "-scale-to", "1024", "-png", input, filepath.Join(dir, "page"))
+	cmd := exec.CommandContext(ctx, bin, "-f", "1", "-l", "8", "-scale-to", "1024", "-png", input, filepath.Join(dir, "page")) // #nosec G204 -- bin is pdftoppm from LookPath; input and output paths are inside our private temp dir
 	cmd.Env = []string{"PATH=/usr/bin:/bin"}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		if ctx.Err() != nil {
