@@ -112,7 +112,7 @@ func AcquireExistingLock(id string) (*LockFile, error) {
 	if err := ValidateID(id); err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(filepath.Join(sessionsDir(), id+".lock")); errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(sessionsDir(), idElem(id)+".lock")); errors.Is(err, os.ErrNotExist) {
 		if _, err := Load(id); err != nil {
 			return nil, err
 		}
@@ -131,7 +131,7 @@ func AcquireLock(sessionID string) (*LockFile, error) {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, sessionID+".lock")
+	path := filepath.Join(dir, idElem(sessionID)+".lock")
 
 	fl := flock.New(path)
 	ok, err := fl.TryLock()

@@ -43,7 +43,7 @@ type generationState struct {
 }
 
 func generationDir(dir, id string) string {
-	return filepath.Join(dir, ".generations", id)
+	return filepath.Join(dir, ".generations", idElem(id))
 }
 
 func generationName(version int, number uint64) string {

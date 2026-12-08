@@ -86,11 +86,11 @@ func sessionsDir() string {
 }
 
 func legacyPathFor(id string) string {
-	return filepath.Join(sessionsDir(), id+".json")
+	return filepath.Join(sessionsDir(), idElem(id)+".json")
 }
 
 func jsonlPathFor(id string) string {
-	return filepath.Join(sessionsDir(), id+".jsonl")
+	return filepath.Join(sessionsDir(), idElem(id)+".jsonl")
 }
 
 // Save persists a session to disk atomically.
@@ -560,7 +560,7 @@ func LoadFromDirContext(ctx context.Context, dir, id string) (*Session, error) {
 }
 
 func loadFileSession(dir, id string) (*Session, error) {
-	path := filepath.Join(dir, id+".jsonl")
+	path := filepath.Join(dir, idElem(id)+".jsonl")
 	if _, err := os.Stat(path + ".zstd"); err == nil {
 		path += ".zstd"
 	}
@@ -1088,7 +1088,7 @@ func jsonlPathForCompressed(id string, compress bool) string {
 	} else {
 		suffix = logSuffix(JsonlCompressionNone)
 	}
-	return filepath.Join(sessionsDir(), id+suffix)
+	return filepath.Join(sessionsDir(), idElem(id)+suffix)
 }
 
 // logSuffix returns the file suffix for one compression encoding.
