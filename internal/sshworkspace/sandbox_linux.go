@@ -36,13 +36,15 @@ func validateArgv(argv []string) error {
 }
 
 func sandboxArgs(argv []string) []string {
-	args := []string{"--as=1073741824", "--cpu=10", "--fsize=8388608", "--nproc=128", "--nofile=128", "--", "/usr/bin/bwrap",
+	args := []string{
+		"--as=1073741824", "--cpu=10", "--fsize=8388608", "--nproc=128", "--nofile=128", "--", "/usr/bin/bwrap",
 		"--unshare-all", "--unshare-user", "--unshare-net", "--unshare-pid", "--disable-userns", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
 		"--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp", "--setenv", "TMPDIR", "/tmp",
 		"--ro-bind", "/usr/bin", "/usr/bin", "--ro-bind", "/usr/lib", "/usr/lib", "--ro-bind-try", "/usr/lib64", "/usr/lib64",
 		"--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
 		"--proc", "/proc", "--dev", "/dev", "--size", "33554432", "--tmpfs", "/tmp",
-		"--ro-bind-fd", "3", "/workspace", "--seccomp", "4", "--chdir", "/workspace", "--"}
+		"--ro-bind-fd", "3", "/workspace", "--seccomp", "4", "--chdir", "/workspace", "--",
+	}
 	return append(args, argv...)
 }
 
@@ -64,8 +66,11 @@ func networkFilter() (*os.File, error) {
 	jump := func(k uint32, jt, jf uint8) unix.SockFilter {
 		return unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, K: k, Jt: jt, Jf: jf}
 	}
-	bpf := []unix.SockFilter{st(unix.BPF_LD|unix.BPF_W|unix.BPF_ABS, 4), jump(arch, 1, 0), st(unix.BPF_RET|unix.BPF_K, unix.SECCOMP_RET_KILL_PROCESS), st(unix.BPF_LD|unix.BPF_W|unix.BPF_ABS, 0),
-		{Code: unix.BPF_JMP | unix.BPF_JGE | unix.BPF_K, K: 0x40000000, Jf: 1}, st(unix.BPF_RET|unix.BPF_K, unix.SECCOMP_RET_KILL_PROCESS)}
+	bpf := []unix.SockFilter{
+		st(unix.BPF_LD|unix.BPF_W|unix.BPF_ABS, 4), jump(arch, 1, 0), st(unix.BPF_RET|unix.BPF_K, unix.SECCOMP_RET_KILL_PROCESS), st(unix.BPF_LD|unix.BPF_W|unix.BPF_ABS, 0),
+		{Code: unix.BPF_JMP | unix.BPF_JGE | unix.BPF_K, K: 0x40000000, Jf: 1},
+		st(unix.BPF_RET|unix.BPF_K, unix.SECCOMP_RET_KILL_PROCESS),
+	}
 	for _, nr := range []int{unix.SYS_SOCKET, unix.SYS_CONNECT, unix.SYS_IO_URING_SETUP, unix.SYS_IO_URING_ENTER, unix.SYS_IO_URING_REGISTER} {
 		bpf = append(bpf, jump(uint32(nr), 0, 1), st(unix.BPF_RET|unix.BPF_K, unix.SECCOMP_RET_ERRNO|uint32(unix.EPERM)))
 	}

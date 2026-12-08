@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/GrayCodeAI/reflect/internal/session"
 	"io"
 	"os"
 	"path"
 	"strings"
+
+	"github.com/GrayCodeAI/reflect/internal/session"
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/harness/profile"
@@ -20,10 +21,15 @@ import (
 func sshProfile() profile.Layer {
 	off := false
 	return profile.Layer{Plugins: []profile.Binding{
-		{ID: "tools", Plugin: "tools.ssh"}, {ID: "application", Plugin: "app.headless"},
+		{ID: "tools", Plugin: "tools.ssh"},
+		{ID: "application", Plugin: "app.headless"},
 		{ID: "prompt", Plugin: "prompt.text", Config: json.RawMessage(`{"text":"Work in the configured remote SSH workspace. Use RemoteList, RemoteRead and the other advertised Remote tools. Paths are relative to the remote root. The local machine only hosts this agent."}`)},
-		{ID: "extensions.commands", Enabled: &off}, {ID: "extensions.hooks", Enabled: &off}, {ID: "extensions.skill-invocations", Enabled: &off},
-		{ID: "extensions.web", Enabled: &off}, {ID: "snapshots.git", Enabled: &off}, {ID: "memory.project", Enabled: &off},
+		{ID: "extensions.commands", Enabled: &off},
+		{ID: "extensions.hooks", Enabled: &off},
+		{ID: "extensions.skill-invocations", Enabled: &off},
+		{ID: "extensions.web", Enabled: &off},
+		{ID: "snapshots.git", Enabled: &off},
+		{ID: "memory.project", Enabled: &off},
 	}}
 }
 
@@ -95,6 +101,7 @@ func (t remoteTool) Parameters() map[string]any {
 	}
 	return schema
 }
+
 func (t remoteTool) Execute(ctx context.Context, raw json.RawMessage) (string, error) {
 	if len(raw) > 2<<20 {
 		return "", errors.New("remote tool input exceeds the limit")
