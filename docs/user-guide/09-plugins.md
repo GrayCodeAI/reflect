@@ -218,11 +218,21 @@ exits. Edit the profile to change the next launch. Embedded Go hosts can use
 `harness.MountServices`, `Unload`, and `Close` to manage their own graph.
 
 After editing a service row, run `/plugins reload ID` to apply its current
-profile binding. Reload checks package trust and the dependency graph, then
-stops and starts that service. If the replacement fails to start, Reflect
-attempts to restore the previous binding. A cleanup failure leaves the row
-inactive. Services with live consumers or an active realm borrowing their
-value stay mounted until those consumers close.
+profile binding. Use `/plugins reload ID --cascade` when other services consume
+it. Reflect checks package trust, dependencies and active child leases before it
+stops anything. It closes consumers first, starts the new providers first and
+publishes the changed profile after the group starts. If startup fails and
+cleanup succeeds, Reflect attempts to restore the previous group. A cleanup
+failure leaves the affected services inactive. An active host component or a
+child realm borrowing a member of the group must release it before reload.
+Embedded Go hosts can supply the replacement specs to `runtime.ReplaceGroup`.
+
+The browser's `document.preview` slot selects `document.local` by default.
+A Go host can register a `harness.Plugin` with a `Document` function and select
+its name in that slot. It receives the format and bytes chosen in the browser,
+and returns a `harness.DocumentView` with text, table sections or raster bytes.
+Setting the slot's `enabled` field to `false` disables both its control and
+authenticated preview requests.
 
 Native plugins can call `harness.MountSessionRealm(sessionID, imports, specs...)`
 after invocation startup to create session-private services. Standalone Go
@@ -328,6 +338,28 @@ reflect plugin marketplace list
 # Install by marketplace name
 reflect plugin marketplace install go-review
 ```
+
+### Generate a team index
+
+Pass the package directories or `plugin.json` files you want people to discover.
+
+```bash
+reflect plugin marketplace generate ./go-review ./notes/plugin.json -o index.json
+reflect plugin marketplace add team-local ./index.json
+reflect plugin marketplace list
+```
+
+Each package supplies its name, description and version. Its `repository` field
+accepts a credential-free HTTPS Git URL or a GitHub `owner/repo` shorthand.
+If omitted, Reflect reads the package root's Git origin. The installation
+repository must contain the package's `plugin.json` at its root.
+
+Generation reads local metadata, sorts entries by name and rejects duplicate
+names case-insensitively. Omit `-o` to write JSON to standard output. Local
+sources reread the index on each listing. To share the index, serve the same
+JSON at an HTTP(S) URL and register that URL. The indexed version describes
+the local manifest. Installation clones the repository's current default branch
+and checks the package name.
 
 ---
 

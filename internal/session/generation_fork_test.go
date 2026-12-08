@@ -80,6 +80,7 @@ func TestGenerationForkSharesOnlyTheSavedPrefix(t *testing.T) {
 	if len(second.Events) != 41 || second.Events[40].Type != eventlog.SessionEndSeed {
 		t.Fatal("event fork lost private seed boundary")
 	}
+	oldParts := first.generationChunksDir
 	first.Messages[39].Content = "child-only edit"
 	if err := Save(first); err != nil {
 		t.Fatal(err)
@@ -103,6 +104,9 @@ func TestGenerationForkSharesOnlyTheSavedPrefix(t *testing.T) {
 	}
 	// Also collect the first child's old revision before reloading its newest.
 	if err := os.Remove(filepath.Join(generationDir(sessionsDir(), first.ID), generationName(1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(oldParts); err != nil {
 		t.Fatal(err)
 	}
 	firstRead, err := Load(first.ID)

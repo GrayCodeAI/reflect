@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -172,6 +173,8 @@ type Session struct {
 
 	// scheduleManager coordinates session-log-backed schedule timers.
 	scheduleManager *schedule.Manager
+	taskBoard       *tool.TaskStore
+	taskOwner       *Session
 
 	// promptQueue manages FIFO priority turns and steering turns.
 	promptQueue *PromptQueue
@@ -285,7 +288,14 @@ func newSessionWithServices(host ModelBinding, systemPrompt string, registry *to
 	s.persist.SetSystem(systemPrompt)
 	s.tools = NewToolService(registry).WithMetrics(s.llm.Metrics()).WithTracer(oteltrace.NewTracer())
 	s.tools.SetPipeline(DefaultToolPipeline())
+	privateTerminalOwner := sync.OnceValue(func() string { return "runtime-" + cryptorand.Text() })
 	s.tools.WithExecutionDeps(toolExecutionDeps{
+		terminalOwner: func() string {
+			if id := s.SessionID(); id != "" {
+				return id
+			}
+			return privateTerminalOwner()
+		},
 		permissions: s.perms,
 		chat:        s.llm,
 		memory:      s.memory,
@@ -310,6 +320,7 @@ func newSessionWithServices(host ModelBinding, systemPrompt string, registry *to
 		appendSystem:       s.AppendSystemContext,
 		taskExec:           s.taskExecFromAgentSpawn(),
 		schedule:           s.Schedule,
+		tasks:              s.SessionTasks,
 	})
 	s.refreshContextWindowCache()
 	s.life.SetAgentsAccumulator(agentsAccum)
@@ -494,6 +505,10 @@ func (s *Session) subSession(model, systemPrompt string, registry *tool.Registry
 	sub.learnFn = s.learnFn
 	sub.fixedPrompt = s.fixedPrompt
 	sub.childPersona = s.childPersona
+	sub.taskOwner = s.taskOwner
+	if sub.taskOwner == nil {
+		sub.taskOwner = s
+	}
 	sub.pluginHooks = s.pluginHooks
 	// Children inherit the parent's mission attribution so helpers spawned
 	// by a mission worker stay billed to that mission; the child's own

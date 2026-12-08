@@ -34,7 +34,7 @@ func livePluginServices(args []string) (string, error) {
 	}
 	list := len(args) == 1 && args[0] == "services"
 	if !list && (len(args) != 2 || args[0] != "unload") {
-		return "", fmt.Errorf("use /plugins services, /plugins unload ID, /plugins reload ID or /plugins realms")
+		return "", fmt.Errorf("use /plugins services, /plugins unload ID, /plugins reload ID [--cascade] or /plugins realms")
 	}
 	runtime, plan := invocationServices(), mountedHarness.Load()
 	if runtime == nil || plan == nil {
@@ -60,6 +60,17 @@ func livePluginServices(args []string) (string, error) {
 }
 
 func unloadPluginService(runtime *services.Runtime, rows []profile.Row, id string) (string, error) {
+	cascade, err := serviceCascade(runtime, rows, id, "unload")
+	if err != nil {
+		return "", err
+	}
+	if err := runtime.Unload(id); err != nil {
+		return "", fmt.Errorf("unload %s: %w", strings.Join(cascade, ", "), err)
+	}
+	return "Unloaded " + strings.Join(cascade, ", ") + ".", nil
+}
+
+func serviceCascade(runtime *services.Runtime, rows []profile.Row, id, action string) ([]string, error) {
 	live := make(map[string]profile.Row)
 	dependents := make(map[string][]string)
 	for _, row := range rows {
@@ -72,7 +83,7 @@ func unloadPluginService(runtime *services.Runtime, rows []profile.Row, id strin
 		}
 	}
 	if _, ok := live[id]; !ok {
-		return "", fmt.Errorf("harness service %q is inactive or unknown", id)
+		return nil, fmt.Errorf("harness service %q is inactive or unknown", id)
 	}
 	// Validate the complete cascade before running any disposers. A native
 	// host contract retains its dependencies until the invocation exits.
@@ -81,7 +92,7 @@ func unloadPluginService(runtime *services.Runtime, rows []profile.Row, id strin
 	for i := 0; i < len(cascade); i++ {
 		user := cascade[i]
 		if live[user].Kind != "service" {
-			return "", fmt.Errorf("cannot unload %q while host component %q is active. Its services close when Reflect exits", id, user)
+			return nil, fmt.Errorf("cannot %s %q while host component %q is active. Its services close when Reflect exits", action, id, user)
 		}
 		for _, next := range dependents[user] {
 			if !visited[next] {
@@ -90,8 +101,5 @@ func unloadPluginService(runtime *services.Runtime, rows []profile.Row, id strin
 			}
 		}
 	}
-	if err := runtime.Unload(id); err != nil {
-		return "", fmt.Errorf("unloaded %s with a cleanup error: %w", strings.Join(cascade, ", "), err)
-	}
-	return "Unloaded " + strings.Join(cascade, ", ") + ".", nil
+	return cascade, nil
 }

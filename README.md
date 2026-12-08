@@ -448,6 +448,10 @@ With a vision-capable model, **Attach images** adds PNG, JPEG, WebP or GIF files
 to the turn. By default a turn accepts four images, up to 10 MiB and 16 million
 pixels each, and 20 MiB combined. Saved conversations include authenticated
 image previews and preserve the images when you continue the session.
+Choose **Preview file** to inspect a local document without adding it to the
+conversation. It displays text, Markdown, raster images, Word paragraphs,
+PowerPoint slide text and spreadsheet cells. **Session activity** shows tasks
+and workflows. **Terminal output** shows the current session’s local PTY output.
 The browser streams responses and tool status. When Reflect requests permission,
 the browser shows the operation and offers **Deny** or **Allow once**. It also
 displays the choices from a tool's question. **Stop** cancels the current

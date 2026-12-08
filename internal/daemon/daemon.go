@@ -24,11 +24,13 @@ import (
 
 	reflectmod "github.com/GrayCodeAI/reflect"
 	"github.com/GrayCodeAI/reflect/internal/attachment"
+	"github.com/GrayCodeAI/reflect/internal/terminal"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/engine/streaming"
+	"github.com/GrayCodeAI/reflect/internal/harness/document"
 	"github.com/GrayCodeAI/reflect/internal/netutil"
 	"github.com/GrayCodeAI/reflect/internal/observability/metrics"
 	"github.com/GrayCodeAI/reflect/internal/securitylog"
@@ -93,17 +95,20 @@ type Server struct {
 	// A fixed stripe set serializes continuation and deletion for the same
 	// durable ID without allowing arbitrary client-supplied IDs to grow a lock
 	// map for the lifetime of the daemon.
-	sessionLocks     [64]sync.Mutex
-	newSession       SessionFactory
-	apiKey           string
-	browser          bool
-	browserCancel    context.CancelFunc
-	browserPrompts   sync.Map // unguessable request ID -> *pendingBrowserPrompt
-	browserPlugins   func() (BrowserInventory, error)
-	browserImages    attachment.Store
-	browserSchedules func() BrowserScheduleControls
-	browserJournals  sync.Map // session ID -> liveActivityJournal, only for the duration of a browser turn
-	gateways         *gatewayManager
+	sessionLocks          [64]sync.Mutex
+	newSession            SessionFactory
+	apiKey                string
+	browser               bool
+	browserCancel         context.CancelFunc
+	browserPrompts        sync.Map // unguessable request ID -> *pendingBrowserPrompt
+	browserPlugins        func() (BrowserInventory, error)
+	browserImages         attachment.Store
+	browserSchedules      func() BrowserScheduleControls
+	browserDocument       func() document.Provider
+	browserTerminalAccess func() bool
+	browserTerminals      *terminal.Store
+	browserJournals       sync.Map // session ID -> liveActivityJournal, only for the duration of a browser turn
+	gateways              *gatewayManager
 
 	// readyFn reports whether Relay's preflight/readiness dependencies are
 	// initialized and the server can serve real traffic. It is consulted by
@@ -182,10 +187,12 @@ type Config struct {
 	APIKey  string `json:"api_key,omitempty"`
 	// BrowserPairingCode enables an independent, loopback-only browser server.
 	// The code can be exchanged once for the API key by the launched browser.
-	BrowserPairingCode string                           `json:"-"`
-	BrowserPlugins     func() (BrowserInventory, error) `json:"-"`
-	BrowserImages      attachment.Store                 `json:"-"`
-	BrowserSchedules   func() BrowserScheduleControls   `json:"-"`
+	BrowserPairingCode    string                           `json:"-"`
+	BrowserPlugins        func() (BrowserInventory, error) `json:"-"`
+	BrowserImages         attachment.Store                 `json:"-"`
+	BrowserSchedules      func() BrowserScheduleControls   `json:"-"`
+	BrowserDocument       func() document.Provider         `json:"-"`
+	BrowserTerminalAccess func() bool                      `json:"-"`
 	// Gateways configures optional messaging bridges (Telegram/Discord/Slack).
 	// All are disabled by default; the daemon starts normally when none are set.
 	Gateways GatewaysConfig `json:"gateways,omitempty"`
@@ -298,6 +305,11 @@ func New(cfg Config, factory SessionFactory) *Server {
 	}
 	s.routes()
 	if s.browser {
+		s.browserDocument = cfg.BrowserDocument
+		if s.browserDocument == nil {
+			s.browserDocument = func() document.Provider { return LocalDocumentPreview }
+		}
+		s.browserTerminalAccess = cfg.BrowserTerminalAccess
 		s.browserRoutes(cfg.BrowserPairingCode)
 	}
 	// Build the messaging-bridge manager. The daemon URL is finalised in Start
@@ -338,6 +350,7 @@ func New(cfg Config, factory SessionFactory) *Server {
 	if s.browser {
 		ctx, cancel := context.WithCancel(context.Background())
 		s.browserCancel = cancel
+		s.browserTerminals = terminal.NewHostStore(ctx)
 		s.server.BaseContext = func(net.Listener) context.Context { return ctx }
 	}
 	// Install middleware stack: request IDs → security headers → CORS → logging.
@@ -459,6 +472,9 @@ func (s *Server) SecurityLog() *securitylog.Log {
 }
 
 func (s *Server) Stop(ctx context.Context) error {
+	if s.browserTerminals != nil {
+		s.browserTerminals.Close()
+	}
 	if s.browserCancel != nil {
 		s.browserCancel()
 	}
@@ -483,6 +499,10 @@ func (s *Server) Stop(ctx context.Context) error {
 	}
 	return s.server.Shutdown(ctx)
 }
+
+// ServeHTTP dispatches a request through the complete configured middleware
+// and authentication chain. Hosts may embed the same routes without listening.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.server.Handler.ServeHTTP(w, r) }
 
 // Addr returns the listening address.
 func (s *Server) Addr() string {
@@ -823,6 +843,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if saved != nil {
+		if err := saved.CheckWorkspace(nil); err != nil {
+			writeJSON(w, http.StatusConflict, ErrorResponse{Error: err.Error(), Code: "session_workspace_mismatch"})
+			return
+		}
 		if strings.TrimSpace(req.Model) == "" {
 			req.Model = saved.Model
 		}
@@ -881,6 +905,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess.SetPersistID(sessionID)
+	if s.browserTerminals != nil {
+		sess.Tools().SetTerminalStore(s.browserTerminals)
+	}
 	if saved != nil {
 		sess.RestoreSpendUSD(saved.SpentUSD)
 		if saved.WorkMode != "" {
@@ -955,6 +982,13 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		browserEvents = turn.events
 	}
 	if s.browser {
+		// Reclaim a cancelled generation's PTYs while this request still
+		// owns the session writer lock. A subsequent turn cannot race it.
+		defer func() {
+			if genCtx.Err() != nil {
+				s.browserTerminals.CloseSession(sessionID)
+			}
+		}()
 		if log := sess.Journal(); log != nil {
 			s.browserJournals.Store(sessionID, liveActivityJournal{journal: log, after: log.LastSequence()})
 			defer s.browserJournals.Delete(sessionID)

@@ -9,6 +9,7 @@ import (
 	"github.com/GrayCodeAI/reflect/cmd"
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
+	"github.com/GrayCodeAI/reflect/internal/harness/document"
 	"github.com/GrayCodeAI/reflect/internal/harness/services"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
@@ -21,6 +22,13 @@ import (
 type Plugin = engine.HarnessPlugin
 
 type TitleProvider = engine.TitleProvider
+
+// DocumentProvider supplies previews of files selected in the browser.
+type (
+	DocumentProvider = document.Provider
+	DocumentView     = document.View
+	DocumentSection  = document.Section
+)
 
 type Command = engine.CommandPlugin
 

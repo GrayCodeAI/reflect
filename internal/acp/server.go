@@ -17,15 +17,19 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 
 	"github.com/GrayCodeAI/reflect/internal/attachment"
+	agentcontracts "github.com/GrayCodeAI/reflect/internal/contracts/agent"
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/session"
 	statussnapshot "github.com/GrayCodeAI/reflect/internal/status"
+	"github.com/GrayCodeAI/reflect/internal/taskruntime"
 )
 
 // ProtocolVersion is the ACP protocol version this server implements.
@@ -328,20 +332,23 @@ func (s *Server) handleStatus(msg rpcMessage) {
 	snapshot.Permission.SecretRedacted = true
 	snapshot.MCP.State = "client_supplied"
 	snapshot.Skills.State = "session_visible"
-	if entries, err := session.List(); err == nil {
-		for _, entry := range entries {
-			if entry.ParentSessionID != p.SessionID {
+	// The registry belongs to this engine session and its delegated agents.
+	// A durable child record or an ACP mount does not imply a running turn.
+	if bg := as.sess.Tools().BackgroundManager(); bg != nil {
+		for _, task := range bg.Registry().List() {
+			if task.Kind != taskruntime.KindAgent || task.Status != taskruntime.StatusRunning {
 				continue
 			}
-			state := "persisted"
-			if s.lookupSession(entry.ID) != nil {
-				state = "active"
+			mode, _ := agentcontracts.ParseSubagentType(task.Request.SubagentType)
+			row := statussnapshot.SubagentStatus{ID: task.ID, State: string(task.Status), Mode: string(mode)}
+			if task.Request.ParentSession == p.SessionID {
+				row.ParentID = p.SessionID
 			}
-			snapshot.Subagents = append(snapshot.Subagents, statussnapshot.SubagentStatus{
-				ID: entry.ID, ParentID: entry.ParentSessionID, State: state,
-				Model: entry.Model, Mode: entry.Name, Workspace: entry.CWD,
-			})
+			snapshot.Subagents = append(snapshot.Subagents, row)
 		}
+		slices.SortFunc(snapshot.Subagents, func(a, b statussnapshot.SubagentStatus) int {
+			return strings.Compare(a.ID, b.ID)
+		})
 	}
 	s.reply(msg.ID, map[string]any{
 		"sessionId":  p.SessionID,
@@ -441,6 +448,10 @@ func (s *Server) handleSessionLoad(msg rpcMessage) {
 	persisted, err := session.Load(p.SessionID)
 	if err != nil {
 		s.writeError(msg.ID, errCodeInvalidParams, fmt.Sprintf("session %q not found: %v", p.SessionID, err))
+		return
+	}
+	if err := persisted.CheckWorkspace(nil); err != nil {
+		s.writeError(msg.ID, errCodeInvalidParams, err.Error())
 		return
 	}
 

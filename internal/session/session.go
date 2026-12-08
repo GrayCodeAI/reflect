@@ -53,17 +53,18 @@ type Session struct {
 	dbRevision          string
 	generationRevision  string
 	generationChunksDir string
-	ID                  string    `json:"id"`
-	ParentSessionID     string    `json:"parent_session_id,omitempty"`
-	DelegationDepth     int       `json:"delegation_depth,omitempty"`
-	Model               string    `json:"model"`
-	Provider            string    `json:"provider"`
-	Agent               string    `json:"agent,omitempty"`
-	WorkMode            string    `json:"work_mode,omitempty"`
-	SpentUSD            float64   `json:"spent_usd,omitempty"`
-	CWD                 string    `json:"cwd,omitempty"`
-	Name                string    `json:"name,omitempty"`
-	Messages            []Message `json:"messages"`
+	ID                  string             `json:"id"`
+	ParentSessionID     string             `json:"parent_session_id,omitempty"`
+	DelegationDepth     int                `json:"delegation_depth,omitempty"`
+	Model               string             `json:"model"`
+	Provider            string             `json:"provider"`
+	Agent               string             `json:"agent,omitempty"`
+	WorkMode            string             `json:"work_mode,omitempty"`
+	SpentUSD            float64            `json:"spent_usd,omitempty"`
+	RemoteWorkspace     *WorkspaceIdentity `json:"remote_workspace,omitempty"`
+	CWD                 string             `json:"cwd,omitempty"`
+	Name                string             `json:"name,omitempty"`
+	Messages            []Message          `json:"messages"`
 	// Events carries the append-only event spine for version-1 sessions. Version-0
 	// sessions leave it unset and keep the byte-compatible messages-only shape.
 	Events    []eventlog.WireEvent `json:"events,omitempty"`
@@ -192,6 +193,9 @@ func writeJSONLSession(s *Session, dir string, compress bool) error {
 		"name":       s.Name,
 		"created_at": s.CreatedAt.Format(time.RFC3339),
 		"updated_at": s.UpdatedAt.Format(time.RFC3339),
+	}
+	if s.RemoteWorkspace != nil {
+		meta["remote_workspace"] = s.RemoteWorkspace
 	}
 	if s.SpentUSD > 0 {
 		meta["spent_usd"] = s.SpentUSD
@@ -473,6 +477,9 @@ func RecoverFromWAL(sessionID string) (*Session, error) {
 	s.Provider = asString(meta["provider"])
 	s.Agent = asString(meta["agent"])
 	s.CWD = asString(meta["cwd"])
+	if err := s.readWorkspace(meta); err != nil {
+		return nil, err
+	}
 	s.WorkMode = asString(meta["work_mode"])
 	s.SpentUSD, _ = meta["spent_usd"].(float64)
 	if p := asString(meta["parent_session_id"]); p != "" {
@@ -749,6 +756,9 @@ func readJSONL(r io.Reader, id string, validate bool) (*Session, error) {
 		s.Provider = asString(meta["provider"])
 		s.Agent = asString(meta["agent"])
 		s.CWD = asString(meta["cwd"])
+		if err := s.readWorkspace(meta); err != nil {
+			return nil, err
+		}
 		s.WorkMode = asString(meta["work_mode"])
 		s.SpentUSD, _ = meta["spent_usd"].(float64)
 		s.Name = asString(meta["name"])
@@ -953,6 +963,11 @@ func fileSummary(path string) Entry {
 
 // LoadLatestForCWD returns the newest saved session for cwd.
 func LoadLatestForCWD(cwd string) (*Session, error) {
+	return LoadLatestForWorkspace(cwd, nil)
+}
+
+// LoadLatestForWorkspace finds the newest conversation for this local directory or verified remote checkout.
+func LoadLatestForWorkspace(cwd string, remote *WorkspaceIdentity) (*Session, error) {
 	if cwd == "" {
 		var err error
 		cwd, err = os.Getwd()
@@ -973,9 +988,9 @@ func LoadLatestForCWD(cwd string) (*Session, error) {
 			return nil, err
 		}
 		for _, e := range entries {
-			if e.CWD == cwd || e.CWD == "" {
+			if remote != nil || e.CWD == cwd || e.CWD == "" {
 				s, err := Load(e.ID)
-				if err == nil && (s.CWD == cwd || s.CWD == "") {
+				if err == nil && (remote != nil || s.CWD == cwd || s.CWD == "") && s.CheckWorkspace(remote) == nil {
 					return s, nil
 				}
 			}
@@ -1017,7 +1032,7 @@ func LoadLatestForCWD(cwd string) (*Session, error) {
 		if err != nil {
 			continue
 		}
-		if s.CWD == cwd || s.CWD == "" {
+		if (remote != nil || s.CWD == cwd || s.CWD == "") && s.CheckWorkspace(remote) == nil {
 			return s, nil
 		}
 	}

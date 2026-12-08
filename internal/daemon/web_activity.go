@@ -66,6 +66,21 @@ func (s *Server) browserSessionActivity(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
+	board, err := tool.ProjectTeamTasks(events)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "invalid shared task board"})
+		return
+	}
+	type taskSummary struct {
+		ID      string          `json:"id"`
+		Subject string          `json:"subject"`
+		Status  tool.TaskStatus `json:"status"`
+		Owner   string          `json:"owner,omitempty"`
+	}
+	tasks := make([]taskSummary, 0, len(board))
+	for _, task := range board {
+		tasks = append(tasks, taskSummary{task.ID, task.Subject, task.Status, task.Owner})
+	}
 	reminders := schedule.ActiveItems(events)
 	var activeJobs []sessionJob
 	for _, job := range tool.SessionJobsRegistry().List(id) {
@@ -74,12 +89,13 @@ func (s *Server) browserSessionActivity(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	writeJSON(w, http.StatusOK, struct {
+		Tasks            []taskSummary           `json:"tasks"`
 		Goals            []string                `json:"goals"`
 		Reminders        []schedule.Item         `json:"reminders"`
 		Jobs             []sessionJob            `json:"jobs"`
 		Workflows        []*activityWorkflow     `json:"workflows"`
 		ScheduleControls BrowserScheduleControls `json:"schedule_controls"`
-	}{goals, reminders, activeJobs, projectWorkflowHistory(events, live), s.scheduleControls()})
+	}{tasks, goals, reminders, activeJobs, projectWorkflowHistory(events, live), s.scheduleControls()})
 }
 
 // BrowserScheduleControls is resolved from the selected schedule tool bindings.

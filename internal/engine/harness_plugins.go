@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
+	"github.com/GrayCodeAI/reflect/internal/harness/document"
 	"github.com/GrayCodeAI/reflect/internal/harness/profile"
 	"github.com/GrayCodeAI/reflect/internal/harness/services"
 	"github.com/GrayCodeAI/reflect/internal/tool"
@@ -77,6 +78,7 @@ type TitleProvider func(context.Context, *Session) (string, error)
 
 // HarnessPlugin supplies exactly one native implementation.
 type HarnessPlugin struct {
+	Document    document.Provider
 	Shell       tool.ShellProvider
 	Command     *CommandPlugin
 	Title       TitleProvider
@@ -100,6 +102,9 @@ type HarnessPlugin struct {
 
 func (p HarnessPlugin) kind() (string, error) {
 	var kinds []string
+	if p.Document != nil {
+		kinds = append(kinds, "document.preview")
+	}
 	if p.Shell != nil {
 		kinds = append(kinds, "shell")
 	}
@@ -319,6 +324,7 @@ func (s *Session) mountHarness(mounted harnessServices) error {
 
 func (s *Session) attachJournal(log *eventlog.Log) {
 	s.persist.SetJournal(log)
+	s.taskBoard = nil
 	if s.perms != nil {
 		s.perms.SetJournal(log)
 	}

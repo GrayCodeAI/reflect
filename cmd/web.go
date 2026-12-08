@@ -29,6 +29,11 @@ var webCmd = &cobra.Command{
 }
 
 func init() {
+	// Share the same flag values and Changed bits when invoked directly or
+	// through a profile's app.web root application.
+	for _, name := range []string{"tools", "allowed-tools", "disallowed-tools"} {
+		webCmd.Flags().AddFlag(rootCmd.Flags().Lookup(name))
+	}
 	webCmd.Flags().IntP("port", "p", 0, "Local port (0 selects an available port)")
 	webCmd.Flags().Bool("open", false, "Open and pair the default browser automatically")
 	webCmd.Flags().Bool("desktop", false, "Open a dedicated Chrome, Chromium or Edge app window")
@@ -36,6 +41,7 @@ func init() {
 }
 
 func runWeb(cmd *cobra.Command, _ []string) (runErr error) {
+	toolsFlagSet = cmd.Flags().Changed("tools")
 	port, _ := cmd.Flags().GetInt("port")
 	if port < 0 || port > 65535 {
 		return fmt.Errorf("port must be between 0 and 65535")
@@ -77,12 +83,14 @@ func runWeb(cmd *cobra.Command, _ []string) (runErr error) {
 	factory := daemonSessionFactory(reflectconfig.LoadSettings(), logger.New(cmd.ErrOrStderr(), logger.Warn), secLog)
 	srv := daemon.New(daemon.Config{
 		Host: netutil.LoopbackHost, Port: port, APIKey: apiKey, BrowserPairingCode: pairCode,
-		BrowserPlugins:   browserInventory,
-		BrowserSchedules: browserScheduleControls,
-		BrowserImages:    attachment.NewReusableFSStore(filepath.Join(storage.StateDir(), "attachments")),
-		SecurityLog:      secLog,
-		MaxAutonomy:      daemonAutonomyFromFlag(""),
-		MaxAutonomySet:   true,
+		BrowserDocument:       browserDocumentProvider,
+		BrowserTerminalAccess: browserTerminalAccess,
+		BrowserPlugins:        browserInventory,
+		BrowserSchedules:      browserScheduleControls,
+		BrowserImages:         attachment.NewReusableFSStore(filepath.Join(storage.StateDir(), "attachments")),
+		SecurityLog:           secLog,
+		MaxAutonomy:           daemonAutonomyFromFlag(""),
+		MaxAutonomySet:        true,
 	}, factory)
 	srv.SetReadyFn(daemonReadyProbe(factory))
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)

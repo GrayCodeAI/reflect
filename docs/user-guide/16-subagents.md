@@ -118,6 +118,15 @@ The parent's launch-time preset declarations also govern nested delegations.
 
 ---
 
+## Shared task board
+
+A session and its delegated agents share tasks created with `TaskCreate`. Use
+`TaskUpdate` to assign an owner, set dependencies or change status. `TaskList`
+and the chat command `/tasks` read the same board. Separate root sessions own
+separate boards. Task changes are recorded in the root journal, including
+changes made by nested agents. A durable journal restores them on resume.
+In browser chat, open **Session activity** to inspect task subjects, owners and status.
+
 ## Viewing Subagents
 
 In the TUI:

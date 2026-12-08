@@ -53,7 +53,7 @@ func (VerifyPlanExecutionTool) Parameters() map[string]interface{} {
 // verifyPlanSchema is the single source of truth for VerifyPlanExecution's input schema.
 var verifyPlanSchema = VerifyPlanExecutionTool{}.Schema()
 
-func (VerifyPlanExecutionTool) Execute(_ context.Context, input json.RawMessage) (string, error) {
+func (VerifyPlanExecutionTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
 	p, err := DecodeInput[VerifyPlanExecutionInput]("VerifyPlanExecution", input)
 	if err != nil {
 		return "", err
@@ -63,7 +63,11 @@ func (VerifyPlanExecutionTool) Execute(_ context.Context, input json.RawMessage)
 	}
 
 	// Check task store for completed tasks matching plan steps
-	tasks := globalTaskStore.List()
+	store, err := taskStoreFor(ctx)
+	if err != nil {
+		return "", err
+	}
+	tasks := store.List()
 	completedSubjects := make(map[string]bool)
 	for _, t := range tasks {
 		if t.Status == TaskStatusCompleted {

@@ -13,6 +13,7 @@ import (
 // A native tool contributes its own name, schema, aliases and execution policy.
 // start is used only for tools that acquire runtime resources on activation.
 type nativeToolPlugin struct {
+	localPTY  bool
 	tool      tool.Tool
 	eager     bool
 	available func() bool
@@ -42,12 +43,12 @@ func nativeToolPlugins() []nativeToolPlugin {
 		{tool: tool.ScheduleCreateTool{}, eager: true},
 		{tool: tool.ScheduleListTool{}, eager: true},
 		{tool: tool.ScheduleDeleteTool{}, eager: true},
-		{tool: tool.TerminalCreateTool{}, eager: true},
-		{tool: tool.TerminalSendTool{}, eager: true},
-		{tool: tool.TerminalReadTool{}, eager: true},
-		{tool: tool.TerminalListTool{}, eager: true},
-		{tool: tool.TerminalResizeTool{}, eager: true},
-		{tool: tool.TerminalKillTool{}, eager: true},
+		{tool: tool.TerminalCreateTool{}, eager: true, localPTY: true},
+		{tool: tool.TerminalSendTool{}, eager: true, localPTY: true},
+		{tool: tool.TerminalReadTool{}, eager: true, localPTY: true},
+		{tool: tool.TerminalListTool{}, eager: true, localPTY: true},
+		{tool: tool.TerminalResizeTool{}, eager: true, localPTY: true},
+		{tool: tool.TerminalKillTool{}, eager: true, localPTY: true},
 		{tool: tool.AgentTool{}, eager: true},
 		{tool: tool.AskUserQuestionTool{}, eager: true},
 		{tool: tool.TodoWriteTool{}, eager: true},
@@ -160,7 +161,7 @@ func nativeToolPlugins() []nativeToolPlugin {
 func (p nativeToolPlugin) slotID() string { return "tool." + p.tool.Name() }
 
 func (p nativeToolPlugin) enabled(plan profile.Plan) bool {
-	return plan.Choice("tools") == "tools.standard" && plan.Enabled(p.slotID()) &&
+	return (!p.localPTY || localPTYShell(plan)) && plan.Choice("tools") == "tools.standard" && plan.Enabled(p.slotID()) &&
 		(p.available == nil || p.available())
 }
 
@@ -239,4 +240,11 @@ func programTool(raw json.RawMessage) (tool.RunCodeTool, error) {
 		return tool.RunCodeTool{}, fmt.Errorf("program max_calls must be in [1, 128]")
 	}
 	return tool.RunCodeTool{Tools: cfg.Tools, MaxCalls: maxCalls}, nil
+}
+
+// Native terminal tools only implement host PTYs. A command backend cannot
+// substitute a remote, WASM, or sandbox shell for a local interactive process.
+func localPTYShell(plan profile.Plan) bool {
+	shell := plan.Choice("shell")
+	return shell == "" || shell == "shell.settings"
 }

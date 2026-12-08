@@ -544,14 +544,7 @@ func canonicalToolName(name string) string {
 }
 
 func parseRuleSpec(spec string) (toolName, pattern string) {
-	spec = strings.TrimSpace(spec)
-	if open := strings.Index(spec, "("); open > 0 && strings.HasSuffix(spec, ")") {
-		return spec[:open], spec[open+1 : len(spec)-1]
-	}
-	if parts := strings.SplitN(spec, ":", 2); len(parts) == 2 {
-		return parts[0], parts[1]
-	}
-	return spec, ""
+	return permissions.SplitToolRule(spec)
 }
 
 func normalizeRuleSpec(spec string) string {

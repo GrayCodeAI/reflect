@@ -51,6 +51,10 @@ A loop break stops that reader. Canceling its context yields the context error. 
 the session stops its followers, and closing the client stops all its followers. A transport
 failure surfaces as an error so the application can reconnect with its checkpoint.
 
-`ReleaseSession` makes an idle session available to another process. `Close` shuts down the child process. A fresh client can call `LoadSession` with the saved ID and continue from the same structured conversation, last workspace and work mode. The new process selects the model and backend through its current profile and overrides. The load result and live status report that active model.
+`ReleaseSession` makes an idle session available to another process. `Close` shuts down the child process. A fresh client can call `LoadSession` with the saved ID and continue from the same structured conversation, last workspace and work mode. Status also lists running background agent tasks tracked by that session. Each entry
+contains its execution ID, current state and known task mode. Completed tasks and
+foreground delegates have no entry in the active list.
+
+The new process selects the model and backend through its current profile and overrides. The load result and live status report that active model.
 
 Run `make test-sdk` at the repository root to build Reflect and exercise all three SDKs with the offline model.

@@ -2,10 +2,15 @@ package cmd
 
 import (
 	"os"
+	"slices"
 	"strings"
 
+	"github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/daemon"
+	"github.com/GrayCodeAI/reflect/internal/harness/profile"
+	"github.com/GrayCodeAI/reflect/internal/permissions"
 	"github.com/GrayCodeAI/reflect/internal/plugin"
+	"github.com/GrayCodeAI/reflect/internal/tool"
 )
 
 func browserInventory() (daemon.BrowserInventory, error) {
@@ -33,13 +38,45 @@ func browserInventory() (daemon.BrowserInventory, error) {
 	return inventory, err
 }
 
-// Use the same active tool bindings as the agent, including profile reloads.
+// Browser actions run on explicit operator input, outside model tool dispatch.
+// Only offer an action when the native tool is selected without an argument
+// restriction. A rule about a specific invocation cannot grant a blanket UI
+// capability. Native tool aliases follow the same case-insensitive matching.
+func browserToolAvailable(plan profile.Plan, t tool.Tool, settings config.Settings) bool {
+	if plan.Choice("tools") != "tools.standard" || !plan.Enabled("tool."+t.Name()) {
+		return false
+	}
+	denies := append(slices.Clone(settings.DisallowedTools), parseToolListFromCLI(disallowedToolsFlag)...)
+	if slices.ContainsFunc(denies, func(spec string) bool { name, _ := permissions.SplitToolRule(spec); return toolNameMatches(t, name) }) {
+		return false
+	}
+	if !toolsFlagSet {
+		return true
+	}
+	allow := parseToolListFromCLI(toolsFlag)
+	return containsDefaultTools(allow) || slices.ContainsFunc(allow, func(spec string) bool {
+		name, pattern := permissions.SplitToolRule(spec)
+		return (strings.TrimSpace(pattern) == "" || strings.TrimSpace(pattern) == "*") && toolNameMatches(t, name)
+	})
+}
+
 func browserScheduleControls() daemon.BrowserScheduleControls {
 	plan, err := activeHarnessPlan()
-	if err != nil || plan.Choice("tools") != "tools.standard" {
+	if err != nil {
 		return daemon.BrowserScheduleControls{}
 	}
+	settings := config.LoadSettings()
 	return daemon.BrowserScheduleControls{
-		Create: plan.Enabled("tool.ScheduleCreate"), Remove: plan.Enabled("tool.ScheduleDelete"),
+		Create: browserToolAvailable(plan, tool.ScheduleCreateTool{}, settings),
+		Remove: browserToolAvailable(plan, tool.ScheduleDeleteTool{}, settings),
 	}
+}
+
+func browserTerminalAccess() bool {
+	plan, err := activeHarnessPlan()
+	if err != nil || !localPTYShell(plan) {
+		return false
+	}
+	settings := config.LoadSettings()
+	return tool.LocalPTYAllowed(settings.Sandbox) && browserToolAvailable(plan, tool.TerminalReadTool{}, settings) && browserToolAvailable(plan, tool.TerminalListTool{}, settings)
 }

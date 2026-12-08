@@ -230,6 +230,9 @@ func formatTimeAgo(t time.Time) string {
 // resumeSessionByID loads a session by ID and updates the model state.
 func (m *chatModel) resumeSessionByID(id string) (tea.Model, tea.Cmd) {
 	saved, err := session.Load(id)
+	if err == nil {
+		err = saved.CheckWorkspace(nil)
+	}
 	if err != nil {
 		m.messages = append(m.messages, displayMsg{role: "error", content: "Failed to load session: " + err.Error()})
 		m.viewDirty = true

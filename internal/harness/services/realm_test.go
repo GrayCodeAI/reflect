@@ -177,3 +177,81 @@ func TestConcurrentRealmCloseAndReload(t *testing.T) {
 		t.Fatal("leaked resources after concurrent close")
 	}
 }
+
+func TestReplaceGroupRestoresTheGraphAndPreservesUnrelatedServices(t *testing.T) {
+	var calls []string
+	makeSpec := func(id, version, dependency string) services.Spec {
+		spec := services.Spec{ID: id}
+		if dependency != "" {
+			spec.Requires = []string{dependency}
+		}
+		spec.Start = func(_ context.Context, scope *services.Scope) (any, error) {
+			name := id + version
+			value := name
+			if dependency != "" {
+				parent, ok := scope.Lookup(dependency)
+				if !ok {
+					return nil, fmt.Errorf("missing %s", dependency)
+				}
+				value = fmt.Sprintf("%s/%v", name, parent)
+			}
+			calls = append(calls, "+"+value)
+			if err := scope.OnClose(func() error { calls = append(calls, "-"+name); return nil }); err != nil {
+				return nil, err
+			}
+			if version == "bad" {
+				return nil, errors.New("rejected configuration")
+			}
+			return value, nil
+		}
+		return spec
+	}
+	a, b, c := makeSpec("a", "1", ""), makeSpec("b", "1", "a"), makeSpec("c", "1", "b")
+	root, err := services.Mount(t.Context(), []services.Spec{a, b, c, makeSpec("other", "1", "")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := root.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	calls = nil
+	nextA, nextB, nextC := makeSpec("a", "2", ""), makeSpec("b", "2", "a"), makeSpec("c", "2", "b")
+	if err := root.ReplaceGroup(nextA, nextB); err == nil {
+		t.Fatal("omitted consumer accepted")
+	}
+	if err := root.ReplaceGroup(makeSpec("a", "2", "c"), nextB, nextC); err == nil {
+		t.Fatal("cycle accepted")
+	}
+	child, err := root.MountRealm("child", []string{"b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.ReplaceGroup(nextA, nextB, nextC); err == nil {
+		t.Fatal("leased provider replaced")
+	}
+	if err := child.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("preflight invoked factories or cleanup: %v", calls)
+	}
+
+	if err := root.ReplaceGroup(nextC, nextA, nextB); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"-c1", "-b1", "-a1", "+a2", "+b2/a2", "+c2/b2/a2"}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("replace got %v; want %v", calls, want)
+	}
+
+	calls = nil
+	if err := root.ReplaceGroup(makeSpec("a", "3", ""), makeSpec("b", "bad", "a"), nextC); err == nil {
+		t.Fatal("expected a failed replacement")
+	}
+	want = []string{"-c2", "-b2", "-a2", "+a3", "+bbad/a3", "-bbad", "-a3", "+a2", "+b2/a2", "+c2/b2/a2"}
+	if !slices.Equal(calls, want) || !root.Active("other") {
+		t.Fatalf("restore got %v; want %v and unaffected sibling", calls, want)
+	}
+}

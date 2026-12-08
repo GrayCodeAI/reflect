@@ -88,7 +88,8 @@ const (
 	SessionEndSeed Type = "session.end-seed"
 	// TodoWrite records a whole-list todo snapshot (last-write-wins). Ported
 	// from DeepSeek Harness todo/write.
-	TodoWrite Type = "todo.write"
+	TodoWrite       Type = "todo.write"
+	TeamTaskChanged Type = "team.task.changed"
 	// RequestHeader records the full request header (config, system prompt, tools).
 	// Ported from DeepSeek Harness request/header.
 	RequestHeader Type = "request.header"
@@ -169,7 +170,7 @@ func (t Type) Known() bool {
 		ApprovalAsked, ApprovalDecided, ApprovalPolicy,
 		ToolWorkflowStart, ToolWorkflowEnd, LLMRetry, LLMRetryStarted, RequestContext,
 		CompactionStart, CompactionPrune, CompactionEnd, CompactionSummary,
-		SessionEndSeed, TodoWrite, RequestHeader, HookInvoked, HookResult,
+		SessionEndSeed, TodoWrite, TeamTaskChanged, RequestHeader, HookInvoked, HookResult,
 		FeedbackRecord, GoalChange, PermissionPreset, ScheduleChange,
 		ScheduleCreate, ScheduleUpdate, ScheduleDelete, ScheduleDue,
 		SessionTitle, SessionTitleLLMRequest, SubagentDescriptor, AgentPresetSelected,

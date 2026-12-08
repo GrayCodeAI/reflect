@@ -201,7 +201,7 @@ func registryForWorkspace(plan profile.Plan, settings reflectconfig.Settings, cw
 	}
 	for _, p := range plugins {
 		reserveToolNames(reserved, p.tool)
-		if !p.enabled(plan) {
+		if !p.enabled(plan) || (p.localPTY && !tool.LocalPTYAllowed(settings.Sandbox)) {
 			continue
 		}
 		candidates = append(candidates, p.tool)

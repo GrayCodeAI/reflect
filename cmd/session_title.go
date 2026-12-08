@@ -25,6 +25,9 @@ func runSessionTitle(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := stored.CheckWorkspace(nil); err != nil {
+		return err
+	}
 	// Generate metadata in the operator's selected workspace, using the recorded
 	// conversation as input. Opening an old transcript must not run its project hooks.
 	newSession := newConfiguredReflectSessionFactory(reflectconfig.LoadSettings(), logger.New(io.Discard, logger.Error))

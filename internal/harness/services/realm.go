@@ -97,61 +97,102 @@ func (r *Runtime) checkDelegates(remove map[string]bool) error {
 // instance is disposed before starting the new one, allowing exclusive resources.
 // A failed start restores the previous spec after cleaning up the attempted
 // instance. A cleanup failure leaves the row inactive and is reported.
-func (r *Runtime) Replace(spec Spec) error {
+func (r *Runtime) Replace(spec Spec) error { return r.ReplaceGroup(spec) }
+
+// ReplaceGroup reloads explicitly named services together. Every live consumer
+// of a replaced service must be included. Active child imports keep their lease.
+// The complete replacement graph is validated before the first disposer runs.
+func (r *Runtime) ReplaceGroup(replacements ...Spec) error {
 	lock := r.lifecycle()
 	lock.Lock()
 	defer lock.Unlock()
-	old := r.nodes[spec.ID]
-	if r.closed || old == nil || r.imports[spec.ID] {
-		return fmt.Errorf("service %q is not an active local service", spec.ID)
-	}
-	if spec.Start == nil {
-		return fmt.Errorf("service %q has no factory", spec.ID)
+	if r.closed || r.ctx == nil || len(replacements) == 0 {
+		return errors.New("service reload requires a live runtime and at least one replacement")
 	}
 	if err := r.ctx.Err(); err != nil {
 		return err
 	}
-	selected := map[string]bool{spec.ID: true}
+
+	changed := make(map[string]Spec, len(replacements))
+	selected := make(map[string]bool, len(replacements))
+	for _, spec := range replacements {
+		if selected[spec.ID] || r.nodes[spec.ID] == nil || r.imports[spec.ID] {
+			return fmt.Errorf("duplicate or inactive local service %q", spec.ID)
+		}
+		spec.Requires = slices.Clone(spec.Requires)
+		spec.Config = bytes.Clone(spec.Config)
+		selected[spec.ID], changed[spec.ID] = true, spec
+	}
 	if err := r.checkDelegates(selected); err != nil {
 		return err
 	}
+	var graph, previous []Spec
+	var keep []string
 	for _, id := range r.order {
-		if node := r.nodes[id]; node != nil && slices.Contains(node.spec.Requires, spec.ID) {
-			return fmt.Errorf("service %q is in use by %q", spec.ID, id)
+		node := r.nodes[id]
+		if node == nil {
+			continue
+		}
+		if spec, ok := changed[id]; ok {
+			graph = append(graph, spec)
+			previous = append(previous, node.spec)
+			continue
+		}
+		for _, dep := range node.spec.Requires {
+			if selected[dep] {
+				return fmt.Errorf("service %q is in use by %q", dep, id)
+			}
+		}
+		keep = append(keep, id)
+		graph = append(graph, node.spec)
+	}
+	order, err := startupOrder(graph)
+	if err != nil {
+		return err
+	}
+	var next []Spec
+	for _, i := range order {
+		if selected[graph[i].ID] {
+			next = append(next, graph[i])
 		}
 	}
-	seen := make(map[string]bool, len(spec.Requires))
-	for _, id := range spec.Requires {
-		if id == spec.ID || seen[id] || r.nodes[id] == nil {
-			return fmt.Errorf("service %q has invalid or inactive dependency %q", spec.ID, id)
-		}
-		seen[id] = true
-	}
-	spec.Requires = slices.Clone(spec.Requires)
-	spec.Config = bytes.Clone(spec.Config)
+	originalOrder := r.order
 	if err := r.stop(selected); err != nil {
 		return err
 	}
-	node, err := r.launch(spec)
-	if err != nil {
-		var dirty *startupCleanupError
-		if errors.As(err, &dirty) {
-			return err
-		}
-		var restoreErr error
-		node, restoreErr = r.launch(old.spec)
-		if restoreErr != nil {
-			return errors.Join(err, fmt.Errorf("restore previous service %q: %w", spec.ID, restoreErr))
-		}
+	// Existing dependencies are ready. Append the replacements in the newly
+	// validated order so partial cleanup always stops consumers first.
+	r.order = keep
+	for _, spec := range next {
+		r.order = append(r.order, spec.ID)
 	}
-	r.stateMu.Lock()
-	r.nodes[spec.ID] = node
-	r.stateMu.Unlock()
-	// A replacement may depend on a service declared later than the old one.
-	// This unconsumed node is ready after each of its dependencies.
-	index := slices.Index(r.order, spec.ID)
-	r.order = append(slices.Delete(r.order, index, index+1), spec.ID)
+	err = r.startGroup(next)
+	if err == nil {
+		return nil
+	}
+	cleanupErr := r.stop(selected)
+	var dirty *startupCleanupError
+	if cleanupErr != nil || errors.As(err, &dirty) {
+		return errors.Join(err, cleanupErr)
+	}
+	r.order = originalOrder
+	if restoreErr := r.startGroup(previous); restoreErr != nil {
+		return errors.Join(err, fmt.Errorf("restore previous services: %w", restoreErr), r.stop(selected))
+	}
 	return err
+}
+
+func (r *Runtime) startGroup(specs []Spec) error {
+	for _, spec := range specs {
+		node, err := r.launch(spec)
+		if err != nil {
+			return fmt.Errorf("start %q: %w", spec.ID, err)
+		}
+		r.stateMu.Lock()
+		r.nodes[spec.ID] = node
+		r.stateMu.Unlock()
+	}
+	return r.ctx.Err()
 }
 
 type startupCleanupError struct{ cause error }

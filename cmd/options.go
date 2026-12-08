@@ -393,34 +393,36 @@ func configureSessionStartup(sess *engine.Session, settings reflectconfig.Settin
 		return err
 	}
 	sess.WireAgentTool()
-	projectDir := sess.WorkingDir()
-	if projectDir == "" {
-		projectDir, err = os.Getwd()
-		if err != nil {
-			return fmt.Errorf("resolve project directory for permission rules: %w", err)
+	if p.Choice("tools") != "tools.ssh" {
+		projectDir := sess.WorkingDir()
+		if projectDir == "" {
+			projectDir, err = os.Getwd()
+			if err != nil {
+				return fmt.Errorf("resolve project directory for permission rules: %w", err)
+			}
 		}
-	}
-	_, extraDirs := reflectconfig.WorkspaceContextDirs(projectDir, addDirs)
-	sess.SetAllowedDirs(extraDirs)
-	if p.Enabled("extensions.hooks") {
-		runtime := plugin.NewRuntime()
-		if err := runtime.LoadComponents(projectDir, plugin.RuntimeComponents{Hooks: true}); err != nil {
-			return fmt.Errorf("mount plugin hooks: %w", err)
+		_, extraDirs := reflectconfig.WorkspaceContextDirs(projectDir, addDirs)
+		sess.SetAllowedDirs(extraDirs)
+		if p.Enabled("extensions.hooks") {
+			runtime := plugin.NewRuntime()
+			if err := runtime.LoadComponents(projectDir, plugin.RuntimeComponents{Hooks: true}); err != nil {
+				return fmt.Errorf("mount plugin hooks: %w", err)
+			}
+			sess.SetPluginHooks(runtime.LifecycleHooks())
 		}
-		sess.SetPluginHooks(runtime.LifecycleHooks())
+		exactRules := permissions.NewStableRuleStore(permissions.DefaultStableRulesPath(projectDir))
+		if err := exactRules.Load(); err != nil {
+			return fmt.Errorf("load persisted permission rules: %w", err)
+		}
+		sess.PermSvc().SetExactRuleStore(exactRules)
 	}
-	exactRules := permissions.NewStableRuleStore(permissions.DefaultStableRulesPath(projectDir))
-	if err := exactRules.Load(); err != nil {
-		return fmt.Errorf("load persisted permission rules: %w", err)
-	}
-	sess.PermSvc().SetExactRuleStore(exactRules)
 	_ = sess.SetWorkMode(engine.WorkModeAct)
 	// Auto-commit: CLI flag wins, else settings.auto_commit, default off.
 	autoCommit := autoCommitFlag
 	if !autoCommitFlag && settings.AutoCommit != nil {
 		autoCommit = *settings.AutoCommit
 	}
-	sess.SetAutoCommit(autoCommit)
+	sess.SetAutoCommit(autoCommit && p.Choice("tools") != "tools.ssh")
 
 	allowSpecs := append(append([]string{}, settings.AutoAllow...), settings.AllowedTools...)
 	allowSpecs = append(allowSpecs, parseToolListFromCLI(allowedToolsFlag)...)
@@ -513,6 +515,10 @@ func configureSessionStartup(sess *engine.Session, settings reflectconfig.Settin
 	modelID := strings.TrimSpace(sess.Model())
 	providerID := strings.TrimSpace(sess.Provider())
 	sess.SetThinkingEnabled(reflectconfig.ResolveThinkingForModel(settings, modelID, providerID))
+
+	if p.Choice("tools") == "tools.ssh" {
+		disableLocalWorkspaceAutomation(sess)
+	}
 
 	return nil
 }

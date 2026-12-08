@@ -940,6 +940,9 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 						j.AppendToolCodeDispatchStart(lang)
 					}
 				}
+				if cn == "RunCode" {
+					j.AppendToolCodeDispatchStart("wasm")
+				}
 				if cn == "WebSearch" {
 					j.AppendWebDeepSeekSearch(extractWebSearchQuery(tc.Arguments))
 				}
@@ -979,6 +982,9 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 					if lang := detectCodeLanguage(cmd); lang != "" {
 						j.AppendToolCodeDispatch(lang)
 					}
+				}
+				if canonicalToolName(r.tc.Name) == "RunCode" {
+					j.AppendToolCodeDispatch("wasm")
 				}
 			}
 		}

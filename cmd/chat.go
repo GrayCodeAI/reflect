@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	cryptorand "crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -69,6 +70,13 @@ func prepareSession(sess *engine.Session) (string, *session.Session, error) {
 		if err := session.ValidateID(sessionIDFlag); err != nil {
 			return "", nil, fmt.Errorf("invalid --session-id: %w", err)
 		}
+		if existing, err := session.Load(sessionIDFlag); err == nil {
+			if err := existing.CheckWorkspace(nil); err != nil {
+				return "", nil, err
+			}
+		} else if !errors.Is(err, session.ErrNotFound) {
+			return "", nil, err
+		}
 		id = sessionIDFlag
 	}
 	if sessionIDFlag != "" && (resumeID != "" || continueFlag) && !forkSessionFlag {
@@ -92,6 +100,9 @@ func prepareSession(sess *engine.Session) (string, *session.Session, error) {
 		saved, err = session.LoadLatestForCWD(cwd)
 	}
 	if err != nil {
+		return "", nil, err
+	}
+	if err := saved.CheckWorkspace(nil); err != nil {
 		return "", nil, err
 	}
 	if saved.WorkMode != "" {

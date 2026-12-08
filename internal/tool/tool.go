@@ -14,6 +14,7 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/lint"
 	"github.com/GrayCodeAI/reflect/internal/schedule"
+	"github.com/GrayCodeAI/reflect/internal/terminal"
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
@@ -233,6 +234,9 @@ type CodeSearchResult struct {
 
 // ToolContext carries session-level functions for tools that need them.
 type ToolContext struct {
+	Tasks               func() (*TaskStore, error)
+	TerminalOwner       func() string
+	Terminals           *terminal.Store
 	Schedule            func() *schedule.Manager
 	AgentSpawnFn        AgentSpawnFn
 	AskUserFn           func(question string) (string, error)
@@ -301,6 +305,7 @@ func GetToolContext(ctx context.Context) *ToolContext {
 // redefining it inline. To add a new read-only tool, append its canonical
 // name here AND ensure canonicalToolName normalises all of its aliases.
 var ReadOnlyTools = map[string]bool{
+	"RemoteRead": true, "RemoteList": true,
 	"Read":       true,
 	"Grep":       true,
 	"Glob":       true,

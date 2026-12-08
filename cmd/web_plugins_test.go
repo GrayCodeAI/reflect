@@ -71,3 +71,78 @@ func TestBrowserScheduleControlsFollowToolBindings(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserTerminalAccessRequiresHostTools(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	t.Setenv("REFLECT_CONFIG_DIR", t.TempDir())
+	t.Setenv("REFLECT_SANDBOX", "")
+	t.Chdir(t.TempDir())
+	oldPatches, oldProfile, oldTools, oldDenied, oldExplicit, mounted := harnessPatches, harnessProfile, toolsFlag, disallowedToolsFlag, toolsFlagSet, mountedHarness.Swap(nil)
+	t.Cleanup(func() {
+		harnessPatches = oldPatches
+		harnessProfile = oldProfile
+		toolsFlag = oldTools
+		disallowedToolsFlag = oldDenied
+		toolsFlagSet = oldExplicit
+		mountedHarness.Store(mounted)
+	})
+	harnessProfile = "default"
+	toolsFlagSet = false
+	disallowedToolsFlag = nil
+	patch := filepath.Join(t.TempDir(), "shell.json")
+	harnessPatches = []string{patch}
+	for _, tc := range []struct {
+		layer string
+		want  bool
+	}{
+		{`{"plugins":[]}`, true},
+		{`{"plugins":[{"id":"shell","plugin":"shell.e2b"}]}`, false},
+		{`{"plugins":[{"id":"shell","plugin":"shell.sandbox","config":{"mode":"os"}}]}`, false},
+		{`{"plugins":[{"id":"tools","plugin":"tools.empty"}]}`, false},
+		{`{"plugins":[{"id":"tool.TerminalRead","enabled":false}]}`, false},
+		{`{"plugins":[{"id":"tool.TerminalList","enabled":false}]}`, false},
+	} {
+		if err := os.WriteFile(patch, []byte(tc.layer), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := browserTerminalAccess(); got != tc.want {
+			t.Fatalf("terminal access %t for %s", got, tc.layer)
+		}
+	}
+	if err := os.WriteFile(patch, []byte(`{"plugins":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	harnessProfile = "ssh"
+	if browserTerminalAccess() {
+		t.Fatal("SSH replacement profile exposed local PTY")
+	}
+	plan, err := activeHarnessPlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range nativeToolPlugins() {
+		if p.localPTY && p.enabled(plan) {
+			t.Fatal("SSH replacement profile registers a local terminal tool", p.tool.Name())
+		}
+	}
+	harnessProfile = "default"
+	t.Setenv("REFLECT_SANDBOX", "os")
+	if browserTerminalAccess() {
+		t.Fatal("OS sandbox enabled host terminal inspection")
+	}
+	t.Setenv("REFLECT_SANDBOX", "")
+	toolsFlagSet = true
+	toolsFlag = []string{"Read"}
+	if browserTerminalAccess() {
+		t.Fatal("CLI allowlist ignored")
+	}
+	toolsFlag = []string{"TerminalRead(restricted)", "TerminalList"}
+	if browserTerminalAccess() {
+		t.Fatal("conditional read permission became unrestricted")
+	}
+	toolsFlag = []string{"default"}
+	disallowedToolsFlag = []string{"terminal_read"}
+	if browserTerminalAccess() {
+		t.Fatal("CLI denied terminal alias ignored")
+	}
+}

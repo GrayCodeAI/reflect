@@ -209,6 +209,10 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.browserTerminals != nil {
+		s.browserTerminals.CloseSession(id)
+	}
+
 	// Also remove from in-memory sessions map if present
 	s.sessions.Delete(id)
 

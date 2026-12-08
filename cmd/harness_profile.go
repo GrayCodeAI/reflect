@@ -84,6 +84,7 @@ type harnessBoot struct {
 
 func composeHarness(loadBundle func(string) (profile.Layer, error), recoverPackages bool) (harnessBoot, error) {
 	slots := engine.HarnessSlots()
+	slots = append(slots, profile.Slot{ID: "document.preview", Kind: "document.preview", Plugin: "document.local", Optional: true})
 	slots = append(slots, profile.Slot{ID: "program", Kind: "program", Plugin: "program.off"})
 	slots = append(slots, profile.Slot{ID: "shell", Kind: "shell", Plugin: "shell.settings"})
 	slots = append(slots, profile.Slot{ID: "application", Kind: "application", Plugin: "app.cli"})
@@ -118,6 +119,7 @@ func composeHarness(loadBundle func(string) (profile.Layer, error), recoverPacka
 			alternatives = append(alternatives, p)
 		}
 	}
+	alternatives = append(alternatives, profile.Provider{Name: "tools.ssh", Kind: "tools"})
 	alternatives = append(alternatives, profile.Provider{Name: "shell.sandbox", Kind: "shell", Validate: func(raw json.RawMessage) error { _, err := profileSandbox(raw); return err }})
 	alternatives = append(alternatives, profile.Provider{Name: "shell.e2b", Kind: "shell", Validate: validateE2BShell})
 	for _, name := range []string{"app.acp", "app.web", "app.headless"} {
@@ -138,7 +140,7 @@ func composeHarness(loadBundle func(string) (profile.Layer, error), recoverPacka
 		{ID: "memory.project", Enabled: &off},
 	}
 	templates := map[string]profile.Layer{
-		"default": {}, "minimal": {Plugins: minimal},
+		"default": {}, "minimal": {Plugins: minimal}, "ssh": sshProfile(),
 		"offline": {Plugins: append(append([]profile.Binding{}, minimal...), profile.Binding{ID: "model", Plugin: "model.offline"})},
 	}
 	for name, app := range map[string]string{"web": "app.web", "acp": "app.acp", "sdk": "app.acp", "headless": "app.headless", "sdk-minimal": "app.acp"} {
@@ -173,6 +175,9 @@ func composeHarness(loadBundle func(string) (profile.Layer, error), recoverPacka
 	}
 	plan, err := composition.Resolve(slots, alternatives)
 	if err != nil {
+		return harnessBoot{}, err
+	}
+	if err := validateSSHWorkspacePlan(plan); err != nil {
 		return harnessBoot{}, err
 	}
 	specs, err := nativeServiceSpecs(plan, definitions)
@@ -221,7 +226,13 @@ func harnessCommandEnabled(cmd *cobra.Command, plan *profile.Plan) bool {
 	for top.Parent() != nil && top.Parent().Parent() != nil {
 		top = top.Parent()
 	}
-	return top.Parent() == nil || top.Name() == "help" || top.Name() == "completion" || strings.HasPrefix(top.Name(), "__complete") || plan.Enabled("command."+top.Name())
+	if top.Parent() == nil || top.Name() == "help" || top.Name() == "completion" || strings.HasPrefix(top.Name(), "__complete") {
+		return true
+	}
+	if plan.Choice("tools") == "tools.ssh" && top.Name() != "exec" {
+		return false
+	}
+	return plan.Enabled("command." + top.Name())
 }
 
 func mountCommandHarness(cmd *cobra.Command, plan profile.Plan, specs []services.Spec) error {

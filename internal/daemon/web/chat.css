@@ -116,3 +116,8 @@ textarea { min-height: 3rem; max-height: 28dvh; resize: vertical; line-height: 1
 #reminder-form small, #reminder-form div { grid-column: 1 / -1; }
 #reminder-status { margin: .25rem 0; }
 #reminder-status:empty { display: none; }
+#session-terminals { margin-top: .55rem; font-size: .875rem; }
+#session-terminals button, #selected-terminal { padding: .35rem .5rem; margin: .4rem .4rem .4rem 0; font: inherit; }
+#terminal-status { margin: .25rem 0; }
+#terminal-status:empty { display: none; }
+#terminal-output { max-height: 30dvh; overflow: auto; background: #182d2a; color: #f0f5ef; border-radius: .45rem; padding: .8rem; white-space: pre-wrap; overflow-wrap: anywhere; }

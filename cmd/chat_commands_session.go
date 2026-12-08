@@ -134,6 +134,9 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 		if len(parts) >= 2 {
 			// Resume specific session
 			s, note, err := sessionfeature.Resume(parts[1])
+			if err == nil {
+				err = s.CheckWorkspace(nil)
+			}
 			if err != nil {
 				m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 				return m, nil
@@ -164,6 +167,9 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 			return m, nil
 		}
 		saved, err := sessionfeature.Load(parts[1])
+		if err == nil {
+			err = saved.CheckWorkspace(nil)
+		}
 		if err != nil {
 			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 			return m, nil

@@ -23,6 +23,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/prompts"
 	"github.com/GrayCodeAI/reflect/internal/schedule"
 	"github.com/GrayCodeAI/reflect/internal/securitylog"
+	"github.com/GrayCodeAI/reflect/internal/terminal"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
@@ -40,6 +41,7 @@ type ToolService struct {
 	snapshots         SnapshotTracker
 	bgMu              sync.Mutex
 	executionConfigMu sync.RWMutex
+	terminals         *terminal.Store
 	askUserQuestion   func(context.Context, tool.AskUserInput) (string, error)
 	workingDir        string
 	workMode          WorkMode
@@ -118,6 +120,8 @@ func (s *ToolService) SetAskUserQuestionFn(fn func(context.Context, tool.AskUser
 // permission, approval, tracing, timeout, and retry boundary from Session;
 // post-call product hooks remain in Session until the next migration slice.
 type toolExecutionDeps struct {
+	tasks              func() (*tool.TaskStore, error)
+	terminalOwner      func() string
 	schedule           func() *schedule.Manager
 	permissions        *PermissionService
 	chat               *ChatService
@@ -538,9 +542,12 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 	}
 	s.executionConfigMu.RLock()
 	askQuestion := s.askUserQuestion
+	terminals := s.terminals
 	s.executionConfigMu.RUnlock()
 	toolCtx := tool.WithToolContext(ctx, &tool.ToolContext{
+		Terminals: terminals, TerminalOwner: s.deps.terminalOwner,
 		Schedule:            s.deps.schedule,
+		Tasks:               s.deps.tasks,
 		AgentSpawnFn:        s.deps.agentSpawn,
 		AskUserFn:           s.deps.askUser,
 		AskUserQuestionFn:   askQuestion,
@@ -995,3 +1002,10 @@ func (s *ToolService) BackgroundManager() *tool.BackgroundAgentManager {
 
 // Snapshots returns the configured automatic snapshot tracker.
 func (s *ToolService) Snapshots() SnapshotTracker { return s.snapshots }
+
+// SetTerminalStore isolates PTYs for a host serving multiple conversations.
+func (s *ToolService) SetTerminalStore(store *terminal.Store) {
+	s.executionConfigMu.Lock()
+	defer s.executionConfigMu.Unlock()
+	s.terminals = store
+}

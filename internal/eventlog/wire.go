@@ -230,6 +230,8 @@ func decodePayload(w WireEvent) (any, error) {
 		return p, nil
 	case SessionEndSeed:
 		return nil, nil
+	case TeamTaskChanged:
+		return json.RawMessage(append([]byte(nil), w.Data...)), nil
 	case TodoWrite:
 		var p TodoWriteFact
 		if err := json.Unmarshal(w.Data, &p); err != nil {

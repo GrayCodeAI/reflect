@@ -1,3 +1,6 @@
+import { setTerminalSession } from "./terminal.js";
+import { mountDocumentPreview } from "/web/document-preview.js";
+
 const el = id => document.getElementById(id);
 let key = "";
 let current = "";
@@ -208,6 +211,9 @@ async function refreshActivity() {
     if (!controls.create) closeReminder();
     target.replaceChildren();
     renderActivityGroup(target, "Goals", data.goals, (row, goal) => { row.textContent = goal; });
+    renderActivityGroup(target, "Shared tasks", data.tasks, (row, task) => {
+      row.textContent = [task.subject, task.status, task.owner].filter(Boolean).join(" · ");
+    });
     renderActivityGroup(target, "Scheduled reminders", data.reminders, (row, item) => {
       row.textContent = new Date(item.due_at).toLocaleString() +
         (item.recurring ? " · Every " + (item.interval || "5m") : "") + " · " + item.prompt;
@@ -263,6 +269,7 @@ function setBusy(value) {
 }
 
 function drawSessions() {
+  setTerminalSession(current, request);
   if (activitySession !== current) {
     activitySession = current;
     el("activity-list").replaceChildren();
@@ -538,6 +545,7 @@ el("composer").addEventListener("submit", async event => {
     uploads = [];
     drawUploads();
     current = response.headers.get("X-Reflect-Session-ID") || prior;
+    setTerminalSession(current, request);
     el("prompt").value = "";
     el("status").textContent = "Responding…";
     if (!prior) {
@@ -674,6 +682,10 @@ async function connect(candidate) {
     el("prompt").focus();
     el("login-status").textContent = "";
     try {
+      const preview = await (await request("/web/document-preview")).json();
+      el("open-document-preview").hidden = !preview.enabled;
+    } catch { el("open-document-preview").hidden = true; }
+    try {
       imagePolicy = await (await request("/web/image-policy")).json();
       el("images").accept = (imagePolicy.media_types || []).join(",");
       el("image-tools").hidden = !imagePolicy.enabled;
@@ -718,3 +730,5 @@ async function boot() {
   }
 }
 boot();
+
+mountDocumentPreview(request);

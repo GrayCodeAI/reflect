@@ -40,6 +40,10 @@ type ToolPolicy struct {
 }
 
 var toolPolicies = map[string]ToolPolicy{
+	"RemoteRead":            {Name: "RemoteRead", Capabilities: []Capability{CapabilityFilesystemRead, CapabilityNetworkAccess}, DefaultRisk: RiskLow},
+	"RemoteList":            {Name: "RemoteList", Capabilities: []Capability{CapabilityFilesystemRead, CapabilityNetworkAccess}, DefaultRisk: RiskLow},
+	"RemoteWrite":           {Name: "RemoteWrite", Capabilities: []Capability{CapabilityFilesystemWrite, CapabilityNetworkAccess}, DefaultRisk: RiskHigh},
+	"RemoteRun":             {Name: "RemoteRun", Capabilities: []Capability{CapabilityProcessExecute, CapabilityNetworkAccess}, DefaultRisk: RiskHigh},
 	"Read":                  {Name: "Read", Capabilities: []Capability{CapabilityFilesystemRead}, DefaultRisk: RiskLow},
 	"Glob":                  {Name: "Glob", Capabilities: []Capability{CapabilityFilesystemRead}, DefaultRisk: RiskLow},
 	"Grep":                  {Name: "Grep", Capabilities: []Capability{CapabilityFilesystemRead}, DefaultRisk: RiskLow},

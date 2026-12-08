@@ -33,7 +33,7 @@ type MarketplaceIndex struct {
 	Plugins   []MarketplaceEntry `json:"plugins"`
 }
 
-// MarketplaceSource is a named index URL.
+// MarketplaceSource points to a named HTTP(S) index or an explicitly registered absolute local path.
 type MarketplaceSource struct {
 	Name string `json:"name"`
 	URL  string `json:"url"`
@@ -41,10 +41,7 @@ type MarketplaceSource struct {
 
 // DefaultMarketplaceSources returns the built-in plugin index sources.
 //
-// There are none. No repository in the GrayCode ecosystem generates a
-// plugins-registry.json, so shipping a built-in source only produced a 404
-// on every `reflect plugin marketplace list`. Users register real sources
-// with `reflect plugin marketplace add <name> <url>`.
+// Users register their own published or local indexes via the marketplace add command.
 func DefaultMarketplaceSources() []MarketplaceSource {
 	return nil
 }
@@ -95,6 +92,16 @@ func SaveUserSources(srcs []MarketplaceSource) error {
 
 // AddSource appends a marketplace source and persists it.
 func AddSource(name, url string) error {
+	if !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "http://") {
+		path, err := filepath.Abs(url)
+		if err != nil {
+			return err
+		}
+		if _, err := readLocalMarketplace(path); err != nil {
+			return fmt.Errorf("read local marketplace: %w", err)
+		}
+		url = path
+	}
 	existing := loadUserMarketplaceSources()
 	for _, s := range existing {
 		if s.Name == name || s.URL == url {
@@ -132,6 +139,9 @@ func (mc *MarketplaceClient) FetchAll() ([]MarketplaceEntry, error) {
 }
 
 func (mc *MarketplaceClient) fetchOne(src MarketplaceSource) (*MarketplaceIndex, error) {
+	if filepath.IsAbs(src.URL) {
+		return readLocalMarketplace(src.URL)
+	}
 	_ = os.MkdirAll(mc.CacheDir, 0o750)
 	cachePath := filepath.Join(mc.CacheDir, sanitizeName(src.Name)+".json")
 
@@ -165,6 +175,37 @@ func (mc *MarketplaceClient) fetchOne(src MarketplaceSource) (*MarketplaceIndex,
 	var idx MarketplaceIndex
 	if err := json.Unmarshal(data, &idx); err != nil {
 		return nil, err
+	}
+	return &idx, nil
+}
+
+// Local sources are reopened on each read so a newly generated index is visible immediately.
+func readLocalMarketplace(path string) (*MarketplaceIndex, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxRemoteIndexBytes {
+		return nil, fmt.Errorf("expected a regular index file up to %d bytes", maxRemoteIndexBytes)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, maxRemoteIndexBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxRemoteIndexBytes {
+		return nil, fmt.Errorf("index exceeds %d bytes", maxRemoteIndexBytes)
+	}
+	var idx MarketplaceIndex
+	if err := json.Unmarshal(data, &idx); err != nil {
+		return nil, err
+	}
+	if idx.Version != 1 || idx.Plugins == nil {
+		return nil, fmt.Errorf("expected a version 1 marketplace index with a plugins array")
 	}
 	return &idx, nil
 }

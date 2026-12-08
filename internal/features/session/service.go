@@ -65,6 +65,9 @@ func Save(s Snapshot) error {
 	stored, err := store.Load(s.ID)
 	changed := true
 	if err == nil {
+		if err := stored.CheckWorkspace(nil); err != nil {
+			return err
+		}
 		// Update the durable record in place, preserving its writer revision,
 		// creation time, title, workspace, and any detached-agent metadata.
 		changed = stored.Model != next.Model || stored.Provider != next.Provider ||

@@ -32,7 +32,7 @@ func runProfileApplication(cmd *cobra.Command, args []string) (bool, error) {
 		defer func() {
 			execOutputFormat, execModel, execMaxTurns, execEphemeral, execSessionID = format, previousModel, turns, ephemeral, resume
 		}()
-		execOutputFormat, execModel, execMaxTurns, execEphemeral, execSessionID = outputFormat, model, maxTurns, noSessionPersistence, resumeID
+		execOutputFormat, execModel, execMaxTurns, execEphemeral, execSessionID = outputFormat, model, maxTurns, noSessionPersistence, ""
 		if promptFlag != "" {
 			args = []string{promptFlag}
 		}

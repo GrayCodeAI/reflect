@@ -87,3 +87,81 @@ func TestChatReloadReadsOneChangedServiceAndRespectsSessionRealms(t *testing.T) 
 		t.Fatalf("replacement disposal order: %v", stops)
 	}
 }
+
+func TestChatCascadeReloadsServiceBindingsTogether(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("REFLECT_CONFIG_DIR", config)
+	t.Setenv("REFLECT_PROFILE", "default")
+	prev := mountedHarness.Swap(nil)
+	t.Cleanup(func() { mountedHarness.Store(prev) })
+	dir := filepath.Join(config, "harness")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(a, b string) {
+		t.Helper()
+		data := fmt.Sprintf(`{"plugins":[{"id":"team.store","plugin":"test.store","config":%q},{"id":"team.client","plugin":"test.client","config":%q}]}`, a, b)
+		if err := os.WriteFile(filepath.Join(dir, "patch.json"), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var values []string
+	row := func(name string, requires ...string) engine.HarnessPlugin {
+		return engine.HarnessPlugin{
+			Name: name, Requires: requires,
+			ValidateConfig: func(v json.RawMessage) error { return json.Unmarshal(v, new(string)) },
+			Service: func(_ context.Context, s *services.Scope) (any, error) {
+				var value string
+				if err := json.Unmarshal(s.Config(), &value); err != nil {
+					return nil, err
+				}
+				if value == "bad" {
+					return nil, fmt.Errorf("invalid client state")
+				}
+				if len(requires) != 0 {
+					parent, ok := s.Lookup(requires[0])
+					if !ok {
+						return nil, fmt.Errorf("missing provider")
+					}
+					value = fmt.Sprintf("%s/%v", value, parent)
+				}
+				values = append(values, value)
+				return value, nil
+			},
+		}
+	}
+	write("old", "one")
+	err := withNativeHarness([]engine.HarnessPlugin{row("test.store"), row("test.client", "team.store")}, func() error {
+		boot, err := composeHarness(installedHarnessBundle, false)
+		if err != nil {
+			return err
+		}
+		if err := mountCommandHarness(execCmd, boot.plan, boot.services); err != nil {
+			return err
+		}
+		m := &chatModel{}
+		dispatch := func(command, role, text string) {
+			t.Helper()
+			m.handleCommand(command)
+			got := m.messages[len(m.messages)-1]
+			if got.role != role || !strings.Contains(got.content, text) {
+				t.Fatalf("%s: got %s %q", command, got.role, got.content)
+			}
+		}
+		write("new", "two")
+		dispatch("/plugins reload team.store", "error", "in use")
+		dispatch("/plugins reload team.store --cascade", "system", "Reloaded team.store, team.client.")
+		write("later", "bad")
+		dispatch("/plugins reload team.store --cascade", "error", "invalid client state")
+		if got := string(mountedHarness.Load().Config("team.store")); got != `"new"` {
+			t.Fatalf("published failed binding %s", got)
+		}
+		if !slices.Equal(values, []string{"old", "one/old", "new", "two/new", "later", "new", "two/new"}) {
+			t.Fatalf("wrong service instances: %v", values)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

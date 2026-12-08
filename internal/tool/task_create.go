@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/eventlog"
 )
 
 // TaskStatus represents the state of a task.
@@ -71,10 +73,12 @@ func (t *Task) EffectiveMaxAttempts() int {
 
 // TaskStore is a thread-safe in-memory store for tasks.
 type TaskStore struct {
-	mu      sync.RWMutex
-	tasks   map[string]*Task
-	next    int
-	persist *persistState // non-nil when disk persistence is enabled
+	boardJournal  *eventlog.Log
+	boardRevision uint64
+	mu            sync.RWMutex
+	tasks         map[string]*Task
+	next          int
+	persist       *persistState // non-nil when disk persistence is enabled
 }
 
 // Global task store.
@@ -100,6 +104,10 @@ func (s *TaskStore) CreateWithParent(subject, description, activeForm string, me
 			}
 		}
 		id = fmt.Sprintf("%s.%d", parentID, childCount+1)
+		for s.tasks[id] != nil {
+			childCount++
+			id = fmt.Sprintf("%s.%d", parentID, childCount+1)
+		}
 	} else {
 		s.next++
 		id = fmt.Sprintf("task_%d", s.next)
@@ -122,15 +130,22 @@ func (s *TaskStore) CreateWithParent(subject, description, activeForm string, me
 		t.Dependencies = append(t.Dependencies, TaskDependency{TargetID: parentID, Type: "parent-child"})
 	}
 	s.tasks[id] = t
-	s.mu.Unlock()
+	result := t
+	if s.boardJournal != nil {
+		result = cloneScheduledTask(t)
+	}
+	s.unlockChange(t, nil, false)
 	s.persistOnMutation()
-	return t
+	return result
 }
 
 func (s *TaskStore) Get(id string) (*Task, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	t, ok := s.tasks[id]
+	if ok && s.boardJournal != nil {
+		return cloneScheduledTask(t), true
+	}
 	return t, ok
 }
 
@@ -139,6 +154,9 @@ func (s *TaskStore) List() []*Task {
 	defer s.mu.RUnlock()
 	out := make([]*Task, 0, len(s.tasks))
 	for _, t := range s.tasks {
+		if s.boardJournal != nil {
+			t = cloneScheduledTask(t)
+		}
 		out = append(out, t)
 	}
 	return out
@@ -153,7 +171,7 @@ func (s *TaskStore) Update(id string, fn func(*Task)) bool {
 	}
 	fn(t)
 	t.UpdatedAt = time.Now()
-	s.mu.Unlock()
+	s.unlockChange(t, nil, false)
 	s.persistOnMutation()
 	return true
 }
@@ -163,10 +181,10 @@ func (s *TaskStore) Delete(id string) bool {
 	_, ok := s.tasks[id]
 	if ok {
 		delete(s.tasks, id)
-	}
-	s.mu.Unlock()
-	if ok {
+		s.unlockChange(nil, []string{id}, false)
 		s.persistOnMutation()
+	} else {
+		s.mu.Unlock()
 	}
 	return ok
 }
@@ -175,7 +193,7 @@ func (s *TaskStore) Reset() {
 	s.mu.Lock()
 	s.tasks = make(map[string]*Task)
 	s.next = 0
-	s.mu.Unlock()
+	s.unlockChange(nil, nil, true)
 	s.persistOnMutation()
 }
 
@@ -201,7 +219,11 @@ func (s *TaskStore) CompactCompleted() string {
 			delete(s.tasks, id)
 		}
 	}
-	s.mu.Unlock()
+	if len(removed) != 0 {
+		s.unlockChange(nil, removed, false)
+	} else {
+		s.mu.Unlock()
+	}
 	s.persistOnMutation()
 	if len(removed) == 0 {
 		return "No completed tasks to compact."
@@ -256,7 +278,11 @@ func (TaskCreateTool) Parameters() map[string]interface{} {
 // taskCreateSchema is the single source of truth for TaskCreate's input schema.
 var taskCreateSchema = TaskCreateTool{}.Schema()
 
-func (TaskCreateTool) Execute(_ context.Context, input json.RawMessage) (string, error) {
+func (TaskCreateTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
+	store, err := taskStoreFor(ctx)
+	if err != nil {
+		return "", err
+	}
 	p, err := DecodeInput[TaskCreateInput]("TaskCreate", input)
 	if err != nil {
 		return "", err
@@ -267,9 +293,9 @@ func (TaskCreateTool) Execute(_ context.Context, input json.RawMessage) (string,
 	if p.Description == "" {
 		return "", fmt.Errorf("description is required")
 	}
-	task := globalTaskStore.CreateWithParent(p.Subject, p.Description, p.ActiveForm, p.Metadata, p.ParentID)
+	task := store.CreateWithParent(p.Subject, p.Description, p.ActiveForm, p.Metadata, p.ParentID)
 	if len(p.Dependencies) > 0 {
-		globalTaskStore.Update(task.ID, func(t *Task) {
+		store.Update(task.ID, func(t *Task) {
 			t.Dependencies = append(t.Dependencies, p.Dependencies...)
 		})
 	}
@@ -310,12 +336,16 @@ func (TaskGetTool) Parameters() map[string]interface{} {
 // taskGetSchema is the single source of truth for TaskGet's input schema.
 var taskGetSchema = TaskGetTool{}.Schema()
 
-func (TaskGetTool) Execute(_ context.Context, input json.RawMessage) (string, error) {
+func (TaskGetTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
+	store, err := taskStoreFor(ctx)
+	if err != nil {
+		return "", err
+	}
 	p, err := DecodeInput[TaskGetInput]("TaskGet", input)
 	if err != nil {
 		return "", err
 	}
-	task, ok := globalTaskStore.Get(p.TaskID)
+	task, ok := store.Get(p.TaskID)
 	if !ok {
 		out, _ := json.Marshal(map[string]any{"task": nil})
 		return string(out), nil
@@ -372,7 +402,11 @@ func (TaskListTool) Parameters() map[string]interface{} {
 // taskListSchema is the single source of truth for TaskList's input schema.
 var taskListSchema = TaskListTool{}.Schema()
 
-func (TaskListTool) Execute(_ context.Context, input json.RawMessage) (string, error) {
+func (TaskListTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
+	store, err := taskStoreFor(ctx)
+	if err != nil {
+		return "", err
+	}
 	var p TaskListInput
 	if len(input) > 0 && string(input) != "null" {
 		decoded, err := DecodeInput[TaskListInput]("TaskList", input)
@@ -384,7 +418,7 @@ func (TaskListTool) Execute(_ context.Context, input json.RawMessage) (string, e
 
 	switch p.Action {
 	case "ready":
-		schedule, err := globalTaskStore.GetSchedule()
+		schedule, err := store.GetSchedule()
 		if err != nil {
 			return "", fmt.Errorf("validate task schedule: %w", err)
 		}
@@ -402,7 +436,7 @@ func (TaskListTool) Execute(_ context.Context, input json.RawMessage) (string, e
 		out, _ := json.Marshal(map[string]any{"tasks": summaries, "waves": schedule.Waves})
 		return string(out), nil
 	case "failed":
-		tasks := globalTaskStore.FailedTasks()
+		tasks := store.FailedTasks()
 		summaries := make([]map[string]any, 0, len(tasks))
 		for _, t := range tasks {
 			summaries = append(summaries, map[string]any{
@@ -418,11 +452,11 @@ func (TaskListTool) Execute(_ context.Context, input json.RawMessage) (string, e
 		out, _ := json.Marshal(map[string]any{"tasks": summaries})
 		return string(out), nil
 	case "compact":
-		summary := globalTaskStore.CompactCompleted()
+		summary := store.CompactCompleted()
 		out, _ := json.Marshal(map[string]any{"result": summary})
 		return string(out), nil
 	default:
-		tasks := globalTaskStore.List()
+		tasks := store.List()
 		summaries := make([]map[string]any, 0, len(tasks))
 		for _, t := range tasks {
 			summaries = append(summaries, map[string]any{
@@ -481,7 +515,11 @@ func (TaskUpdateTool) Parameters() map[string]interface{} {
 // taskUpdateSchema is the single source of truth for TaskUpdate's input schema.
 var taskUpdateSchema = TaskUpdateTool{}.Schema()
 
-func (TaskUpdateTool) Execute(_ context.Context, input json.RawMessage) (string, error) {
+func (TaskUpdateTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
+	store, err := taskStoreFor(ctx)
+	if err != nil {
+		return "", err
+	}
 	p, err := DecodeInput[TaskUpdateInput]("TaskUpdate", input)
 	if err != nil {
 		return "", err
@@ -489,7 +527,7 @@ func (TaskUpdateTool) Execute(_ context.Context, input json.RawMessage) (string,
 	if p.TaskID == "" {
 		return "", fmt.Errorf("taskId is required")
 	}
-	ok := globalTaskStore.Update(p.TaskID, func(t *Task) {
+	ok := store.Update(p.TaskID, func(t *Task) {
 		if p.Status != "" {
 			// Any explicit status change out of failed is a replan or terminal
 			// signal: reset the retry budget and error so it starts fresh.
@@ -509,7 +547,7 @@ func (TaskUpdateTool) Execute(_ context.Context, input json.RawMessage) (string,
 	if !ok {
 		return "", fmt.Errorf("task %q not found", p.TaskID)
 	}
-	task, _ := globalTaskStore.Get(p.TaskID)
+	task, _ := store.Get(p.TaskID)
 	out, _ := json.Marshal(map[string]any{
 		"task": map[string]any{
 			"id":      task.ID,

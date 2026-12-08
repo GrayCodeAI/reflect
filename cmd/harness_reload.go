@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -38,13 +39,14 @@ func managePluginRealm(args []string) (string, error) {
 		}
 		return "No harness realms are active.", nil
 	}
-	if len(args) != 2 || args[0] != "reload" {
-		return "", fmt.Errorf("use /plugins reload ID or /plugins realms")
+	cascade := len(args) == 3 && args[2] == "--cascade"
+	if (len(args) != 2 && !cascade) || args[0] != "reload" {
+		return "", fmt.Errorf("use /plugins reload ID [--cascade] or /plugins realms")
 	}
 	if runtime == nil {
 		return "", fmt.Errorf("no harness services are active")
 	}
-	// Reload one row. Re-reading the profile also rechecks installed package
+	// Re-reading the profile also rechecks installed package
 	// visibility, trust, config validation and dependency contracts.
 	serviceReloadMu.Lock()
 	defer serviceReloadMu.Unlock()
@@ -52,35 +54,65 @@ func managePluginRealm(args []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if cascade {
+		plan := mountedHarness.Load()
+		if plan == nil {
+			return "", errors.New("no mounted harness profile")
+		}
+		group, err := serviceCascade(runtime, plan.Rows(), args[1], "reload")
+		if err != nil {
+			return "", err
+		}
+		return replaceMountedGroup(nil, runtime, group, next)
+	}
 	return replaceMountedService(nil, runtime, args[1], next)
 }
 
 // The caller holds serviceReloadMu across validation, replacement and plan publication.
 func replaceMountedService(watchContext context.Context, runtime *services.Runtime, id string, next harnessBoot) (string, error) {
+	return replaceMountedGroup(watchContext, runtime, []string{id}, next)
+}
+
+func replaceMountedGroup(watchContext context.Context, runtime *services.Runtime, ids []string, next harnessBoot) (string, error) {
 	old := mountedHarness.Load()
-	if old == nil || !runtime.Active(id) {
-		return "", fmt.Errorf("harness service %q is inactive or unknown", id)
+	if old == nil {
+		return "", errors.New("no mounted harness profile")
 	}
-	merged, err := old.WithServiceFrom(id, next.plan)
-	if err != nil {
-		return "", err
-	}
-	for _, spec := range next.services {
-		if spec.ID == id {
-			for _, dep := range spec.Requires {
-				if old.Choice(dep) != next.plan.Choice(dep) || !sameProfileConfig(old.Config(dep), next.plan.Config(dep)) {
-					return "", fmt.Errorf("service %q requires %q, whose profile binding changed. Restart the invocation to apply both bindings", id, dep)
-				}
-			}
-			if watchContext != nil {
-				spec.Start = watchedFactory(watchContext, spec.Start)
-			}
-			if err := runtime.Replace(spec); err != nil {
-				return "", fmt.Errorf("reload %q: %w", id, err)
-			}
-			mountedHarness.Store(&merged)
-			return fmt.Sprintf("Reloaded %s (%s).", id, merged.Choice(id)), nil
+	merged := *old
+	var specs []services.Spec
+	for _, id := range ids {
+		if !runtime.Active(id) {
+			return "", fmt.Errorf("harness service %q is inactive or unknown", id)
+		}
+		var err error
+		merged, err = merged.WithServiceFrom(id, next.plan)
+		if err != nil {
+			return "", err
 		}
 	}
-	return "", fmt.Errorf("profile has no service factory for %q", id)
+	for _, spec := range next.services {
+		if !slices.Contains(ids, spec.ID) {
+			continue
+		}
+		for _, dep := range spec.Requires {
+			if merged.Choice(dep) != next.plan.Choice(dep) || !sameProfileConfig(merged.Config(dep), next.plan.Config(dep)) {
+				return "", fmt.Errorf("service %q requires %q, whose profile binding changed. Restart the invocation to apply both bindings", spec.ID, dep)
+			}
+		}
+		if watchContext != nil {
+			spec.Start = watchedFactory(watchContext, spec.Start)
+		}
+		specs = append(specs, spec)
+	}
+	if len(specs) != len(ids) {
+		return "", fmt.Errorf("profile is missing a service factory for %s", strings.Join(ids, ", "))
+	}
+	if err := runtime.ReplaceGroup(specs...); err != nil {
+		return "", fmt.Errorf("reload %s: %w", strings.Join(ids, ", "), err)
+	}
+	mountedHarness.Store(&merged)
+	if len(ids) == 1 {
+		return fmt.Sprintf("Reloaded %s (%s).", ids[0], merged.Choice(ids[0])), nil
+	}
+	return "Reloaded " + strings.Join(ids, ", ") + ".", nil
 }

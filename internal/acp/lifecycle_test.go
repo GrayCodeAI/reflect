@@ -95,6 +95,37 @@ func TestColdResumeAndWorkspaceRebindKeepSpendAndUseConfiguredModel(t *testing.T
 	}
 }
 
+func TestColdLoadRejectsRemoteWorkspaceBeforeLocalSessionCreation(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	t.Setenv("REFLECT_SESSION_BACKEND", "jsonl")
+	saved := &session.Session{
+		ID: "remote-child", CWD: t.TempDir(),
+		RemoteWorkspace: &session.WorkspaceIdentity{Host: "work", Root: "remote-root"},
+	}
+	if err := session.Save(saved); err != nil {
+		t.Fatal(err)
+	}
+	s := NewWorkspaceServer(func(string) (*engine.Session, error) {
+		t.Fatal("local session factory ran for a remote conversation")
+		return nil, nil
+	})
+	var out bytes.Buffer
+	s.w = &out
+	s.handleSessionLoad(rpcMessage{ID: mustRaw(1), Params: mustRaw(loadSessionParams{SessionID: saved.ID})})
+	var reply rpcMessage
+	if err := json.Unmarshal(out.Bytes(), &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.Error == nil || reply.Error.Code != errCodeInvalidParams || s.lookupSession(saved.ID) != nil {
+		t.Fatalf("remote session load returned %s", &out)
+	}
+	lock, err := lockSession(saved.ID)
+	if err != nil {
+		t.Fatalf("rejected load retained the conversation lease: %v", err)
+	}
+	lock.Release()
+}
+
 func TestRPCWriteHonorsDeadlineAfterHandshake(t *testing.T) {
 	clientEnd, peer := net.Pipe()
 	defer func() { _ = peer.Close() }()

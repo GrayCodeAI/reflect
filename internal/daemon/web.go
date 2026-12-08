@@ -29,6 +29,23 @@ type BrowserInventory struct {
 }
 
 func (s *Server) browserRoutes(pairingCode string) {
+	s.relay.HandleFunc("GET /web/sessions/{id}/terminals", s.auth(s.webTerminals))
+	s.relay.HandleFunc("GET /web/sessions/{id}/terminals/{terminal}", s.auth(s.webTerminals))
+	s.relay.HandleFunc("GET /web/document-preview", s.auth(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, struct {
+			Enabled bool `json:"enabled"`
+		}{s.browserDocument() != nil})
+	}))
+	previewSlots := make(chan struct{}, 2)
+	s.relay.HandleFunc("POST /web/document-preview", s.auth(s.rate(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case previewSlots <- struct{}{}:
+			defer func() { <-previewSlots }()
+			s.previewDocument(w, r)
+		default:
+			writeJSON(w, http.StatusTooManyRequests, ErrorResponse{Error: "two previews are already loading"})
+		}
+	}, s.apiLimiter)))
 	s.relay.HandleFunc("GET /web/sessions/{id}/activity", s.auth(s.browserSessionActivity))
 	for _, route := range []string{"POST /web/sessions/{id}/reminders", "PATCH /web/sessions/{id}/reminders/{reminder}", "DELETE /web/sessions/{id}/reminders/{reminder}"} {
 		s.relay.HandleFunc(route, s.auth(s.mutateBrowserReminder))
@@ -50,9 +67,12 @@ func (s *Server) browserRoutes(pairingCode string) {
 	}, s.apiLimiter)))
 	s.relay.HandleFunc("POST /web/sessions/{id}/interactions/{request}", s.auth(s.answerBrowserPrompt))
 	assets := map[string]string{
-		"/{$}":          "index.html",
-		"/web/chat.js":  "chat.js",
-		"/web/chat.css": "chat.css",
+		"/web/document-preview.js":  "document-preview.js",
+		"/web/document-preview.css": "document-preview.css",
+		"/{$}":                      "index.html",
+		"/web/terminal.js":          "terminal.js",
+		"/web/chat.js":              "chat.js",
+		"/web/chat.css":             "chat.css",
 	}
 	for route, name := range assets {
 		s.relay.HandleFunc("GET "+route, func(w http.ResponseWriter, r *http.Request) {

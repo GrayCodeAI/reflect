@@ -12,7 +12,11 @@ import (
 	"testing"
 	"time"
 
+	agentcontracts "github.com/GrayCodeAI/reflect/internal/contracts/agent"
 	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/session"
+	"github.com/GrayCodeAI/reflect/internal/status"
+	"github.com/GrayCodeAI/reflect/internal/taskruntime"
 )
 
 // --- Error factory for testing ---
@@ -135,6 +139,59 @@ func TestHandleStatus_Snapshot(t *testing.T) {
 	}
 	if resp.Result.WorkMode == "" {
 		t.Fatal("expected non-empty workMode in status")
+	}
+}
+
+func TestStatusReportsOnlyRunningSessionAgents(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	t.Setenv("REFLECT_SESSION_BACKEND", "jsonl")
+	const parent = "parent"
+	if err := session.Save(&session.Session{ID: "idle-child", ParentSessionID: parent, Name: "private task label"}); err != nil {
+		t.Fatal(err)
+	}
+	srv, buf := newSrvWithSession(t, parent)
+	idle, err := testFactory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.sessions["idle-child"] = &acpSession{sess: idle}
+	idle.Tools().EnsureBackgroundManager().Registry().RegisterExternal("other-session", taskruntime.KindAgent, "", nil)
+
+	reg := srv.sessions[parent].sess.Tools().EnsureBackgroundManager().Registry()
+	reg.RegisterExternal("shell", taskruntime.KindShell, "private command", nil)
+	reg.RegisterExternal("finished", taskruntime.KindAgent, "", nil)
+	reg.FinishExternal("finished", taskruntime.StatusCompleted, "private output", "")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req := agentcontracts.SpawnRequest{ParentSession: parent, SubagentType: "plan", Prompt: "private delegated prompt"}
+	reg.SpawnAgent(ctx, "live-child", req, func(ctx context.Context, _ agentcontracts.SpawnRequest) (agentcontracts.SpawnResult, error) {
+		<-ctx.Done()
+		return agentcontracts.SpawnResult{}, ctx.Err()
+	})
+
+	readStatus := func() []status.SubagentStatus {
+		t.Helper()
+		buf.Reset()
+		srv.handleStatus(rpcMessage{ID: mustRaw(1), Params: mustRaw(statusParams{SessionID: parent})})
+		if strings.Contains(buf.String(), "private") {
+			t.Fatalf("status includes private task data: %s", buf)
+		}
+		var resp struct {
+			Result struct{ Snapshot status.Snapshot }
+		}
+		if err := json.Unmarshal(buf.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp.Result.Snapshot.Subagents
+	}
+	want := status.SubagentStatus{ID: "live-child", ParentID: parent, State: "running", Mode: "plan"}
+	if got := readStatus(); len(got) != 1 || got[0] != want {
+		t.Fatalf("active agents = %+v, want %+v", got, want)
+	}
+	cancel()
+	reg.WaitIDs([]string{"live-child"}, time.Second)
+	if got := readStatus(); len(got) != 0 {
+		t.Fatalf("active agents after cancellation = %+v", got)
 	}
 }
 

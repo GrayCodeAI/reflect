@@ -211,7 +211,16 @@ func init() {
 		description: "show the current task list",
 		usage:       "",
 		handler: func(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
-			tasks := tool.GetTaskStore().List()
+			store := tool.GetTaskStore()
+			if m.session != nil {
+				var err error
+				store, err = m.session.SessionTasks()
+				if err != nil {
+					m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
+					return m, nil
+				}
+			}
+			tasks := store.List()
 			if len(tasks) == 0 {
 				m.messages = append(m.messages, displayMsg{role: "system", content: "No tasks."})
 				return m, nil

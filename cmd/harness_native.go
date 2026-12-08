@@ -88,7 +88,7 @@ func withNativeHarness(plugins []engine.HarnessPlugin, run func() error) (runErr
 	}
 	defer nativeInvocation.Unlock()
 	catalog := &nativeCatalog{definitions: map[string]engine.HarnessPlugin{"prompt.service": newServicePrompt()}}
-	names := map[string]bool{"program.off": true, "program.wasm": true, "shell.settings": true, "shell.sandbox": true, "shell.e2b": true, "app.cli": true, "app.web": true, "app.acp": true, "app.headless": true, "model.command": true, "prompt.reflect": true, "prompt.text": true, "prompt.service": true, "tools.standard": true, "tools.empty": true}
+	names := map[string]bool{"document.local": true, "tools.ssh": true, "program.off": true, "program.wasm": true, "shell.settings": true, "shell.sandbox": true, "shell.e2b": true, "app.cli": true, "app.web": true, "app.acp": true, "app.headless": true, "model.command": true, "prompt.reflect": true, "prompt.text": true, "prompt.service": true, "tools.standard": true, "tools.empty": true}
 	for _, slot := range engine.HarnessSlots() {
 		names[slot.Plugin] = true
 	}

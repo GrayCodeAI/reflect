@@ -427,7 +427,7 @@ var pluginMarketplaceListCmd = &cobra.Command{
 		prog.Done()
 		if len(entries) == 0 {
 			cmd.Println(auditTint("No marketplace plugins found.", textMuted))
-			cmd.Println(auditTint("Add a source: reflect plugin marketplace add <name> <index-url>", textMuted))
+			cmd.Println(auditTint("Add a source: reflect plugin marketplace add <name> <index-url-or-path>", textMuted))
 			return nil
 		}
 		rows := make([][]string, 0, len(entries))
@@ -475,8 +475,8 @@ var pluginMarketplaceInstallCmd = &cobra.Command{
 }
 
 var pluginMarketplaceAddCmd = &cobra.Command{
-	Use:   "add <name> <index-url>",
-	Short: "Add a marketplace source (JSON index URL)",
+	Use:   "add <name> <index-url-or-path>",
+	Short: "Add a marketplace source (JSON index URL or local path)",
 	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := plugin.AddSource(args[0], args[1]); err != nil {
@@ -540,6 +540,7 @@ func init() {
 	pluginStatusCmd.Flags().Bool("json", false, "output as JSON")
 	pluginListCmd.Flags().BoolVar(&pluginListJSON, "json", false, "output plugins as JSON")
 
+	pluginMarketplaceCmd.AddCommand(newPluginMarketplaceGenerateCmd())
 	pluginMarketplaceCmd.AddCommand(pluginMarketplaceListCmd)
 	pluginMarketplaceCmd.AddCommand(pluginMarketplaceInstallCmd)
 	pluginMarketplaceCmd.AddCommand(pluginMarketplaceAddCmd)

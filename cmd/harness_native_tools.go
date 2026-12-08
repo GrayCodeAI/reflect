@@ -37,6 +37,13 @@ func replacementTools(ctx context.Context, p profile.Plan, workspace string) ([]
 	if name == "tools.empty" {
 		return nil, nil
 	}
+	if name == "tools.ssh" {
+		selected, err := selectedSSHWorkspace(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return filterAvailableTools(selected, toolsFlagSet, parseToolListFromCLI(toolsFlag), parseToolListFromCLI(disallowedToolsFlag))
+	}
 	catalog := nativeRegistry.Load()
 	if catalog == nil || catalog.definitions[name].Tools == nil {
 		return nil, fmt.Errorf("tools provider %q unavailable", name)

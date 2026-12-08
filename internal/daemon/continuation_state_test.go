@@ -303,3 +303,26 @@ func TestBrowserCapsInheritedAutonomy(t *testing.T) {
 		})
 	}
 }
+
+func TestChatRejectsPinnedSSHWorkspace(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	record := &session.Session{ID: "remote-web", RemoteWorkspace: &session.WorkspaceIdentity{Host: "trusted", Root: "server-attested"}, Messages: []session.Message{{Role: "user", Content: "remote turn"}}}
+	if err := session.Save(record); err != nil {
+		t.Fatal(err)
+	}
+	srv := New(Config{}, func(ChatRequest) (*engine.Session, error) {
+		t.Fatal("local engine opened before SSH workspace validation")
+		return nil, nil
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat", strings.NewReader(`{"prompt":"continue","session_id":"remote-web","stream":true}`))
+	resp := httptest.NewRecorder()
+	srv.handleChat(resp, req)
+	if resp.Code != http.StatusConflict || !strings.Contains(resp.Body.String(), "session_workspace_mismatch") {
+		t.Fatalf("response %d: %s", resp.Code, resp.Body.String())
+	}
+	lease, err := session.AcquireLock(record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Release()
+}

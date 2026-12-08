@@ -39,6 +39,7 @@ func Fork(sessionID string, atIndex int) (*Session, error) {
 		generationChunksDir: original.generationChunksDir,
 		WorkMode:            original.WorkMode,
 		Agent:               original.Agent,
+		RemoteWorkspace:     original.RemoteWorkspace,
 		SpentUSD:            original.SpentUSD,
 		Model:               original.Model,
 		Provider:            original.Provider,
@@ -98,6 +99,7 @@ func ForkAtEvent(sessionID string, seqCutoff uint64) (*Session, error) {
 		generationChunksDir: original.generationChunksDir,
 		WorkMode:            original.WorkMode,
 		Agent:               original.Agent,
+		RemoteWorkspace:     original.RemoteWorkspace,
 		SpentUSD:            original.SpentUSD,
 		Model:               original.Model,
 		Provider:            original.Provider,
@@ -272,19 +274,37 @@ func findLastValidPrefix(events []eventlog.WireEvent) int {
 // ForkSnapshotAs creates a separately resumable, named child from the
 // complete recovered snapshot without consuming the source's writer revision.
 func ForkSnapshotAs(original *Session, id string) (*Session, error) {
+	child, writer, err := OpenForkSnapshotAs(original, id)
+	defer writer.Release()
+	return child, err
+}
+
+// OpenForkSnapshotAs gives a frontend exclusive ownership from the first
+// publication through its next checkpoint. The caller releases the returned lock.
+func OpenForkSnapshotAs(original *Session, id string) (*Session, *LockFile, error) {
 	if original == nil || original.ID == id {
-		return nil, errors.New("fork requires a source session and a different destination ID")
+		return nil, nil, errors.New("fork requires a source session and a different destination ID")
+	}
+	writer, err := AcquireLock(id)
+	if err != nil {
+		return nil, nil, err
 	}
 	child := &Session{
 		ID: id, Model: original.Model, Provider: original.Provider, Agent: original.Agent,
-		WorkMode: original.WorkMode, SpentUSD: original.SpentUSD, CWD: original.CWD,
+		WorkMode: original.WorkMode, SpentUSD: original.SpentUSD, CWD: original.CWD, RemoteWorkspace: original.RemoteWorkspace,
 		Name: fmt.Sprintf("fork of %s", original.ID), Messages: original.Messages, Events: original.Events,
 		generationChunksDir: original.generationChunksDir,
 	}
-	if err := saveNewFork(child); err != nil {
-		return nil, err
+	if err := saveForkUnderLock(child); err != nil {
+		writer.Release()
+		return nil, nil, err
 	}
-	return child, nil
+	fresh, err := Load(child.ID)
+	if err != nil {
+		writer.Release()
+		return nil, nil, err
+	}
+	return fresh, writer, nil
 }
 
 func saveNewFork(child *Session) error {
@@ -293,6 +313,10 @@ func saveNewFork(child *Session) error {
 		return err
 	}
 	defer writer.Release()
+	return saveForkUnderLock(child)
+}
+
+func saveForkUnderLock(child *Session) error {
 	if UsesGenerationStorage() {
 		if err := prepareSessionForSave(child); err != nil {
 			return err

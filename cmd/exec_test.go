@@ -261,7 +261,9 @@ func TestPersistExecSession(t *testing.T) {
 	sess := engine.NewSessionWithClient(engine.OfflineChatClient(), "offline", "diagnostic", "", nil, false)
 	sess.AddUser("hello")
 	sess.AddAssistant("world")
-	persistExecSession("test-123", sess)
+	if err := persistExecSession(&session.Session{ID: "test-123"}, sess); err != nil {
+		t.Fatal(err)
+	}
 	saved, err := session.Load("test-123")
 	if err != nil || len(saved.Messages) != 2 || len(saved.Events) < 2 {
 		t.Fatalf("save lost transcript or journal: %v, %v", saved, err)

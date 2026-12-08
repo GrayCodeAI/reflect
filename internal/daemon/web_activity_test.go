@@ -23,6 +23,11 @@ import (
 func TestBrowserActivityFoldsSavedEventsAndScopesJobs(t *testing.T) {
 	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
 	log := eventlog.New(nil)
+	board, err := tool.SessionTaskBoard(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	board.Create("Shared task", "private description", "", map[string]any{"checkpoint": "private metadata"})
 	log.AppendGoalChange("retired", true)
 	log.AppendGoalChange("retired", false)
 	log.AppendGoalChange("review the changes", true)
@@ -54,6 +59,7 @@ func TestBrowserActivityFoldsSavedEventsAndScopesJobs(t *testing.T) {
 	}
 	response := browserRequest(s, "GET", path, "private", "", "")
 	var result struct {
+		Tasks     []struct{ Subject string }
 		Goals     []string
 		Reminders []schedule.Item
 		Jobs      []sessionJob
@@ -61,7 +67,7 @@ func TestBrowserActivityFoldsSavedEventsAndScopesJobs(t *testing.T) {
 	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil {
 		t.Fatal(response.Code, response.Body.String())
 	}
-	if len(result.Goals) != 1 || result.Goals[0] != "review the changes" || len(result.Reminders) != 1 || result.Reminders[0].ID != "r" || len(result.Jobs) != 1 || result.Jobs[0].Label != id {
+	if len(result.Tasks) != 1 || result.Tasks[0].Subject != "Shared task" || bytes.Contains(response.Body.Bytes(), []byte("private metadata")) || len(result.Goals) != 1 || result.Goals[0] != "review the changes" || len(result.Reminders) != 1 || result.Reminders[0].ID != "r" || len(result.Jobs) != 1 || result.Jobs[0].Label != id {
 		t.Fatalf("session activity %+v", result)
 	}
 }

@@ -35,7 +35,7 @@ var EssentialModelTools = []string{
 
 // PlanModelTools are model-visible in Plan mode.
 var PlanModelTools = []string{
-	"Read", "LS", "Glob", "Grep", "Bash",
+	"Read", "LS", "Glob", "Grep", "Bash", "RemoteRead", "RemoteList",
 	"WebFetch", "WebSearch", "ToolSearch", "Skill",
 	"AskUserQuestion",
 	"CodeSearch", "CodeGraph", "Impact",
@@ -43,7 +43,7 @@ var PlanModelTools = []string{
 
 // ReviewModelTools are model-visible in Review mode (read-only).
 var ReviewModelTools = []string{
-	"Read", "LS", "Glob", "Grep", "Bash",
+	"Read", "LS", "Glob", "Grep", "Bash", "RemoteRead", "RemoteList",
 	"ToolSearch", "AskUserQuestion",
 	"CodeSearch", "CodeGraph", "Impact",
 	"WebFetch",
