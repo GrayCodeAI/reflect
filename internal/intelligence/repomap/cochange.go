@@ -7,7 +7,6 @@ package repomap
 import (
 	"context"
 	"os/exec"
-	"sort"
 	"strings"
 )
 
@@ -50,42 +49,6 @@ func BuildCoChangeAnalysis(root string, commitLimit int) (*CoChangeAnalysis, err
 	}
 
 	return ca, nil
-}
-
-// RelatedFiles returns files that frequently co-change with the given file,
-// sorted by co-change frequency.
-func (ca *CoChangeAnalysis) RelatedFiles(filePath string, topK int) []string {
-	if ca == nil || ca.cooccurrence == nil {
-		return nil
-	}
-
-	peers := ca.cooccurrence[filePath]
-	if len(peers) == 0 {
-		return nil
-	}
-
-	type scored struct {
-		path  string
-		count int
-	}
-	var candidates []scored
-	for path, count := range peers {
-		candidates = append(candidates, scored{path, count})
-	}
-
-	sort.Slice(candidates, func(i, j int) bool {
-		return candidates[i].count > candidates[j].count
-	})
-
-	if topK > len(candidates) {
-		topK = len(candidates)
-	}
-
-	result := make([]string, topK)
-	for i := 0; i < topK; i++ {
-		result[i] = candidates[i].path
-	}
-	return result
 }
 
 func (ca *CoChangeAnalysis) record(a, b string) {

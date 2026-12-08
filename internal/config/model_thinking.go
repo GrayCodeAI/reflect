@@ -55,27 +55,6 @@ func SetModelThinking(modelID string, enabled bool) error {
 	return SaveGlobal(s)
 }
 
-// ClearModelThinking removes a per-model thinking preference so the provider
-// default / global fallback applies again.
-func ClearModelThinking(modelID string) error {
-	modelID = strings.TrimSpace(modelID)
-	if modelID == "" {
-		return nil
-	}
-	s := LoadGlobalSettings()
-	if len(s.ModelThinking) == 0 {
-		return nil
-	}
-	delete(s.ModelThinking, modelID)
-	if alt := alternateModelThinkingKey(modelID); alt != "" {
-		delete(s.ModelThinking, alt)
-	}
-	if len(s.ModelThinking) == 0 {
-		s.ModelThinking = nil
-	}
-	return SaveGlobal(s)
-}
-
 // ModelCapabilitySupportsThinking reports whether catalog capability tags include reasoning/thinking.
 func ModelCapabilitySupportsThinking(capabilities []string) bool {
 	for _, capability := range capabilities {

@@ -1,9 +1,7 @@
 package workflow
 
 import (
-	"context"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -85,86 +83,6 @@ func (dr *DiffReporter) GenerateReport(modifiedFiles map[string]string) *Workspa
 	}
 
 	return report
-}
-
-// GenerateFromGit builds a WorkspaceDiffReport by running git diff commands in the project directory.
-func (dr *DiffReporter) GenerateFromGit() (*WorkspaceDiffReport, error) {
-	dr.mu.Lock()
-	defer dr.mu.Unlock()
-
-	report := &WorkspaceDiffReport{
-		Files:       []FileDiffReport{},
-		GeneratedAt: time.Now(),
-	}
-
-	// Get diff stat for overview
-	statOut, err := dr.runGit("diff", "--stat", "HEAD")
-	if err != nil {
-		// Try without HEAD (for initial commits or unstaged changes)
-		statOut, err = dr.runGit("diff", "--stat")
-		if err != nil {
-			return nil, fmt.Errorf("git diff --stat failed: %w", err)
-		}
-	}
-
-	// Get full diff for detailed analysis
-	diffOut, err := dr.runGit("diff", "HEAD")
-	if err != nil {
-		diffOut, err = dr.runGit("diff")
-		if err != nil {
-			return nil, fmt.Errorf("git diff failed: %w", err)
-		}
-	}
-
-	// Also check for staged changes
-	stagedDiff, _ := dr.runGit("diff", "--cached")
-	if stagedDiff != "" {
-		if diffOut != "" {
-			diffOut = diffOut + "\n" + stagedDiff
-		} else {
-			diffOut = stagedDiff
-		}
-	}
-
-	// Also check for untracked files
-	untrackedOut, _ := dr.runGit("ls-files", "--others", "--exclude-standard")
-
-	// Parse the stat output for file-level stats
-	if statOut != "" {
-		dr.parseStatOutput(report, statOut)
-	}
-
-	// Parse the full diff for detailed file reports
-	if diffOut != "" {
-		dr.parseDiffOutput(report, diffOut)
-	}
-
-	// Add untracked files as new
-	if untrackedOut != "" {
-		dr.addUntrackedFiles(report, untrackedOut)
-	}
-
-	// Recalculate totals from individual file reports
-	report.TotalAdditions = 0
-	report.TotalDeletions = 0
-	report.FilesAdded = 0
-	report.FilesModified = 0
-	report.FilesDeleted = 0
-
-	for _, f := range report.Files {
-		report.TotalAdditions += f.Additions
-		report.TotalDeletions += f.Deletions
-		switch f.Status {
-		case "added":
-			report.FilesAdded++
-		case "modified":
-			report.FilesModified++
-		case "deleted":
-			report.FilesDeleted++
-		}
-	}
-
-	return report, nil
 }
 
 // FormatAsMarkdown renders the report as a markdown document suitable for PR descriptions.
@@ -493,110 +411,6 @@ func (dr *DiffReporter) analyzeFileDiff(path, diff string) FileDiffReport {
 	report.Summary = generateReportSummary(path, addedLines, removedLines)
 
 	return report
-}
-
-// parseDiffOutput parses a full git diff output and populates the report.
-func (dr *DiffReporter) parseDiffOutput(report *WorkspaceDiffReport, diffOutput string) {
-	// Split into per-file diffs
-	fileDiffs := splitIntoDiffs(diffOutput)
-
-	// Build a lookup of existing files in the report (from stat parsing)
-	existingFiles := make(map[string]int)
-	for i, f := range report.Files {
-		existingFiles[f.Path] = i
-	}
-
-	for path, diff := range fileDiffs {
-		fileReport := dr.analyzeFileDiff(path, diff)
-
-		if idx, exists := existingFiles[path]; exists {
-			// Update existing entry with detailed info
-			report.Files[idx] = fileReport
-		} else {
-			report.Files = append(report.Files, fileReport)
-		}
-	}
-}
-
-// parseStatOutput parses git diff --stat output to populate initial file entries.
-func (dr *DiffReporter) parseStatOutput(report *WorkspaceDiffReport, statOutput string) {
-	lines := strings.Split(strings.TrimSpace(statOutput), "\n")
-
-	// The last line of stat output is the summary, skip it
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		// Skip summary line (e.g., "3 files changed, 10 insertions(+), 5 deletions(-)")
-		if strings.Contains(line, "files changed") || strings.Contains(line, "file changed") {
-			continue
-		}
-
-		// Format: "path/to/file | 5 ++-"
-		parts := strings.SplitN(line, "|", 2)
-		if len(parts) != 2 {
-			continue
-		}
-
-		filePath := strings.TrimSpace(parts[0])
-		if filePath == "" {
-			continue
-		}
-
-		// Parse the stat section for additions/deletions count
-		statPart := strings.TrimSpace(parts[1])
-		adds, dels := parseStatCounts(statPart)
-
-		fileReport := FileDiffReport{
-			Path:       filePath,
-			Status:     "modified",
-			Additions:  adds,
-			Deletions:  dels,
-			KeyChanges: []string{},
-		}
-
-		report.Files = append(report.Files, fileReport)
-	}
-}
-
-// addUntrackedFiles adds untracked files to the report as new additions.
-func (dr *DiffReporter) addUntrackedFiles(report *WorkspaceDiffReport, untrackedOutput string) {
-	lines := strings.Split(strings.TrimSpace(untrackedOutput), "\n")
-
-	// Check existing paths in the report
-	existingPaths := make(map[string]bool)
-	for _, f := range report.Files {
-		existingPaths[f.Path] = true
-	}
-
-	for _, line := range lines {
-		path := strings.TrimSpace(line)
-		if path == "" {
-			continue
-		}
-		if existingPaths[path] {
-			continue
-		}
-
-		report.Files = append(report.Files, FileDiffReport{
-			Path:       path,
-			Status:     "added",
-			Summary:    "New untracked file",
-			KeyChanges: []string{},
-		})
-	}
-}
-
-// runGit executes a git command in the project directory and returns output.
-func (dr *DiffReporter) runGit(args ...string) (string, error) {
-	cmd := exec.CommandContext(context.Background(), "git", args...) // #nosec G204 -- fixed git executable
-	cmd.Dir = dr.ProjectDir
-	out, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(out)), nil
 }
 
 // splitIntoDiffs splits a full unified diff into per-file sections.

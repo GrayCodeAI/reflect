@@ -435,14 +435,6 @@ func (r *TaskRunner) Start(ctx context.Context) {
 	}()
 }
 
-// RunErr returns the error from the background Run invocation, or nil if the
-// runner has not finished or Run completed successfully.
-func (r *TaskRunner) RunErr() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.runErr
-}
-
 // Stop cancels a background run. Idempotent; safe when never started.
 func (r *TaskRunner) Stop() {
 	r.mu.Lock()

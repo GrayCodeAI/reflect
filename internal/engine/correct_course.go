@@ -1,27 +1,5 @@
 package engine
 
-// FailureLayer identifies where a problem originated.
-type FailureLayer int
-
-const (
-	LayerIntent         FailureLayer = iota // user's request was unclear/wrong
-	LayerSpec                               // spec/plan was flawed
-	LayerImplementation                     // code is wrong but spec was right
-)
-
-func (l FailureLayer) String() string {
-	switch l {
-	case LayerIntent:
-		return "intent"
-	case LayerSpec:
-		return "spec"
-	case LayerImplementation:
-		return "implementation"
-	default:
-		return "unknown"
-	}
-}
-
 // CorrectCoursePrompt generates a prompt to diagnose where things went wrong.
 func CorrectCoursePrompt(originalIntent, currentState, problem string) string {
 	return `Something went wrong. Diagnose which layer the failure came from.

@@ -160,13 +160,6 @@ func (p *BackgroundAgentPool) AllResults() []BackgroundResult {
 	return out
 }
 
-// ClearResults clears all collected results to free memory.
-func (p *BackgroundAgentPool) ClearResults() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.results = nil
-}
-
 // FormatResults formats background results for injection into the agent context.
 func FormatResults(results []BackgroundResult) string {
 	if len(results) == 0 {

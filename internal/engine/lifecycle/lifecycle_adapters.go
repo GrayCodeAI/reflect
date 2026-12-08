@@ -2,7 +2,6 @@ package lifecycle
 
 import (
 	"fmt"
-	"log/slog"
 
 	"github.com/GrayCodeAI/reflect/internal/intelligence/memory"
 )
@@ -48,49 +47,4 @@ type SkillDistillerAdapter struct {
 	Chat   func(prompt string) (string, error)
 	Store  func(skill *memory.DistilledSkill) error
 	Search func(query string) ([]*memory.DistilledSkill, error)
-}
-
-func (a *SkillDistillerAdapter) Distill(goal string, steps []string, outcome string) error {
-	if a.SD == nil {
-		return fmt.Errorf("skill distiller: not configured")
-	}
-	if a.Chat == nil {
-		return fmt.Errorf("skill distiller: chat function is not configured")
-	}
-	if a.Store == nil {
-		return fmt.Errorf("skill distiller: store function is not configured")
-	}
-	response, err := a.Chat(a.SD.BuildSkillPrompt(goal, steps, nil, outcome))
-	if err != nil {
-		return fmt.Errorf("skill distiller: extract skill: %w", err)
-	}
-	skill, err := a.SD.ParseSkill(response)
-	if err != nil {
-		return fmt.Errorf("skill distiller: parse skill: %w", err)
-	}
-	if err := a.Store(skill); err != nil {
-		return fmt.Errorf("skill distiller: persist skill: %w", err)
-	}
-	return nil
-}
-
-func (a *SkillDistillerAdapter) Retrieve(query string) []string {
-	if a == nil || a.Search == nil {
-		return nil
-	}
-	skills, err := a.Search(query)
-	if err != nil {
-		// The interface cannot surface errors, so log them: "not configured"
-		// (nil Search) and "search failed" must not look identical.
-		slog.Warn("skill distiller: retrieve failed", "error", err)
-		return nil
-	}
-	out := make([]string, 0, len(skills))
-	for _, skill := range skills {
-		if skill == nil {
-			continue
-		}
-		out = append(out, skill.Name+": "+skill.Description)
-	}
-	return out
 }

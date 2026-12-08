@@ -54,43 +54,6 @@ type CredentialResolveResult struct {
 	ProbeDisambiguationUsed bool
 }
 
-// ResolveCredential validates format and lists all providers from relay registry.
-func ResolveCredential(ctx context.Context, secret string) CredentialResolveResult {
-	engine, err := newRelayEngine()
-	if err != nil {
-		return CredentialResolveResult{FormatError: err.Error()}
-	}
-	res := engine.ResolveCredential(ctx, secret)
-	out := CredentialResolveResult{
-		FormatOK:                res.FormatOK,
-		FormatError:             res.FormatError,
-		ProbeDisambiguationUsed: res.ProbeDisambiguationUsed,
-		Providers:               make([]CredentialProviderOption, len(res.Providers)),
-	}
-	for i, p := range res.Providers {
-		out.Providers[i] = CredentialProviderOption{
-			ProviderID:   p.ProviderID,
-			DeploymentID: p.DeploymentID,
-			EnvVar:       p.EnvVar,
-			DisplayName:  p.DisplayName,
-			Inferred:     false,
-			RequiresKey:  p.RequiresKey,
-			Rank:         p.Rank,
-		}
-	}
-	return out
-}
-
-// InferenceFromOption converts a provider picker row to persistence metadata.
-func InferenceFromOption(opt CredentialProviderOption) CredentialInference {
-	return CredentialInference{
-		ProviderID:   opt.ProviderID,
-		DeploymentID: opt.DeploymentID,
-		EnvVar:       opt.EnvVar,
-		DisplayName:  opt.DisplayName,
-	}
-}
-
 // SaveCredential validates, probes, and stores via relay keychain.
 func SaveCredential(ctx context.Context, inference CredentialInference, secret string) error {
 	engine, err := newRelayEngine()
@@ -241,21 +204,6 @@ func FormatConfigProviderError(providerID string, err error) string {
 		return ""
 	}
 	return gateway.FormatSetupError(providerID, err)
-}
-
-// InferCredentialsFromAPIKey is deprecated; select gateway first, then paste the key.
-func InferCredentialsFromAPIKey(ctx context.Context, secret string) []CredentialInference {
-	in := ResolveCredential(ctx, secret).Providers
-	out := make([]CredentialInference, len(in))
-	for i, c := range in {
-		out[i] = CredentialInference{
-			ProviderID:   c.ProviderID,
-			DeploymentID: c.DeploymentID,
-			EnvVar:       c.EnvVar,
-			DisplayName:  c.DisplayName,
-		}
-	}
-	return out
 }
 
 func engineCredentialProvider(providers []gateway.CredentialProvider, target string) (gateway.CredentialProvider, bool) {

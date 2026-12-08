@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
-	"time"
 )
 
 // AutoThemeConfig holds auto-theme settings.
@@ -84,28 +83,6 @@ func readPortalSetting() string {
 		// Could use dbus to query org.freedesktop.portal.Settings
 	}
 	return ""
-}
-
-// WatchOSTheme monitors for OS appearance changes and invokes cb with the
-// detected theme ("dark"/"light") on each poll tick. It runs until ctx is
-// cancelled; the ticker is stopped and the goroutine exits on cancellation,
-// so callers can start and stop the watcher without leaking the ticker.
-func WatchOSTheme(ctx context.Context, cb func(theme string)) {
-	ticker := time.NewTicker(5 * time.Second)
-	go func() {
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				current := DetectOSTheme()
-				if current != "" && cb != nil {
-					cb(current)
-				}
-			}
-		}
-	}()
 }
 
 // ApplyThemePreference decides which theme to apply based on the preference.

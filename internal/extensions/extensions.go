@@ -86,31 +86,3 @@ func RunCommand(ctx context.Context, ext Manifest, cmd Command, args []string) (
 	}
 	return string(out), nil
 }
-
-// FindCommand looks up an extension command by name.
-func FindCommand(name string) (Manifest, Command, bool) {
-	exts, err := Load()
-	if err != nil {
-		return Manifest{}, Command{}, false
-	}
-	for _, e := range exts {
-		for _, c := range e.Commands {
-			if c.Name == name {
-				return e, c, true
-			}
-		}
-	}
-	return Manifest{}, Command{}, false
-}
-
-// ListCommandNames returns all extension command names.
-func ListCommandNames() []string {
-	exts, _ := Load()
-	var out []string
-	for _, e := range exts {
-		for _, c := range e.Commands {
-			out = append(out, c.Name)
-		}
-	}
-	return out
-}

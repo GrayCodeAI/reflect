@@ -209,16 +209,6 @@ func (g *ImportGraph) ImpactSet(files []string, maxDepth int) []string {
 	return result
 }
 
-// Edges returns the forward edge map (file -> imports). Useful for inspection.
-func (g *ImportGraph) Edges() map[string][]string {
-	return g.edges
-}
-
-// Reverse returns the reverse edge map (file -> dependents). Useful for inspection.
-func (g *ImportGraph) Reverse() map[string][]string {
-	return g.reverse
-}
-
 // ── BFS traversal ──
 
 func (g *ImportGraph) bfs(start string, maxDepth int, adj map[string][]string) []string {

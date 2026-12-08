@@ -9,7 +9,6 @@ package zstdz
 import (
 	"encoding/binary"
 	"fmt"
-	"io"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -179,36 +178,6 @@ type FrameReflect interface {
 	Close()
 }
 
-// klauspostFrameReflect is the default synchronous reflect using klauspost/compress.
-type klauspostFrameReflect struct {
-	dec *zstd.Decoder
-}
-
-func (d *klauspostFrameReflect) Decode(source []byte, frames []FrameRange) <-chan []byte {
-	ch := make(chan []byte, len(frames))
-	go func() {
-		defer close(ch)
-		for _, fr := range frames {
-			out, err := d.dec.DecodeAll(source[fr.Start:fr.End], nil)
-			if err != nil {
-				continue // skip corrupt frame
-			}
-			ch <- out
-		}
-	}()
-	return ch
-}
-
-func (d *klauspostFrameReflect) Close() {
-	d.dec.Close()
-}
-
-// NewFrameReflect creates a synchronous multi-frame reflect.
-func NewFrameReflect() FrameReflect {
-	dec, _ := zstd.NewReader(nil)
-	return &klauspostFrameReflect{dec: dec}
-}
-
 // DecompressPrefix recovers available plaintext from a structurally incomplete
 // final frame, using Zstandard's flush mode. Ported from DSH's
 // decompressZstdPrefix. Returns partial plaintext without requiring a
@@ -229,25 +198,4 @@ func DecompressPrefix(input []byte) ([]byte, error) {
 		return nil, fmt.Errorf("zstd decompress prefix: %w", err)
 	}
 	return out, nil
-}
-
-// ReadFirstFrame reads only the first newline-terminated frame's plaintext
-// without loading the whole file. Used for header-only reads.
-func ReadFirstFrame(r io.Reader) (string, error) {
-	dec, err := zstd.NewReader(r)
-	if err != nil {
-		return "", fmt.Errorf("zstd decode: %w", err)
-	}
-	defer dec.Close()
-	out, err := io.ReadAll(dec)
-	if err != nil {
-		return "", err
-	}
-	// Return only the first line
-	for i, b := range out {
-		if b == '\n' {
-			return string(out[:i]), nil
-		}
-	}
-	return string(out), nil
 }

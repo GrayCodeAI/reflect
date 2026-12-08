@@ -60,15 +60,6 @@ func ShouldColor() bool {
 	return stdoutIsTerminal()
 }
 
-// ShouldUnicode returns true when Unicode box-drawing and glyphs are
-// appropriate for stdout. Same gates as ShouldColor but also requires a TTY.
-func ShouldUnicode() bool {
-	if !ShouldColor() {
-		return false
-	}
-	return stdoutIsTerminal()
-}
-
 // TermSize returns the terminal dimensions for the given stream, falling back
 // to sensible defaults when not a terminal.
 func TermSize() (width, height int) {

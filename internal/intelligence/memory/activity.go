@@ -15,14 +15,6 @@ type ActivityTracker struct {
 	nudgeAfter   time.Duration
 }
 
-// NewActivityTracker creates a tracker that nudges after the given duration of inactivity.
-func NewActivityTracker(nudgeAfter time.Duration) *ActivityTracker {
-	if nudgeAfter <= 0 {
-		nudgeAfter = 10 * time.Minute
-	}
-	return &ActivityTracker{nudgeAfter: nudgeAfter}
-}
-
 // RecordSave records that a memory save just occurred.
 func (a *ActivityTracker) RecordSave() {
 	a.mu.Lock()

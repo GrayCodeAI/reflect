@@ -1,13 +1,5 @@
 package spec
 
-import (
-	"fmt"
-	"os"
-	"path/filepath"
-
-	"gopkg.in/yaml.v3"
-)
-
 // Artifact defines a single document in the spec-driven development DAG.
 type Artifact struct {
 	ID          string   `yaml:"id"`
@@ -78,43 +70,6 @@ var DefaultSchema = Schema{
 		Tracks:      "tasks.md",
 		Instruction: "Read context files, work through pending tasks, mark complete as you go.\nPause if you hit blockers or need clarification.",
 	},
-}
-
-// LoadSchema reads a schema YAML file from disk.
-func LoadSchema(path string) (*Schema, error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- schema path supplied by trusted internal caller (built-in or config-referenced schema file)
-	if err != nil {
-		return nil, fmt.Errorf("read schema %s: %w", path, err)
-	}
-	var s Schema
-	if err := yaml.Unmarshal(data, &s); err != nil {
-		return nil, fmt.Errorf("parse schema %s: %w", path, err)
-	}
-	if s.Name == "" {
-		return nil, fmt.Errorf("schema %s: name is required", path)
-	}
-	if len(s.Artifacts) == 0 {
-		return nil, fmt.Errorf("schema %s: at least one artifact is required", path)
-	}
-	return &s, nil
-}
-
-// FindSchema searches well-known paths for a schema by name.
-// Resolution order: project overrides, then built-in defaults.
-func FindSchema(name string) (*Schema, error) {
-	if name == "" || name == "spec-driven" {
-		s := DefaultSchema
-		return &s, nil
-	}
-	cwd, err := os.Getwd()
-	if err == nil {
-		projDir := filepath.Join(cwd, ".reflect", "spec-schemas")
-		path := filepath.Join(projDir, name+".yaml")
-		if _, err := os.Stat(path); err == nil {
-			return LoadSchema(path)
-		}
-	}
-	return nil, fmt.Errorf("schema %q not found", name)
 }
 
 // ArtifactByID returns the artifact with the given ID, or nil.

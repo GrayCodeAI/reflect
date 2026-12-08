@@ -33,9 +33,6 @@ func New(dir string) *Cache {
 	return &Cache{dir: dir}
 }
 
-// Dir returns the cache root.
-func (c *Cache) Dir() string { return c.dir }
-
 // Fingerprint folds configuration (including secrets) into a non-reversible
 // digest so changing credentials invalidates entries without leaking them.
 func Fingerprint(secrets ...string) string {

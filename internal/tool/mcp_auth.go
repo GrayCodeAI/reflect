@@ -27,8 +27,6 @@ type MCPAuthManager struct {
 
 var globalMCPAuthManager = &MCPAuthManager{states: make(map[string]*MCPAuthState)}
 
-func GetMCPAuthManager() *MCPAuthManager { return globalMCPAuthManager }
-
 func (m *MCPAuthManager) GetState(serverName string) (*MCPAuthState, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

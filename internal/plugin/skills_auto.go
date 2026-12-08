@@ -278,11 +278,6 @@ func ResolveChainConflicts(candidate SmartSkill, active map[string]SmartSkill) [
 	return conflicts
 }
 
-// SuggestChainSkills returns skill names that should be suggested based on chain declarations.
-func SuggestChainSkills(skill SmartSkill) (after []string, enhances []string) {
-	return skill.Chain.Before, skill.Chain.Enhances
-}
-
 // MatchSkillsByPath returns skills whose Paths glob patterns match activePath.
 func MatchSkillsByPath(skills []SmartSkill, activePath string) []SmartSkill {
 	var matched []SmartSkill

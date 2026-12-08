@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -98,20 +97,10 @@ func (ClarifyTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 
 type SpecClarifyTool struct{}
 
-func (SpecClarifyTool) Name() string { return "SpecClarify" }
-
 // SpecClarifyInput is the typed input for SpecClarifyTool.
 type SpecClarifyInput struct {
 	Phase       string `json:"phase"`
 	AutoResolve bool   `json:"auto_resolve"`
-}
-
-func (SpecClarifyTool) Aliases() []string {
-	return []string{"spec_clarify_phase", "spec:clarify_phase"}
-}
-
-func (SpecClarifyTool) Description() string {
-	return "Resolve ambiguities before advancing to the next spec phase. Analyzes proposal/spec for unclear requirements, missing context, and unstated assumptions. Returns targeted questions that must be answered before proceeding."
 }
 
 // Schema returns the typed input schema. Parameters() delegates to it so the
@@ -141,87 +130,6 @@ type ClarifyQuestion struct {
 	Context  string `json:"context"`
 	Answer   string `json:"answer,omitempty"`
 	Resolved bool   `json:"resolved"`
-}
-
-func (SpecClarifyTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
-	p, err := DecodeInput[SpecClarifyInput]("SpecClarify", input)
-	if err != nil {
-		return "", err
-	}
-
-	dir, err := specDir(ctx)
-	if err != nil {
-		return "", err
-	}
-
-	content := ""
-	switch p.Phase {
-	case "proposal":
-		content = readFileStr(filepath.Join(dir, "proposal.md"))
-	case "spec":
-		content = readFileStr(filepath.Join(dir, "spec.md"))
-	case "design":
-		content = readFileStr(filepath.Join(dir, "design.md"))
-	case "plan":
-		content = readFileStr(filepath.Join(dir, "plan.md"))
-	case "tasks":
-		content = readFileStr(filepath.Join(dir, "tasks.md"))
-	}
-
-	if content == "" {
-		return fmt.Sprintf("No %s content found. Write the artifact first.", p.Phase), nil
-	}
-
-	questions := analyzeAmbiguity(p.Phase, content)
-
-	if p.AutoResolve {
-		for i := range questions {
-			if answer := attemptResolution(questions[i], dir); answer != "" {
-				questions[i].Answer = answer
-				questions[i].Resolved = true
-			}
-		}
-	}
-
-	unresolved := 0
-	for _, q := range questions {
-		if !q.Resolved {
-			unresolved++
-		}
-	}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "## Clarify Phase: %s\n\n", titleCaser.String(p.Phase))
-	fmt.Fprintf(&b, "**%d questions found, %d unresolved**\n\n", len(questions), unresolved)
-
-	if unresolved > 0 {
-		b.WriteString("### Questions to Resolve\n\n")
-		n := 0
-		for _, q := range questions {
-			if q.Resolved {
-				continue
-			}
-			n++
-			fmt.Fprintf(&b, "%d. **%s**: %s\n", n, q.Category, q.Question)
-			if q.Context != "" {
-				fmt.Fprintf(&b, "   - Context: %s\n", q.Context)
-			}
-		}
-		b.WriteString("\n")
-	}
-
-	if unresolved == 0 && len(questions) > 0 {
-		b.WriteString("All questions resolved. Safe to advance.\n\n")
-	} else if len(questions) == 0 {
-		b.WriteString("No ambiguities detected. Safe to advance.\n\n")
-	}
-
-	clarifyPath := filepath.Join(dir, ".clarify.json")
-	if data, err := json.MarshalIndent(questions, "", "  "); err == nil {
-		_ = os.WriteFile(clarifyPath, data, 0o600)
-	}
-
-	return strings.TrimSpace(b.String()), nil
 }
 
 func analyzeAmbiguity(phase, content string) []ClarifyQuestion {
@@ -331,16 +239,6 @@ func analyzeAmbiguity(phase, content string) []ClarifyQuestion {
 	}
 
 	return questions
-}
-
-func attemptResolution(q ClarifyQuestion, dir string) string {
-	if q.Category == "Scope" {
-		return ""
-	}
-	if q.Category == "Success Criteria" {
-		return ""
-	}
-	return ""
 }
 
 func extractContext(content, match string) string {

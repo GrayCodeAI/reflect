@@ -747,64 +747,6 @@ func (cg *CodeGraph) BuildContext(query string, maxNodes int) (string, error) {
 	return b.String(), nil
 }
 
-// ResolveRefs resolves unresolved references to build call graph edges.
-func (cg *CodeGraph) ResolveRefs() error {
-	cg.mu.Lock()
-	defer cg.mu.Unlock()
-
-	rows, err := cg.db.QueryContext(context.Background(), `SELECT id, from_node_id, reference_name, reference_kind, line, file_path, language FROM unresolved_refs`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close() //nolint:errcheck // deferred Close on read-only rows is cleanup-only
-
-	type ref struct {
-		id       int
-		fromID   string
-		name     string
-		kind     string
-		line     int
-		filePath string
-		lang     string
-	}
-
-	var refs []ref
-	for rows.Next() {
-		var r ref
-		_ = rows.Scan(&r.id, &r.fromID, &r.name, &r.kind, &r.line, &r.filePath, &r.lang)
-		refs = append(refs, r)
-	}
-
-	resolved := 0
-	for _, r := range refs {
-		// Try to find target by name
-		var targetID string
-		err := cg.db.QueryRowContext(
-			context.Background(),
-			`SELECT id FROM nodes WHERE name = ? OR qualified_name LIKE ? LIMIT 1`,
-			r.name, "%"+r.name,
-		).Scan(&targetID)
-		if err != nil {
-			continue
-		}
-
-		// Create edge
-		_, err = cg.db.ExecContext(
-			context.Background(),
-			`INSERT INTO edges (source, target, kind, line) VALUES (?, ?, ?, ?)`,
-			r.fromID, targetID, r.kind, r.line,
-		)
-		if err == nil {
-			resolved++
-		}
-	}
-
-	// Clean up resolved refs
-	_, _ = cg.db.ExecContext(context.Background(), `DELETE FROM unresolved_refs`)
-
-	return nil
-}
-
 // Stats returns graph statistics.
 func (cg *CodeGraph) Stats() (map[string]interface{}, error) {
 	cg.mu.RLock()

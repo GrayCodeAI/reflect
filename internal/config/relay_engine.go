@@ -18,8 +18,6 @@ func newRelayEngine() (*gateway.Gateway, error) {
 	return gateway.New(context.Background(), globalCustomProviders())
 }
 
-func NewRelayEngine() (*gateway.Gateway, error) { return newRelayEngine() }
-
 // NewRelayEngineForSettings composes a fresh gateway for one effective
 // Reflect settings snapshot. It performs no package-global registration and does
 // not mutate provider environment variables.
@@ -61,13 +59,6 @@ func CredentialStorageStatus(ctx context.Context) gateway.CredentialStorageRepor
 // EnginePreflightReport runs preflight against the default gateway.
 func EnginePreflightReport(ctx context.Context) EnginePreflight {
 	return codingPreflight(ctx, nil, EnginePreflightOptions{})
-}
-
-// EnginePreflightReportWithOptions runs preflight against the default
-// gateway with explicit options. Kept for callers that need VerifyLive
-// or other non-default preflight checks.
-func EnginePreflightReportWithOptions(ctx context.Context, opts EnginePreflightOptions) EnginePreflight {
-	return codingPreflight(ctx, nil, opts)
 }
 
 // EnginePreflightReportWithSettings runs preflight against one invocation's

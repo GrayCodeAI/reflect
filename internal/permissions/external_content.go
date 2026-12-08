@@ -79,20 +79,6 @@ func WrapWebContent(content string, source ContentSource) string {
 	})
 }
 
-func DetectSuspiciousPatterns(content string) []string {
-	var matches []string
-	for _, p := range injectionPatterns {
-		if p.MatchString(content) {
-			matches = append(matches, p.String())
-		}
-	}
-	return matches
-}
-
-func IsSuspicious(content string) bool {
-	return len(DetectSuspiciousPatterns(content)) > 0
-}
-
 func sanitizeMarkers(content string) string {
 	content = strings.ReplaceAll(content, externalContentStart, "[[MARKER_SANITIZED]]")
 	content = strings.ReplaceAll(content, externalContentEnd, "[[END_MARKER_SANITIZED]]")

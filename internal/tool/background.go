@@ -120,27 +120,6 @@ func (m *BackgroundAgentManager) Kill(id string) error {
 	return m.reg.Kill(id)
 }
 
-// FormatResults returns a human-readable summary of background results
-// suitable for injection into the conversation.
-func FormatResults(results []*BackgroundResult) string {
-	if len(results) == 0 {
-		return ""
-	}
-	out := fmt.Sprintf("[Background sub-agent results: %d completed]\n\n", len(results))
-	for _, r := range results {
-		if r.Err != nil {
-			out += fmt.Sprintf("--- Agent %s (error) ---\n%s\n\n", r.ID, r.Err.Error())
-		} else {
-			summary := r.Output
-			if len(summary) > 500 {
-				summary = summary[:500] + "...(truncated)"
-			}
-			out += fmt.Sprintf("--- Agent %s ---\n%s\n\n", r.ID, summary)
-		}
-	}
-	return out
-}
-
 func tasksToResults(tasks []*taskruntime.Task) []*BackgroundResult {
 	out := make([]*BackgroundResult, 0, len(tasks))
 	for _, t := range tasks {

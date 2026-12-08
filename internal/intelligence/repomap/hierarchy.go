@@ -95,50 +95,6 @@ func (h *HierarchicalSummary) FormatLevel1(maxTokens int) string {
 	return b.String()
 }
 
-// FormatLevel2 returns the package-level summary (files + exported symbols).
-func (h *HierarchicalSummary) FormatLevel2(pkgPath string, maxTokens int) string {
-	for _, pkg := range h.Packages {
-		if pkg.Path == pkgPath {
-			var b strings.Builder
-			tokens := 0
-			for _, f := range pkg.Files {
-				line := "  " + filepath.Base(f.Path)
-				if len(f.Functions) > 0 {
-					line += ": " + strings.Join(f.Functions, ", ")
-				}
-				line += "\n"
-				est := len(strings.Fields(line))
-				if maxTokens > 0 && tokens+est > maxTokens {
-					break
-				}
-				b.WriteString(line)
-				tokens += est
-			}
-			return b.String()
-		}
-	}
-	return ""
-}
-
-// FormatLevel3 returns a file-level summary (full function signatures).
-func (h *HierarchicalSummary) FormatLevel3(filePath string) string {
-	for _, pkg := range h.Packages {
-		for _, f := range pkg.Files {
-			if f.Path == filePath || strings.HasSuffix(f.Path, filePath) {
-				var b strings.Builder
-				for _, fn := range f.Functions {
-					b.WriteString(fn + "\n")
-				}
-				for _, t := range f.Types {
-					b.WriteString("type " + t + "\n")
-				}
-				return b.String()
-			}
-		}
-	}
-	return ""
-}
-
 func summarizeFile(path string) FileSummary {
 	data, err := os.ReadFile(path) // #nosec G304 -- path is a repo file discovered while scanning the repo being analyzed by this dev CLI
 	if err != nil {

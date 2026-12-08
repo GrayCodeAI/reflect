@@ -24,22 +24,6 @@ func StartToolSpan(ctx context.Context, t *Tracer, toolName, toolID string) (con
 	return ctx, span
 }
 
-// StartCompactSpan creates a span for a compaction operation.
-func StartCompactSpan(ctx context.Context, t *Tracer, strategy string, tokensBefore int) (context.Context, *Span) {
-	ctx, span := t.StartSpan(ctx, "compact."+strategy)
-	span.SetTag("compact.strategy", strategy)
-	span.SetTag("compact.tokens_before", itoa(tokensBefore))
-	return ctx, span
-}
-
-// StartAPICallSpan creates a span for an LLM API call.
-func StartAPICallSpan(ctx context.Context, t *Tracer, provider, model string) (context.Context, *Span) {
-	ctx, span := t.StartSpan(ctx, "api.chat")
-	span.SetTag("api.provider", provider)
-	span.SetTag("api.model", model)
-	return ctx, span
-}
-
 // StartSessionSpan creates a span for a full session.
 func StartSessionSpan(ctx context.Context, t *Tracer, sessionID string) (context.Context, *Span) {
 	ctx, span := t.StartSpan(ctx, "session")

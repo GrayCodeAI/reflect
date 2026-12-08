@@ -84,25 +84,6 @@ func Install() {
 	installed = true
 }
 
-// Recover is intended to be deferred in the goroutine you want crash-diagnosed.
-//
-//	defer crash.Recover()
-//
-// On panic it captures the value + stack, writes a report, and re-panics so the
-// original behavior is preserved. If the report cannot be written the panic is
-// still re-raised. Calling Recover when there is no panic is a no-op.
-func Recover() {
-	if r := recover(); r != nil {
-		stack := CaptureGoroutines()
-		if _, err := WriteReport(r, stack); err != nil {
-			// Last-ditch: surface the failure on stderr so diagnostics are
-			// still visible even if the report itself failed.
-			fmt.Fprintf(os.Stderr, "crash: failed to write report: %v\n", err)
-		}
-		panic(r)
-	}
-}
-
 // reportDir returns the directory for crash reports, creating it if needed.
 func reportDir() (string, error) {
 	base := storage.StateDir()

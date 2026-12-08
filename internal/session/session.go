@@ -1051,22 +1051,6 @@ func LoadLatest() (*Session, error) {
 	return Load(entries[0].ID)
 }
 
-// MigrateToJSONL converts a legacy JSON session to JSONL format.
-func MigrateToJSONL(id string) error {
-	if err := ValidateID(id); err != nil {
-		return err
-	}
-	s, err := loadLegacyJSON(id)
-	if err != nil {
-		return err
-	}
-	s.ID = id
-	if err := prepareSessionForSave(s); err != nil {
-		return err
-	}
-	return writeJSONLSession(s, sessionsDir(), false)
-}
-
 // JsonlCompression selects the physical encoding for JSONL session artifacts.
 // Ported from DSH's session-persistence-jsonl/src/format.ts.
 type JsonlCompression string
@@ -1210,20 +1194,8 @@ func (s *SessionLogScanner) Header() map[string]any { return s.meta }
 // Messages returns the parsed messages (non-event lines).
 func (s *SessionLogScanner) Messages() []Message { return s.messages }
 
-// Events returns the parsed events (version-1 event lines).
-func (s *SessionLogScanner) Events() []eventlog.WireEvent { return s.events }
-
-// CommittedBytes returns the byte offset safe to append at (last complete record).
-func (s *SessionLogScanner) CommittedBytes() int64 { return s.committedBytes }
-
 // Error returns any corruption error encountered during scanning.
 func (s *SessionLogScanner) Error() error { return s.issue }
-
-// Remaining reads and returns all bytes after the scanner's position.
-func (s *SessionLogScanner) Remaining() []byte {
-	data, _ := io.ReadAll(s.reader)
-	return data
-}
 
 // Scan processes the next available data from the file. It reads the header
 // line, then all message lines and event lines until EOF or corruption.

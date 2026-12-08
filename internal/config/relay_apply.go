@@ -32,23 +32,6 @@ func ApplyRelayCredentialsForProvider(ctx context.Context, providerID string) (*
 	return &ApplyCredentialsResult{Catalog: snapshot}, nil
 }
 
-// ApplyRelayCredentials refreshes all configured providers and writes
-// sanitized deployment routing.
-func ApplyRelayCredentials(ctx context.Context) (*ApplyCredentialsResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
-	engine, err := newRelayEngine()
-	if err != nil {
-		return nil, err
-	}
-	snapshot, err := engine.ApplyCredentials(ctx, "")
-	if err != nil {
-		return nil, err
-	}
-	_ = SaveProjectOrGlobalDeploymentRouting(true)
-	return &ApplyCredentialsResult{Catalog: snapshot}, nil
-}
-
 // RefreshGatewayCatalog refreshes catalog state through the facade.
 func RefreshGatewayCatalog(ctx context.Context, providerID string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)

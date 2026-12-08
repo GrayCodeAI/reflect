@@ -13,6 +13,3 @@ type Comment = ReviewComment
 
 // Report aggregates Comments for a single review run.
 type Report = ReviewReport
-
-// NewBot returns a fresh review bot with the default rule set.
-func NewBot() *Bot { return NewReviewBot() }

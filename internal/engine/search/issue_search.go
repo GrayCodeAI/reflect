@@ -1,12 +1,8 @@
 package search
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"math"
-	"os/exec"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -225,122 +221,6 @@ func dedupStrings(ss []string) []string {
 		}
 	}
 	return result
-}
-
-// ghIssueJSON represents the JSON structure returned by `gh issue list --json`.
-type ghIssueJSON struct {
-	Number    int        `json:"number"`
-	Title     string     `json:"title"`
-	Body      string     `json:"body"`
-	Labels    []ghLabel  `json:"labels"`
-	State     string     `json:"state"`
-	CreatedAt time.Time  `json:"createdAt"`
-	ClosedAt  *time.Time `json:"closedAt"`
-}
-
-type ghLabel struct {
-	Name string `json:"name"`
-}
-
-// ImportFromGitHub imports issues from GitHub using the gh CLI tool.
-// It requires the gh CLI to be installed and authenticated.
-func (idx *IssueIndex) ImportFromGitHub(projectDir string) error {
-	// Check if gh is available
-	_, err := exec.LookPath("gh")
-	if err != nil {
-		return fmt.Errorf("gh CLI not found: %w", err)
-	}
-
-	cmd := exec.CommandContext(
-		context.Background(),
-		"gh", "issue", "list",
-		"--state", "all",
-		"--limit", "200",
-		"--json", "number,title,body,labels,state,createdAt,closedAt",
-	)
-	cmd.Dir = projectDir
-
-	output, err := cmd.Output()
-	if err != nil {
-		return fmt.Errorf("gh issue list failed: %w", err)
-	}
-
-	var ghIssues []ghIssueJSON
-	if err := json.Unmarshal(output, &ghIssues); err != nil {
-		return fmt.Errorf("parsing gh output: %w", err)
-	}
-
-	for _, gi := range ghIssues {
-		labels := make([]string, 0, len(gi.Labels))
-		for _, l := range gi.Labels {
-			labels = append(labels, l.Name)
-		}
-
-		state := strings.ToLower(gi.State)
-		issue := &Issue{
-			ID:        fmt.Sprintf("%d", gi.Number),
-			Title:     gi.Title,
-			Body:      gi.Body,
-			Labels:    labels,
-			State:     state,
-			CreatedAt: gi.CreatedAt,
-			ClosedAt:  gi.ClosedAt,
-		}
-		idx.AddIssue(issue)
-	}
-
-	return nil
-}
-
-// commitFixRef matches patterns like "fixes #N", "closes #N", "resolves #N" in commit messages.
-var commitFixRef = regexp.MustCompile(`(?i)(?:fix(?:es|ed)?|clos(?:es|ed)?|resolv(?:es|ed)?)\s+#(\d+)`)
-
-// ImportFromCommits extracts issue resolution info from git commit history.
-// It parses "fixes #N" style references and maps them to commit messages.
-func (idx *IssueIndex) ImportFromCommits(projectDir string) error {
-	cmd := exec.CommandContext(context.Background(), "git", "log", "--oneline", "--all", "-500")
-	cmd.Dir = projectDir
-
-	output, err := cmd.Output()
-	if err != nil {
-		return fmt.Errorf("git log failed: %w", err)
-	}
-
-	// Build a map from issue number to resolution description
-	resolutions := make(map[string]string)
-	lines := strings.Split(string(output), "\n")
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-
-		matches := commitFixRef.FindAllStringSubmatch(line, -1)
-		for _, match := range matches {
-			if len(match) >= 2 {
-				issueNum := match[1]
-				// Use the commit message (minus the hash) as resolution
-				parts := strings.SplitN(line, " ", 2)
-				if len(parts) == 2 {
-					resolutions[issueNum] = parts[1]
-				}
-			}
-		}
-	}
-
-	// Apply resolutions to existing issues in the index
-	idx.mu.Lock()
-	defer idx.mu.Unlock()
-
-	for _, issue := range idx.Issues {
-		if res, ok := resolutions[issue.ID]; ok {
-			if issue.Resolution == "" {
-				issue.Resolution = res
-			}
-		}
-	}
-
-	return nil
 }
 
 // SuggestResolution generates a resolution suggestion based on similar closed issues.

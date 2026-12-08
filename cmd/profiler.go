@@ -16,7 +16,6 @@ type QueryProfile struct {
 	TokensOut int
 
 	firstTokenRecorded bool
-	apiStart           time.Time
 	toolStart          time.Time
 }
 
@@ -32,19 +31,6 @@ func (p *QueryProfile) RecordTTFT() {
 	if !p.firstTokenRecorded {
 		p.TTFT = time.Since(p.StartTime)
 		p.firstTokenRecorded = true
-	}
-}
-
-// RecordAPICallStart marks the beginning of an API call.
-func (p *QueryProfile) RecordAPICallStart() {
-	p.apiStart = time.Now()
-}
-
-// RecordAPICallEnd marks the end of an API call and accumulates duration.
-func (p *QueryProfile) RecordAPICallEnd() {
-	if !p.apiStart.IsZero() {
-		p.APICall += time.Since(p.apiStart)
-		p.apiStart = time.Time{}
 	}
 }
 

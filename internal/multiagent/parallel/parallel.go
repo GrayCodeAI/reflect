@@ -17,22 +17,6 @@ const (
 	StatusFailed
 )
 
-// String returns a human-readable label for the status.
-func (s Status) String() string {
-	switch s {
-	case StatusPending:
-		return "pending"
-	case StatusRunning:
-		return "running"
-	case StatusDone:
-		return "done"
-	case StatusFailed:
-		return "failed"
-	default:
-		return "unknown"
-	}
-}
-
 // Task represents a single unit of work that will execute in its own git worktree.
 type Task struct {
 	ID           string

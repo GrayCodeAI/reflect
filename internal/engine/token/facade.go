@@ -29,11 +29,6 @@ type (
 // NewUsageTracker creates an in-memory usage tracker with the engine's defaults.
 func NewUsageTracker() *UsageTracker { return reflecttoken.NewUsageTracker() }
 
-// ChunkCode splits source into semantically meaningful token-bounded chunks.
-func ChunkCode(source string, opts ChunkOptions) []CodeChunk {
-	return reflecttoken.ChunkCode(source, opts)
-}
-
 // DefaultSecretDetector returns the engine's concurrency-safe built-in detector.
 func DefaultSecretDetector() *SecretDetector { return reflecttoken.DefaultSecretDetector() }
 
@@ -54,11 +49,6 @@ func JSONInvariants(dropped []json.RawMessage) string { return reflecttoken.JSON
 // with ok=false when nothing can be safely reduced.
 func ShrinkToolCatalog(catalog string) (string, bool) {
 	return reflecttoken.ShrinkToolCatalog(catalog)
-}
-
-// LintToolCatalog reports per-tool reductions without committing.
-func LintToolCatalog(catalog string) ([]reflecttoken.ToolShrinkStats, bool) {
-	return reflecttoken.LintToolCatalog(catalog)
 }
 
 // LogInvariants renders the level distribution of elided log lines.

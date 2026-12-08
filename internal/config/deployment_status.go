@@ -27,15 +27,6 @@ func DeploymentStatusReportWithSettings(ctx context.Context, settings Settings, 
 	return engine.DeploymentStatus(ctx, activeModel)
 }
 
-// RoutingPreviewJSON returns effective routing for a model (relay routing JSON preview).
-func RoutingPreviewJSON(ctx context.Context, model string) (string, error) {
-	engine, err := newRelayEngine()
-	if err != nil {
-		return "", err
-	}
-	return engine.RoutingPreview(ctx, model)
-}
-
 func RoutingPreviewJSONWithSettings(ctx context.Context, settings Settings, model string) (string, error) {
 	engine, err := NewRelayEngineForSettings(settings)
 	if err != nil {

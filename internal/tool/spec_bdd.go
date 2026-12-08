@@ -48,13 +48,6 @@ func (SpecBddTool) Parameters() map[string]interface{} {
 // specBddSchema is the single source of truth for SpecBdd's input schema.
 var specBddSchema = SpecBddTool{}.Schema()
 
-type BddScenario struct {
-	Feature  string   `json:"feature"`
-	Scenario string   `json:"scenario"`
-	Steps    []string `json:"steps"`
-	ReqID    string   `json:"req_id"`
-}
-
 func (SpecBddTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
 	p, err := DecodeInput[SpecBddInput]("SpecBdd", input)
 	if err != nil {

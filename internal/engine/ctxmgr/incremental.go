@@ -2,7 +2,6 @@ package ctxmgr
 
 import (
 	"fmt"
-	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/systemcontext"
 )
@@ -151,23 +150,4 @@ func keyScope(key string) string {
 
 func keyName(key string) string {
 	return key
-}
-
-// DefaultIncrementalSections returns a reasonable set of dynamic sections for
-// a session, wired to the same loaders reflect already uses for each. It is a
-// convenience for hosts that want to enable incremental context without
-// hand-assembling sections. Loaders may be nil-able wrappers; the returned
-// sections must be configured with their Load funcs by the caller.
-func DefaultIncrementalSections() []Section {
-	return []Section{
-		{Key: "environment", Header: "## Environment"},
-		{Key: "date", Header: "## Date"},
-		{Key: "memories", Header: "## Relevant Memories"},
-		{Key: "directives", Header: "## Directives"},
-	}
-}
-
-// NowStr formats the current time for the date section.
-func NowStr() string {
-	return time.Now().Format(time.RFC3339)
 }

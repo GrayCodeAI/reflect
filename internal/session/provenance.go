@@ -28,15 +28,3 @@ func NewSystemProvenance() ProvenanceTag {
 func NewInterSessionProvenance(fromSession string) ProvenanceTag {
 	return ProvenanceTag{Source: ProvenanceInterSession, SessionID: fromSession, Trusted: true}
 }
-
-func NewCronProvenance() ProvenanceTag {
-	return ProvenanceTag{Source: ProvenanceCron, Trusted: true}
-}
-
-func NewWebhookProvenance(channel string) ProvenanceTag {
-	return ProvenanceTag{Source: ProvenanceWebhook, Channel: channel, Trusted: false}
-}
-
-func (p ProvenanceTag) RequiresSecurityWrap() bool {
-	return !p.Trusted
-}

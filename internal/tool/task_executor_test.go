@@ -54,15 +54,6 @@ func (f *fakeTaskExecutor) execute(ctx context.Context, t *Task) (string, error)
 	return out, nil
 }
 
-func newStoreWith(tasks ...func(*Task)) *TaskStore {
-	s := &TaskStore{tasks: make(map[string]*Task)}
-	for _, setup := range tasks {
-		t := s.Create("subject", "description", "", nil)
-		setup(t)
-	}
-	return s
-}
-
 func TestTaskRunnerCompletesReadyWork(t *testing.T) {
 	s := &TaskStore{tasks: make(map[string]*Task)}
 	a := s.Create("a", "do a", "", nil)

@@ -186,11 +186,6 @@ func ToolPolicyFor(name string) ToolPolicy {
 	return ToolPolicy{Name: canonical, Capabilities: []Capability{CapabilityUnknown}, DefaultRisk: RiskHigh}
 }
 
-// ToolCapabilities returns a defensive copy of a tool's capabilities.
-func ToolCapabilities(name string) []Capability {
-	return ToolPolicyFor(name).Capabilities
-}
-
 func isKnownTool(name string) bool {
 	policy := ToolPolicyFor(name)
 	return len(policy.Capabilities) != 1 || policy.Capabilities[0] != CapabilityUnknown

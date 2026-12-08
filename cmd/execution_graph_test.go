@@ -249,27 +249,3 @@ func hasExportNodePrefix(export executiongraph.Export, prefix string) bool {
 	}
 	return false
 }
-
-func findExportNode(export executiongraph.Export, id string) *graphcontracts.Node {
-	for i := range export.Nodes {
-		if export.Nodes[i].ID == id {
-			return &export.Nodes[i]
-		}
-	}
-	return nil
-}
-
-func assertExportEdge(
-	t *testing.T,
-	export executiongraph.Export,
-	from, to string,
-	kind graphcontracts.EdgeKind,
-) {
-	t.Helper()
-	for _, edge := range export.Edges {
-		if edge.From.ID == from && edge.To.ID == to && edge.Kind == kind {
-			return
-		}
-	}
-	t.Fatalf("edge %q -[%s]-> %q was not exported", from, kind, to)
-}

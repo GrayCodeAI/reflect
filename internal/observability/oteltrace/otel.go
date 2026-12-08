@@ -107,12 +107,6 @@ func (p *Providers) Tracer() *Tracer {
 	return p.tracer
 }
 
-// OTelProviders returns the underlying OTel SDK providers, or nil if
-// the SDK was not initialized (telemetry disabled or failed to init).
-func (p *Providers) OTelProviders() *OTelProviders {
-	return p.otel
-}
-
 // Shutdown flushes and shuts down all telemetry providers.
 func (p *Providers) Shutdown(ctx context.Context) error {
 	p.mu.Lock()

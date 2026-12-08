@@ -59,11 +59,6 @@ func HasSelectedModel() bool {
 	return strings.TrimSpace(ActiveModel(context.Background())) != ""
 }
 
-// NeedsFirstRunSetup is true when the user should complete /config (API key and/or model).
-func NeedsFirstRunSetup(ctx context.Context) bool {
-	return EvaluateSetupCached(ctx).NeedsSetup
-}
-
 // FirstRunSetupHint returns a short banner line for the welcome screen.
 func FirstRunSetupHint(ctx context.Context) string {
 	return EvaluateSetupCached(ctx).Hint
