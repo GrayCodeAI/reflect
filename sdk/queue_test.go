@@ -1,6 +1,7 @@
 package sdk
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -73,7 +74,10 @@ func TestWithdrawQueuedTurnWhileFirstIsRunning(t *testing.T) {
 }
 
 func serveQueuePeer(peer net.Conn, started chan<- struct{}) error {
-	decoder, encoder := json.NewDecoder(peer), json.NewEncoder(peer)
+	// Read whole newline-delimited frames like the real ACP server. A bare
+	// json.Decoder can stop before the newline, leaving the client's write
+	// pending; cancelling the turn then interrupts it mid-frame and closes the client.
+	reader, encoder := bufio.NewReader(peer), json.NewEncoder(peer)
 	var promptID json.RawMessage
 	for _, method := range []string{"initialize", "session/prompt", "session/cancel", "session/prompt", "session/close"} {
 		var req struct {
@@ -81,7 +85,11 @@ func serveQueuePeer(peer net.Conn, started chan<- struct{}) error {
 			ID     json.RawMessage
 			Params struct{ Prompt []ContentBlock }
 		}
-		if err := decoder.Decode(&req); err != nil {
+		line, err := reader.ReadBytes('\n')
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(line, &req); err != nil {
 			return err
 		}
 		if method != req.Method {

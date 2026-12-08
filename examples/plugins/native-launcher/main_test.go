@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,25 +58,30 @@ func TestNativeServicePromptLauncher(t *testing.T) {
 	if err := os.WriteFile(patch, []byte(configured), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	run := func(args ...string) ([]byte, error) {
+	// Results are read from stdout only: Reflect may print advisories on stderr,
+	// such as the untrusted GitHub event notice when CI runs for a pull request.
+	run := func(args ...string) ([]byte, []byte, error) {
 		command := exec.CommandContext(t.Context(), executable, append([]string{"-test.run=^TestNativeServicePromptLauncher$", "--", "--profile", "offline", "--patch", patch}, args...)...)
 		command.Dir = tmp
-		return command.CombinedOutput()
+		var stderr bytes.Buffer
+		command.Stderr = &stderr
+		out, err := command.Output()
+		return out, stderr.Bytes(), err
 	}
-	tree, err := run("--dump-config")
+	tree, _, err := run("--dump-config")
 	if err != nil || !json.Valid(tree) || !strings.Contains(string(tree), "example.greeting") {
 		t.Fatalf("invalid tree: %v\n%s", err, tree)
 	}
 	if _, err := os.Stat(trace); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("inspection started a service: %v", err)
 	}
-	reply, err := run("exec", "--ephemeral", "--json", "Hello")
+	reply, stderr, err := run("exec", "--ephemeral", "--json", "Hello")
 	if err != nil {
-		t.Fatalf("exec: %v\n%s", err, reply)
+		t.Fatalf("exec: %v\n%s%s", err, reply, stderr)
 	}
 	var result struct{ Response string }
 	if err := json.Unmarshal(reply, &result); err != nil || result.Response != "An exact service greeting." {
-		t.Fatalf("prompt did not consume configured service: %v\n%s", err, reply)
+		t.Fatalf("prompt did not consume configured service: %v\n%s%s", err, reply, stderr)
 	}
 	contents, err := os.ReadFile(trace)
 	if err != nil || string(contents) != "closed" {
@@ -85,7 +91,7 @@ func TestNativeServicePromptLauncher(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	missing, err := run("exec", "--ephemeral", "Hello")
+	_, missing, err := run("exec", "--ephemeral", "Hello")
 	if err == nil || !strings.Contains(string(missing), "example.greeting") {
 		t.Fatalf("missing dependency: %v\n%s", err, missing)
 	}
