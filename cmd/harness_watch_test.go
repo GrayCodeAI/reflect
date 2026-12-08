@@ -157,6 +157,10 @@ func TestWebProfileWatchReloadsOnlyUnconsumedServices(t *testing.T) {
 }
 
 func TestProfileWatchReportsOnlyStableInvalidInputs(t *testing.T) {
+	// A valid observation reloads against the mounted harness. Clear any plan an
+	// earlier test or command left mounted so only the watch's own reports count.
+	previous := mountedHarness.Swap(nil)
+	t.Cleanup(func() { mountedHarness.Store(previous) })
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	observations := make(chan error)
