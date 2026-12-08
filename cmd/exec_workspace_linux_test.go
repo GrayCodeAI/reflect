@@ -124,8 +124,9 @@ func TestHeadlessWorkspaceColdResume(t *testing.T) {
 			run(t, "different workspace", "--profile", "ssh", "exec", "-s", child, "never")
 			t.Setenv("REFLECT_TEST_REMOTE_ROOT", remote)
 			run(t, "different workspace", "--profile", "minimal", "exec", "-s", id, "never")
+			// --continue selects the most recent conversation for this checkout: the fork.
 			got = run(t, "", "--profile", "ssh", "exec", "--continue", "--output-format", "json", "fourth")
-			if got.SessionID != id || len(load(t, id).Messages) != 6 {
+			if got.SessionID != child || len(load(t, child).Messages) != 8 || len(load(t, id).Messages) != 4 {
 				t.Fatalf("unexpected latest: %+v", got)
 			}
 		})
@@ -133,7 +134,17 @@ func TestHeadlessWorkspaceColdResume(t *testing.T) {
 	for _, name := range []string{"acp", "web"} {
 		run(t, "disabled by harness profile", "--profile", "ssh", name)
 	}
-	run(t, "", "--profile", "ssh", "daemon", "--help")
+	// Unlike acp and web, the daemon stays available under the SSH profile.
+	helpArgs, err := json.Marshal([]string{"--profile", "ssh", "daemon", "--help"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	help := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestHeadlessWorkspaceColdResume$")
+	help.Env = append(os.Environ(), "REFLECT_FRESH_EXEC_ARGS="+string(helpArgs))
+	help.Dir = local
+	if out, err := help.CombinedOutput(); err != nil || !bytes.Contains(out, []byte("background HTTP server")) {
+		t.Fatalf("daemon help under ssh profile: %v: %s", err, out)
+	}
 	// A pre-pin local transcript still resumes in its original working directory.
 	legacy := &session.Session{ID: "legacy-local", CWD: other, Messages: []session.Message{{Role: "user", Content: "prior"}}}
 	if err := session.Save(legacy); err != nil {
