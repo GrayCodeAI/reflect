@@ -62,32 +62,12 @@ func init() {
 }
 ```
 
-### Python (`graycode-skills`)
-
-- `VERSION` at the repo root.
-- `pyproject.toml` uses `dynamic = ["version"]` with hatch reading from `VERSION`:
-  ```toml
-  [project]
-  dynamic = ["version"]
-
-  [tool.hatch.version]
-  source = "regex"
-  path = "VERSION"
-  pattern = "^(?P<version>[^\\s]+)"
-
-  [tool.hatch.build.targets.wheel]
-  force-include = { "VERSION" = "reflect/VERSION" }
-  ```
-- `_version.py` reads the same `VERSION` file at runtime via `pathlib`, so
-  `__version__` matches the package metadata both in source checkouts and in
-  installed wheels (where `VERSION` ships as package data).
-
 ## What's banned
 
 - Hardcoding a version in source code (e.g. `const Version = "0.1.0"`). Always
   read from `VERSION` or a build-time injection.
-- Maintaining a version string in two places (e.g. `pyproject.toml` AND
-  `_version.py`) — they drift, always.
+- Maintaining a version string in two places (e.g. `VERSION` and a constant in
+  code) — they drift, always.
 - Embedding hardcoded version literals in tests. Compare against the package
   variable instead: `if got != mypkg.Version { ... }`.
 

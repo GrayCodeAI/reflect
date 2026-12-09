@@ -63,7 +63,6 @@ The `internal/` directory SHALL contain the following packages:
 | `system/` | Bus, shutdown, retention, cron, staleness |
 | `storage/` | State directory management |
 | `snapshot/` | File snapshots for undo |
-| `graycode-skills/` | Bundled skills (32 skills) |
 
 ### REQ-3: Engine Sub-Systems
 
