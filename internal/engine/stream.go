@@ -27,6 +27,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/plugin"
 	"github.com/GrayCodeAI/reflect/internal/prompt"
 	"github.com/GrayCodeAI/reflect/internal/tool"
+	"github.com/GrayCodeAI/reflect/internal/verifyloop"
 
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
@@ -289,6 +290,11 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 	toolTurns := 0 // turns that used tools (for skill distillation)
 	var toolsUsedSet map[string]bool
 	var filesModifiedSet map[string]bool
+	// Bounded post-edit verification (P1-5): one cycle per user request.
+	// verifyDirty is set by edit tool batches and stays set across a
+	// fix-needed recheck until verification passes or a cap concludes it.
+	var verifyCycle *verifyloop.Cycle
+	verifyDirty := false
 	// Explicit session budgets own token limits. Re-reading conversation
 	// history across turns must not impose an unrelated lifetime ceiling.
 	snowball := branching.NewSnowballDetector(0)
@@ -861,6 +867,44 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			continue
 		}
 
+		// No tool calls — done, unless bounded post-edit verification
+		// (opt-in auto_lint/auto_test) has failing checks to feed back.
+		// On FixNeeded the assistant text is persisted, the failures are
+		// appended as the next user message, and the loop continues so the
+		// model fixes them; verifyDirty stays set so the following
+		// end-of-turn re-runs verification even without another tracked
+		// edit. Caps exhausted conclude the cycle with a summary instead
+		// of looping forever.
+		if len(toolCalls) == 0 && allowTools && !smallTalk && verifyDirty && s.verifyLoopEnabled() && ctx.Err() == nil {
+			outcome, round := s.postEditVerify(ctx, &verifyCycle)
+			switch outcome {
+			case verifyloop.OutcomeFixNeeded:
+				feedback := verifyCycle.Feedback(round)
+				emit(StreamEvent{Type: "tool_result", ToolName: "AutoVerify", ToolState: ToolStateFailed, Content: feedback})
+				assistThinking := thinkingContent.String()
+				if strings.TrimSpace(assistThinking) == "" {
+					assistThinking = " "
+				}
+				assistContent := textContent.String()
+				if assistContent == "" {
+					assistContent = " "
+				}
+				s.Persistence().AppendAssistantJournaled(types.RelayMessage{Role: "assistant", Content: assistContent, Thinking: assistThinking})
+				s.Persistence().AppendUserJournaled(types.RelayMessage{Role: "user", Content: feedback})
+				continue
+			case verifyloop.OutcomePassed:
+				verifyDirty = false
+				emit(StreamEvent{Type: "tool_result", ToolName: "AutoVerify", ToolState: ToolStateCompleted, Content: verifyCycle.Summary()})
+			case verifyloop.OutcomeExhausted:
+				verifyDirty = false
+				summary := s.verifyExhaustionSummary(ctx, verifyCycle)
+				emit(StreamEvent{Type: "tool_result", ToolName: "AutoVerify", ToolState: ToolStateFailed, Content: summary})
+				emit(StreamEvent{Type: "content", Content: "\n\n" + summary})
+			case verifyloop.OutcomeNoChecks:
+				verifyDirty = false
+			}
+		}
+
 		// No tool calls — done
 		if len(toolCalls) == 0 {
 			// This is the end of the stream; close the active boundaries.
@@ -942,6 +986,9 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 				if p, ok := pathArgument(tc.Arguments); ok {
 					filesModifiedSet[p] = true
 				}
+			}
+			if cn == "Write" || cn == "Edit" || cn == "NotebookEdit" {
+				verifyDirty = true
 			}
 		}
 		toolTurns++

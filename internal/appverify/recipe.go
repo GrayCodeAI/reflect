@@ -9,6 +9,7 @@ package appverify
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,8 +39,12 @@ type Recipe struct {
 	Start     []string  `json:"start,omitempty"`    // fixed argv for booting the app
 	Port      int       `json:"port,omitempty"`     // expected listen port when known
 	SmokeKind SmokeKind `json:"smokeKind"`          // http | cli | none
-	Evidence  []string  `json:"evidence,omitempty"` // artifact paths produced by verification
-	Notes     []string  `json:"notes,omitempty"`    // why this recipe was chosen / caveats
+	SmokeURL  string    `json:"smokeUrl,omitempty"` // explicit readiness URL (beats Port-derived URL)
+	// ReadinessLog is a log-line substring that also proves readiness
+	// (alternative/complement to an HTTP poll). Set from .reflect/services.yaml.
+	ReadinessLog string   `json:"readinessLog,omitempty"`
+	Evidence     []string `json:"evidence,omitempty"` // artifact paths produced by verification
+	Notes        []string `json:"notes,omitempty"`    // why this recipe was chosen / caveats
 }
 
 // Detect infers a Recipe deterministically from project markers in root. It
@@ -306,10 +311,33 @@ func Normalize(raw []byte) (Recipe, error) {
 	r.Build = sanitizeArgs(r.Build)
 	r.Test = sanitizeArgs(r.Test)
 	r.Start = sanitizeArgs(r.Start)
+	r.SmokeURL = sanitizeSmokeURL(r.SmokeURL)
+	r.ReadinessLog = strings.TrimSpace(r.ReadinessLog)
+	if len(r.ReadinessLog) > 512 {
+		r.ReadinessLog = r.ReadinessLog[:512]
+	}
 	if r.Start == nil && r.SmokeKind == SmokeHTTP {
 		r.SmokeKind = SmokeNone
 	}
+	if r.SmokeURL != "" && r.Start != nil && r.SmokeKind == SmokeNone {
+		r.SmokeKind = SmokeHTTP
+	}
 	return r, nil
+}
+
+// sanitizeSmokeURL keeps only credential-free http/https URLs. Service
+// configs and hand-edited manifests are untrusted input; a URL with
+// embedded credentials or a non-HTTP scheme is dropped rather than polled.
+func sanitizeSmokeURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return ""
+	}
+	return u.String()
 }
 
 func sanitizeToken(s string) string {
@@ -339,8 +367,13 @@ func sanitizeArgs(args []string) []string {
 	return out
 }
 
-// SmokeTarget renders the URL used for HTTP readiness polling.
+// SmokeTarget renders the URL used for HTTP readiness polling. An explicit
+// SmokeURL (from .reflect/services.yaml or a manifest) wins over the
+// Port-derived loopback URL.
 func (r Recipe) SmokeTarget() string {
+	if r.SmokeURL != "" {
+		return r.SmokeURL
+	}
 	if r.Port <= 0 {
 		return ""
 	}

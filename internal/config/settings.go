@@ -62,6 +62,18 @@ type Settings struct {
 	// disabled globally. See hierarchy.go / FormatEnabled.
 	InstructionFormats map[string]bool `json:"instruction_formats,omitempty"`
 	AutoCommit         *bool           `json:"auto_commit,omitempty"` // auto-commit file changes
+	// Bounded post-edit verification (P1-5). Both default OFF: enabling
+	// auto_lint makes discovered lint/typecheck checks run automatically
+	// after edits within one hard-capped cycle; auto_test is a separate
+	// opt-in for the (slower) test suite. Caps below are ceilings the
+	// verifyloop package further clamps (rounds<=10, wall<=30m, tokens<=32k).
+	AutoLint                      *bool    `json:"auto_lint,omitempty"`                          // run discovered lint checks after edits
+	AutoTest                      *bool    `json:"auto_test,omitempty"`                          // run discovered tests after edits (opt-in)
+	AutoLintTestMaxRounds         int      `json:"auto_lint_test_max_rounds,omitempty"`          // failing rounds before stop (default 3)
+	AutoLintTestMaxWallSeconds    int      `json:"auto_lint_test_max_wall_seconds,omitempty"`    // cycle wall-clock budget seconds (default 300)
+	AutoLintTestMaxFeedbackTokens int      `json:"auto_lint_test_max_feedback_tokens,omitempty"` // approx token budget for fed-back failures (default 8000)
+	LintCommand                   []string `json:"lint_command,omitempty"`                       // explicit lint argv (overrides discovery; no shell)
+	TestCommand                   []string `json:"test_command,omitempty"`                       // explicit test argv (overrides discovery; no shell)
 	// ShipAutoCommit is the P1-4 opt-in: at end of a successful turn, ship
 	// agent changes (dirty-user commit first, then agent commit with the
 	// Reflect-Session trailer). Nil/false = off (default); /commit always
@@ -467,6 +479,27 @@ func MergeSettings(base, override Settings) Settings {
 	if override.ShipAutoCommit != nil {
 		base.ShipAutoCommit = override.ShipAutoCommit
 	}
+	if override.AutoLint != nil {
+		base.AutoLint = override.AutoLint
+	}
+	if override.AutoTest != nil {
+		base.AutoTest = override.AutoTest
+	}
+	if override.AutoLintTestMaxRounds > 0 {
+		base.AutoLintTestMaxRounds = override.AutoLintTestMaxRounds
+	}
+	if override.AutoLintTestMaxWallSeconds > 0 {
+		base.AutoLintTestMaxWallSeconds = override.AutoLintTestMaxWallSeconds
+	}
+	if override.AutoLintTestMaxFeedbackTokens > 0 {
+		base.AutoLintTestMaxFeedbackTokens = override.AutoLintTestMaxFeedbackTokens
+	}
+	if len(override.LintCommand) > 0 {
+		base.LintCommand = override.LintCommand
+	}
+	if len(override.TestCommand) > 0 {
+		base.TestCommand = override.TestCommand
+	}
 	if override.AutonomyExplicit || override.Autonomy != 0 {
 		base.Autonomy = override.Autonomy
 		base.AutonomyExplicit = true
@@ -635,9 +668,33 @@ func SettingValue(s Settings, key string) (string, bool) {
 			return "true", true
 		}
 		return "false", true
+	case "autolint":
+		return boolSettingLabel(s.AutoLint), true
+	case "autotest":
+		return boolSettingLabel(s.AutoTest), true
+	case "autolinttestmaxrounds":
+		return strconv.Itoa(s.AutoLintTestMaxRounds), true
+	case "autolinttestmaxwallseconds":
+		return strconv.Itoa(s.AutoLintTestMaxWallSeconds), true
+	case "autolinttestmaxfeedbacktokens":
+		return strconv.Itoa(s.AutoLintTestMaxFeedbackTokens), true
+	case "lintcommand":
+		return strings.Join(s.LintCommand, " "), true
+	case "testcommand":
+		return strings.Join(s.TestCommand, " "), true
 	default:
 		return "", false
 	}
+}
+
+func boolSettingLabel(v *bool) string {
+	if v == nil {
+		return "false"
+	}
+	if *v {
+		return "true"
+	}
+	return "false"
 }
 
 // SetGlobalSetting updates a supported scalar/list setting in Reflect user config.
@@ -813,6 +870,40 @@ func SetGlobalSetting(key, value string) error {
 			return fmt.Errorf("paginator_lines must be a non-negative number")
 		}
 		s.PaginatorLines = lines
+	case "autolint":
+		v, err := parseBoolSetting(value)
+		if err != nil {
+			return fmt.Errorf("auto_lint must be true or false")
+		}
+		s.AutoLint = &v
+	case "autotest":
+		v, err := parseBoolSetting(value)
+		if err != nil {
+			return fmt.Errorf("auto_test must be true or false")
+		}
+		s.AutoTest = &v
+	case "autolinttestmaxrounds":
+		n, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || n < 0 {
+			return fmt.Errorf("auto_lint_test_max_rounds must be a non-negative number")
+		}
+		s.AutoLintTestMaxRounds = n
+	case "autolinttestmaxwallseconds":
+		n, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || n < 0 {
+			return fmt.Errorf("auto_lint_test_max_wall_seconds must be a non-negative number")
+		}
+		s.AutoLintTestMaxWallSeconds = n
+	case "autolinttestmaxfeedbacktokens":
+		n, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || n < 0 {
+			return fmt.Errorf("auto_lint_test_max_feedback_tokens must be a non-negative number")
+		}
+		s.AutoLintTestMaxFeedbackTokens = n
+	case "lintcommand":
+		s.LintCommand = splitSettingList(value)
+	case "testcommand":
+		s.TestCommand = splitSettingList(value)
 	case "paginatorshowlinenumbers", "paginator_show_line_nums":
 		switch strings.ToLower(strings.TrimSpace(value)) {
 		case "1", "true", "yes", "on":
@@ -885,6 +976,12 @@ func mergeInstructionFormat(m map[string]bool, format string, enabled bool) map[
 	}
 	m[format] = enabled
 	return m
+}
+
+// parseBoolSetting is the #10 verify-settings spelling; it delegates to
+// parseBoolSettingValue (#6) so both call sites share one parser.
+func parseBoolSetting(value string) (bool, error) {
+	return parseBoolSettingValue(value)
 }
 
 func splitSettingList(value string) []string {

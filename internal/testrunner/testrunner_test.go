@@ -3,6 +3,7 @@ package testrunner
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -26,6 +27,32 @@ func TestDetectGo(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("go.test not detected: %+v", checks)
+	}
+}
+
+func TestDetectGoLint(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	checks, err := Detect(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, c := range checks {
+		if c.ID == "go.vet" {
+			found = true
+			if c.Kind != KindLint || c.Framework != FrameworkGo {
+				t.Fatalf("go.vet check wrong: %+v", c)
+			}
+			if strings.Join(c.Command, " ") != "go vet ./..." {
+				t.Fatalf("go.vet command = %v", c.Command)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("go.vet (cheap Go lint) not detected: %+v", checks)
 	}
 }
 
