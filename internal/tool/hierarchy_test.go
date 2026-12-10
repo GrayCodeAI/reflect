@@ -8,9 +8,49 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/GrayCodeAI/reflect/internal/config"
 )
 
-func hierarchyTestCtx(root string, claim func(string) bool) context.Context {
+// fakeHierarchyClaimer mirrors the engine ToolService dedup rule (full
+// delivery, or partial delivery at/above the threshold, marks a file
+// delivered) with an unlimited session budget, so hierarchy hook tests
+// exercise the reserve/settle plumbing without an engine import.
+type fakeHierarchyClaimer struct {
+	seen     map[string]bool
+	reserved map[string]int // path -> candidateBytes
+}
+
+func newFakeHierarchyClaimer() *fakeHierarchyClaimer {
+	return &fakeHierarchyClaimer{
+		seen:     make(map[string]bool),
+		reserved: make(map[string]int),
+	}
+}
+
+func (f *fakeHierarchyClaimer) ClaimHierarchyInstruction(path string, candidateBytes int) (int, bool) {
+	if candidateBytes <= 0 || f.seen[path] {
+		return 0, false
+	}
+	if _, inFlight := f.reserved[path]; inFlight {
+		return 0, false
+	}
+	f.reserved[path] = candidateBytes
+	return candidateBytes, true
+}
+
+func (f *fakeHierarchyClaimer) SettleHierarchyInstruction(path string, deliveredBytes int) {
+	candidate, ok := f.reserved[path]
+	if !ok {
+		return
+	}
+	delete(f.reserved, path)
+	if deliveredBytes >= candidate || deliveredBytes >= config.HierarchyPartialClaimThresholdBytes {
+		f.seen[path] = true
+	}
+}
+
+func hierarchyTestCtx(root string, claim HierarchyClaimer) context.Context {
 	return WithToolContext(context.Background(), &ToolContext{
 		WorkingDir:         root,
 		AllowedDirectories: []string{root},
@@ -37,15 +77,7 @@ func TestFileReadToolHierarchyScopedRuleAndDedup(t *testing.T) {
 		"---\npaths: [\"**/*.go\"]\n---\nGO-RULE-MARKER\n")
 	writeToolHierarchyFile(t, filepath.Join(root, "src", "main.go"), "package main\n")
 
-	seen := map[string]bool{}
-	claim := func(p string) bool {
-		if seen[p] {
-			return false
-		}
-		seen[p] = true
-		return true
-	}
-	ctx := hierarchyTestCtx(root, claim)
+	ctx := hierarchyTestCtx(root, newFakeHierarchyClaimer())
 	input := json.RawMessage(`{"path":"` + filepath.Join(root, "src", "main.go") + `"}`)
 
 	out, err := (FileReadTool{}).Execute(ctx, input)
@@ -95,15 +127,8 @@ func TestFileReadToolHierarchySubtreeAgents(t *testing.T) {
 	}
 }
 
-func hierarchyClaimFunc() func(string) bool {
-	seen := map[string]bool{}
-	return func(p string) bool {
-		if seen[p] {
-			return false
-		}
-		seen[p] = true
-		return true
-	}
+func hierarchyClaimFunc() HierarchyClaimer {
+	return newFakeHierarchyClaimer()
 }
 
 // setupHierarchyTriggerRoot builds a repo root with one **/*.go-scoped rule
@@ -964,5 +989,70 @@ func TestHierarchyTriggersRemainingToolsCrossDedup(t *testing.T) {
 	}
 	if strings.Contains(out, "GO-RULE-MARKER") {
 		t.Fatalf("StructuredEdit must not re-deliver an LS-claimed file: %q", out)
+	}
+}
+
+// TestHierarchyTruncatedAwayAndStubRedeliver proves the bytes-aware claim
+// through a real tool: six ~7.5 KiB scoped rules overflow the 32 KiB
+// per-call budget on the first Read, so rule E is only stub-delivered
+// (its marker line is at the start of the block, well inside the stub)
+// and rule F is truncated away entirely (0 bytes). Neither may burn its
+// claim: the second Read re-delivers E in full and delivers F for the
+// first time, while fully delivered rules A-D never reappear.
+func TestHierarchyTruncatedAwayAndStubRedeliver(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
+		writeToolHierarchyFile(t, filepath.Join(root, ".reflect", "rules", name+".md"),
+			"---\npaths: [\"**/*.go\"]\n---\nRULE-"+strings.ToUpper(name)+"-MARKER\n"+strings.Repeat(name, 7400))
+	}
+	target := filepath.Join(root, "src", "main.go")
+	writeToolHierarchyFile(t, target, "package main\n")
+	ctx := hierarchyTestCtx(root, newFakeHierarchyClaimer())
+	input := hierarchyJSONInput(t, map[string]string{"path": target})
+
+	out1, err := (FileReadTool{}).Execute(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Per-call cap still applies: the append is one 32 KiB budget, so the
+	// first Read cannot contain all six rules.
+	if !strings.Contains(out1, "RULE-A-MARKER") {
+		t.Fatalf("first read must deliver rule A: %q", out1[:min(len(out1), 200)])
+	}
+	if !strings.Contains(out1, "RULE-E-MARKER") {
+		t.Fatalf("first read must stub-deliver rule E (marker at block start): %q", out1[:min(len(out1), 200)])
+	}
+	if strings.Contains(out1, "RULE-F-MARKER") {
+		t.Fatalf("first read must truncate rule F away entirely: %q", out1)
+	}
+	if idx := strings.Index(out1, "RULE-E-MARKER"); idx < 0 || idx > (32<<10) {
+		t.Fatalf("rule E stub must land inside the per-call budget, index %d", idx)
+	}
+
+	out2, err := (FileReadTool{}).Execute(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out2, "RULE-A-MARKER") {
+		t.Fatalf("fully delivered rule A must not re-deliver: %q", out2)
+	}
+	if !strings.Contains(out2, "RULE-E-MARKER") {
+		t.Fatalf("stub-delivered rule E must re-deliver in full (claim not burned): %q", out2)
+	}
+	if !strings.Contains(out2, "RULE-F-MARKER") {
+		t.Fatalf("truncated-away rule F must deliver on the next call (claim not burned): %q", out2)
+	}
+
+	out3, err := (FileReadTool{}).Execute(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []string{"RULE-E-MARKER", "RULE-F-MARKER"} {
+		if strings.Contains(out3, marker) {
+			t.Fatalf("%s must be deduped after full delivery: %q", marker, out3)
+		}
 	}
 }

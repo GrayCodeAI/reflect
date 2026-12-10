@@ -15,17 +15,23 @@ import (
 // successful tool access, applicable paths-scoped rules and subtree
 // AGENTS.md instructions for the accessed path(s) are appended to the tool
 // result — the one model-visible channel every tool already has. Delivery
-// is deduped per session per instruction file through
-// ToolContext.HierarchyClaim (supplied by
-// engine.ToolService.claimHierarchyInstruction); with no claim func wired
-// (direct tool calls, unit tests) every access emits. The appended text is
-// bounded by config.FormatLoadedInstructions with
-// config.DefaultHierarchyBudgetBytes, aggregated across all accessed paths
-// of one call, so one result never carries more than that budget of
-// hierarchy text. External @import targets are approved through the
-// session's AskUserFn; with no AskUserFn wired the import is denied
-// (fail-closed) and skipped with a warning marker by the config loader.
-// Failures here must never fail the triggering tool itself.
+// is deduped per session per instruction file and bounded by a
+// session-total byte budget through ToolContext.HierarchyClaim (supplied
+// by engine.ToolService); with no claimer wired (direct tool calls, unit
+// tests) every access emits under the per-call cap only. Candidates are
+// collected first, then claimed against the session budget, formatted
+// once under the shared per-call budget
+// (config.DefaultHierarchyBudgetBytes, aggregated across all accessed
+// paths of one call, so one result never carries more than that budget of
+// hierarchy text), and finally settled with the formatter-reported
+// delivered bytes per file — so a file truncated away by the per-call cap
+// (0 bytes delivered) does not burn its claim, and the session consumes
+// exactly the delivered block bytes (see
+// docs/plans/top20-improve4-batch-d.md for the exact claim rule). External
+// @import targets are approved through the session's AskUserFn; with no
+// AskUserFn wired the import is denied (fail-closed) and skipped with a
+// warning marker by the config loader. Failures here must never fail the
+// triggering tool itself.
 //
 // Trigger policy per tool (see docs/plans/top20-followup-hierarchy-triggers.md
 // and docs/plans/top20-improve-batch-d.md):
@@ -70,25 +76,77 @@ const maxHierarchyTriggerPaths = 64
 // probe size IsBinaryContent inspects.
 const hierarchyBinaryProbeBytes = 8 << 10
 
-// appendHierarchyInstructionsForPaths appends the not-yet-claimed hierarchy
-// instructions applicable to any of accessed to out, formatted once under
-// the shared budget. Instruction files are deduped within the call as well
-// as across the session, so a file applicable to several accessed paths
-// appears exactly once.
+// appendHierarchyInstructionsForPaths appends the not-yet-delivered
+// hierarchy instructions applicable to any of accessed to out, formatted
+// once under the shared budget. Instruction files are deduped within the
+// call as well as across the session, so a file applicable to several
+// accessed paths appears exactly once.
+//
+// Flow: collect candidates (no claim yet), reserve session budget per
+// candidate through the claimer, format under
+// min(per-call budget, reserved session bytes), then settle every
+// reservation with the formatter-reported delivered bytes. Settling is
+// unconditional once a reservation exists — even a fully truncated-away
+// file (0 delivered) is settled so its reservation is released and its
+// claim survives to a later call.
 func appendHierarchyInstructionsForPaths(ctx context.Context, accessed []string, out string) string {
-	kept := claimedHierarchyInstructions(ctx, accessed)
-	if len(kept) == 0 {
+	candidates := collectHierarchyCandidates(ctx, accessed)
+	if len(candidates) == 0 {
 		return out
 	}
-	return out + "\n\n" + config.FormatLoadedInstructions(kept, config.DefaultHierarchyBudgetBytes)
+	// collectHierarchyCandidates only returns files when a ToolContext
+	// is present, so tc is non-nil here.
+	tc := GetToolContext(ctx)
+	claimer := tc.HierarchyClaim
+	budget := config.DefaultHierarchyBudgetBytes
+	kept := candidates
+	var reserved []string
+	if claimer != nil {
+		kept = nil
+		allowedSum := 0
+		for _, f := range candidates {
+			allowed, ok := claimer.ClaimHierarchyInstruction(f.Path, config.HierarchyBlockBytes(f))
+			if !ok || allowed <= 0 {
+				continue
+			}
+			kept = append(kept, f)
+			reserved = append(reserved, f.Path)
+			allowedSum += allowed
+		}
+		if len(kept) == 0 {
+			return out
+		}
+		// The formatter counts one separator byte between blocks toward
+		// its budget, so the session-reserved budget is translated by
+		// len(kept)-1: a fully reserved set then formats in full, and a
+		// session-capped last file delivers exactly its allowed bytes.
+		if sessionBudget := allowedSum + len(kept) - 1; sessionBudget < budget {
+			budget = sessionBudget
+		}
+	}
+	formatted := config.FormatLoadedInstructionsWithReport(kept, budget)
+	if claimer != nil {
+		for i, path := range reserved {
+			delivered := 0
+			if i < len(formatted.Delivered) {
+				delivered = formatted.Delivered[i].DeliveredBytes
+			}
+			claimer.SettleHierarchyInstruction(path, delivered)
+		}
+	}
+	if formatted.Text == "" {
+		return out
+	}
+	return out + "\n\n" + formatted.Text
 }
 
-// claimedHierarchyInstructions collects the hierarchy files applicable to
-// the accessed paths (in first-seen path order) that pass the per-session
-// claim. It never fails: no tool context, no working directory, capped
-// path counts, and unreadable instruction files all degrade to "append
-// nothing" rather than failing the triggering tool.
-func claimedHierarchyInstructions(ctx context.Context, accessed []string) []config.LoadedInstruction {
+// collectHierarchyCandidates collects the hierarchy files applicable to
+// the accessed paths in first-seen order, deduped within the call. It
+// never fails: no tool context, no working directory, capped path counts,
+// and unreadable instruction files all degrade to "append nothing" rather
+// than failing the triggering tool. Per-session claiming happens in
+// appendHierarchyInstructionsForPaths, after collection.
+func collectHierarchyCandidates(ctx context.Context, accessed []string) []config.LoadedInstruction {
 	tc := GetToolContext(ctx)
 	if tc == nil {
 		return nil
@@ -124,9 +182,7 @@ func claimedHierarchyInstructions(ctx context.Context, accessed []string) []conf
 				continue
 			}
 			seenFiles[f.Path] = true
-			if tc.HierarchyClaim == nil || tc.HierarchyClaim(f.Path) {
-				kept = append(kept, f)
-			}
+			kept = append(kept, f)
 		}
 	}
 	return kept

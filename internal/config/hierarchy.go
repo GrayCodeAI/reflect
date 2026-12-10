@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -30,11 +31,46 @@ const (
 	// DefaultHierarchyBudgetBytes caps the total hierarchy text produced by
 	// one load (startup global rules, or one on-demand access).
 	DefaultHierarchyBudgetBytes = 32 << 10 // 32 KiB
+	// DefaultHierarchySessionBudgetBytes caps the total on-demand hierarchy
+	// block bytes delivered to the model over one whole session, across
+	// every tool call (the per-call DefaultHierarchyBudgetBytes cap still
+	// applies within each call). 256 KiB = 8 per-call budgets: enough for a
+	// long session touching many subtrees, small enough that hierarchy text
+	// stays a bounded fraction of a long transcript. This is a tuneable
+	// default needing product sign-off (see
+	// docs/plans/top20-improve4-batch-d.md); it only ever reduces injected
+	// bytes versus the previous unbounded-per-session delivery. Override
+	// with REFLECT_HIERARCHY_SESSION_BUDGET_BYTES (see
+	// HierarchySessionBudgetBytesFromEnv).
+	DefaultHierarchySessionBudgetBytes = 256 << 10 // 256 KiB
+	// HierarchyPartialClaimThresholdBytes is the minimum partial delivery
+	// that counts as "delivered" for per-session dedup: a file whose block
+	// was cut off by a budget after at least this many bytes reached the
+	// model is marked delivered and never re-sent (re-sending would repeat
+	// the same prefix, since the formatter has no resume offset), while a
+	// shorter stub fragment does not burn the claim and may be delivered in
+	// full by a later call. Tied to MaxHierarchyFileBytes: a stub is less
+	// than one max-size file's worth of instructions.
+	HierarchyPartialClaimThresholdBytes = MaxHierarchyFileBytes // 8 KiB
 	// MaxImportDepth caps @import/@ref recursion for hierarchy files.
 	MaxImportDepth = 3
 	// maxImportFileBytes caps a single imported file (mirrors context_refs.go).
 	maxImportFileBytes = 128 << 10 // 128 KiB
 )
+
+// HierarchySessionBudgetBytesFromEnv resolves the per-session on-demand
+// hierarchy budget from REFLECT_HIERARCHY_SESSION_BUDGET_BYTES, following
+// the repo's numeric env convention (TrimSpace + Atoi + >0, as in
+// daemon REFLECT_DAEMON_MAX_CONCURRENT): unset, empty, zero, negative, or
+// unparseable values fall back to DefaultHierarchySessionBudgetBytes.
+func HierarchySessionBudgetBytesFromEnv() int {
+	if v := strings.TrimSpace(os.Getenv("REFLECT_HIERARCHY_SESSION_BUDGET_BYTES")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return DefaultHierarchySessionBudgetBytes
+}
 
 // InstructionFormatNames lists the cross-agent formats that
 // Settings.InstructionFormats can enable or disable. Absent keys mean
@@ -104,28 +140,88 @@ func hierarchyBlock(f LoadedInstruction) string {
 	return fmt.Sprintf("Hierarchy instructions (%s):\n%s", f.Path, f.Content)
 }
 
+// HierarchyBlockBytes returns the length of the formatted block for one
+// file (the "Hierarchy instructions (<path>):" header plus its content).
+// It is the per-file delivered-bytes unit FormatLoadedInstructionsWithReport
+// reports and the candidate size on-demand delivery claims against the
+// per-session budget (see docs/plans/top20-improve4-batch-d.md).
+func HierarchyBlockBytes(f LoadedInstruction) int {
+	return len(hierarchyBlock(f))
+}
+
+// DeliveredInstruction reports how much of one file's hierarchy block a
+// FormatLoadedInstructionsWithReport call actually emitted.
+type DeliveredInstruction struct {
+	// Path is the file the block was rendered for.
+	Path string
+	// BlockBytes is the full formatted block length (HierarchyBlockBytes).
+	BlockBytes int
+	// DeliveredBytes is the number of block bytes written before the
+	// budget cut the output off: BlockBytes when fully delivered, a
+	// partial prefix when truncated mid-block, and 0 when the budget was
+	// already exhausted before this file started (truncated away).
+	DeliveredBytes int
+	// FullyDelivered reports DeliveredBytes == BlockBytes, judged before
+	// the formatter's trailing-newline trim (a fully delivered final block
+	// whose content ends in newlines loses those newlines to the trim but
+	// still counts as fully delivered).
+	FullyDelivered bool
+}
+
+// FormattedInstructions is the result of FormatLoadedInstructionsWithReport:
+// the rendered text plus the exact per-file delivery accounting.
+type FormattedInstructions struct {
+	// Text is byte-identical to FormatLoadedInstructions for the same
+	// files and budget.
+	Text string
+	// Delivered holds one entry per input file, in input order. The sum
+	// of DeliveredBytes is the delivered block-byte total charged against
+	// a session hierarchy budget; inter-block separators and the
+	// truncation marker are not attributed to any file.
+	Delivered []DeliveredInstruction
+}
+
 // FormatLoadedInstructions renders loaded files under a byte budget. The
 // budget is applied in order; once exhausted the remainder is replaced by a
 // truncation marker.
 func FormatLoadedInstructions(files []LoadedInstruction, budget int) string {
+	return FormatLoadedInstructionsWithReport(files, budget).Text
+}
+
+// FormatLoadedInstructionsWithReport is FormatLoadedInstructions plus
+// per-file delivered-byte accounting (see DeliveredInstruction). The
+// session-budget claim in on-demand delivery settles against these numbers
+// so a file truncated away by the per-call budget (DeliveredBytes == 0)
+// does not burn its claim.
+func FormatLoadedInstructionsWithReport(files []LoadedInstruction, budget int) FormattedInstructions {
 	if budget <= 0 {
 		budget = DefaultHierarchyBudgetBytes
 	}
+	delivered := make([]DeliveredInstruction, len(files))
+	for i, f := range files {
+		delivered[i] = DeliveredInstruction{Path: f.Path, BlockBytes: len(hierarchyBlock(f))}
+	}
 	var b strings.Builder
-	for _, f := range files {
+	for i, f := range files {
 		block := hierarchyBlock(f)
 		if b.Len()+len(block) > budget {
 			remaining := budget - b.Len()
 			if remaining > 0 {
 				b.WriteString(block[:remaining])
+				delivered[i].DeliveredBytes = remaining
 			}
 			b.WriteString("\n[... hierarchy instructions truncated to budget ...]\n")
 			break
 		}
 		b.WriteString(block)
 		b.WriteString("\n")
+		delivered[i].DeliveredBytes = len(block)
+		delivered[i].FullyDelivered = true
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return FormattedInstructions{
+		Text:      strings.TrimRight(b.String(), "\n"),
+		Delivered: delivered,
+	}
 }
 
 // formatHierarchyFiles renders files with no additional formatting

@@ -244,6 +244,100 @@ func TestHierarchyBudgetTruncation(t *testing.T) {
 	}
 }
 
+func TestFormatLoadedInstructionsWithReportExact(t *testing.T) {
+	files := []LoadedInstruction{
+		{Path: "/a.md", Content: strings.Repeat("a", 100)},
+		{Path: "/b.md", Content: strings.Repeat("b", 100)},
+		{Path: "/c.md", Content: strings.Repeat("c", 100)},
+	}
+	blockA := len(hierarchyBlock(files[0]))
+	blockB := len(hierarchyBlock(files[1]))
+
+	// Budget fits A plus its separator plus exactly 50 bytes of B: B is
+	// partially delivered and C is truncated away entirely (0 bytes).
+	budget := blockA + 1 + 50
+	got := FormatLoadedInstructionsWithReport(files, budget)
+	if want := FormatLoadedInstructions(files, budget); got.Text != want {
+		t.Fatalf("report text must be byte-identical to legacy formatter:\n got %q\nwant %q", got.Text, want)
+	}
+	if len(got.Delivered) != 3 {
+		t.Fatalf("delivered entries = %d, want 3", len(got.Delivered))
+	}
+	if d := got.Delivered[0]; d.Path != "/a.md" || d.BlockBytes != blockA || d.DeliveredBytes != blockA || !d.FullyDelivered {
+		t.Fatalf("A delivered entry = %+v, want full %d bytes", d, blockA)
+	}
+	if d := got.Delivered[1]; d.Path != "/b.md" || d.BlockBytes != blockB || d.DeliveredBytes != 50 || d.FullyDelivered {
+		t.Fatalf("B delivered entry = %+v, want partial 50 of %d bytes", d, blockB)
+	}
+	if d := got.Delivered[2]; d.Path != "/c.md" || d.BlockBytes == 0 || d.DeliveredBytes != 0 || d.FullyDelivered {
+		t.Fatalf("C delivered entry = %+v, want truncated away (0 bytes)", d)
+	}
+	sum := 0
+	for _, d := range got.Delivered {
+		sum += d.DeliveredBytes
+	}
+	if sum != blockA+50 {
+		t.Fatalf("delivered sum = %d, want exact %d", sum, blockA+50)
+	}
+
+	// Exact-fit boundary: budget ending exactly at B's last byte delivers
+	// B in full; C then starts past the budget and is truncated away.
+	budget = blockA + 1 + blockB
+	got = FormatLoadedInstructionsWithReport(files, budget)
+	if d := got.Delivered[1]; d.DeliveredBytes != blockB || !d.FullyDelivered {
+		t.Fatalf("exact-fit B = %+v, want full %d bytes", d, blockB)
+	}
+	if d := got.Delivered[2]; d.DeliveredBytes != 0 {
+		t.Fatalf("exact-fit C = %+v, want 0 bytes", d)
+	}
+
+	// Zero budget means the default per-call budget (legacy behaviour):
+	// small files all deliver in full and nothing is truncated.
+	got = FormatLoadedInstructionsWithReport(files, 0)
+	for i, d := range got.Delivered {
+		if d.DeliveredBytes != d.BlockBytes || !d.FullyDelivered {
+			t.Fatalf("default-budget file %d = %+v, want fully delivered", i, d)
+		}
+	}
+	if strings.Contains(got.Text, "truncated to budget") {
+		t.Fatalf("default-budget text must not truncate small files: %q", got.Text)
+	}
+}
+
+func TestHierarchySessionBudgetFromEnv(t *testing.T) {
+	if got := DefaultHierarchySessionBudgetBytes; got != 256<<10 {
+		t.Fatalf("session budget = %d, want 256 KiB", got)
+	}
+	if got, want := DefaultHierarchySessionBudgetBytes, 8*DefaultHierarchyBudgetBytes; got != want {
+		t.Fatalf("session budget = %d, want 8x the %d-byte per-call budget", got, DefaultHierarchyBudgetBytes)
+	}
+	if HierarchyPartialClaimThresholdBytes != MaxHierarchyFileBytes {
+		t.Fatalf("partial threshold = %d, want tied to MaxHierarchyFileBytes %d",
+			HierarchyPartialClaimThresholdBytes, MaxHierarchyFileBytes)
+	}
+	cases := []struct {
+		env  string
+		want int
+	}{
+		{"", DefaultHierarchySessionBudgetBytes},
+		{"   ", DefaultHierarchySessionBudgetBytes},
+		{"abc", DefaultHierarchySessionBudgetBytes},
+		{"12.5", DefaultHierarchySessionBudgetBytes},
+		{"0", DefaultHierarchySessionBudgetBytes},
+		{"-100", DefaultHierarchySessionBudgetBytes},
+		{"999999999999999999999999", DefaultHierarchySessionBudgetBytes},
+		{"1024", 1024},
+		{" 2048 ", 2048},
+		{"65536", 65536},
+	}
+	for _, tc := range cases {
+		t.Setenv("REFLECT_HIERARCHY_SESSION_BUDGET_BYTES", tc.env)
+		if got := HierarchySessionBudgetBytesFromEnv(); got != tc.want {
+			t.Errorf("env %q: got %d, want %d", tc.env, got, tc.want)
+		}
+	}
+}
+
 func TestParsePathsFrontmatterForms(t *testing.T) {
 	patterns, body, scoped := parsePathsFrontmatter("---\npaths:\n  - \"src/**\"\n  - '*.md'\n---\nBODY\n")
 	if !scoped || len(patterns) != 2 || patterns[0] != "src/**" {

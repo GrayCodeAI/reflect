@@ -48,7 +48,7 @@ func guardedCommit(t *testing.T, root string) {
 
 // guardedTrackerCtx returns a context wired to a real hunkreview tracker
 // the way engine.ToolService wires it: hooks feed BeforeMutate/AfterMutate.
-func guardedTrackerCtx(t *testing.T, root string, claim func(string) bool) (context.Context, *hunkreview.Tracker) {
+func guardedTrackerCtx(t *testing.T, root string, claim HierarchyClaimer) (context.Context, *hunkreview.Tracker) {
 	t.Helper()
 	tr := hunkreview.NewTrackerWithShadow(root, "test-session", filepath.Join(t.TempDir(), "shadow"))
 	if err := tr.BeginTurn(context.Background()); err != nil {
