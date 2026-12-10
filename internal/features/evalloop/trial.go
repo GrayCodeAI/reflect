@@ -45,24 +45,30 @@ func (h *TrialHarness) services() []profile.Row {
 
 // Trial records the evidence and verdict for one independent session.
 type Trial struct {
-	Task            string  `json:"task"`
-	CasePath        string  `json:"case_path,omitempty"`
-	TaskHash        string  `json:"task_hash,omitempty"`
-	Status          string  `json:"status"` // passed, failed, error, or completed (ungraded prompt)
-	Detail          string  `json:"detail,omitempty"`
-	Model           string  `json:"model"`
-	Provider        string  `json:"provider"`
-	Output          string  `json:"output"`
-	Events          int     `json:"events"`
-	TokensEstimated bool    `json:"tokens_estimated"`
-	TokensUsed      int     `json:"tokens_used"`
-	CostUSD         float64 `json:"cost_usd"`
-	Duration        string  `json:"duration"` // agent time, excluding grading
-	GradeDuration   string  `json:"grade_duration,omitempty"`
-	TranscriptPath  string  `json:"transcript_path,omitempty"`
-	EventsPath      string  `json:"events_path,omitempty"`
-	SourcePath      string  `json:"source_path,omitempty"`
-	ReproHash       string  `json:"repro_hash,omitempty"`
+	Task            string `json:"task"`
+	CasePath        string `json:"case_path,omitempty"`
+	TaskHash        string `json:"task_hash,omitempty"`
+	Status          string `json:"status"` // passed, failed, error, or completed (ungraded prompt)
+	Detail          string `json:"detail,omitempty"`
+	Model           string `json:"model"`
+	Provider        string `json:"provider"`
+	Output          string `json:"output"`
+	Events          int    `json:"events"`
+	TokensEstimated bool   `json:"tokens_estimated"`
+	TokensUsed      int    `json:"tokens_used"`
+	// Per-axis token splits behind TokensUsed (cache-read / cache-write
+	// from the session cost snapshot). Zero means unset.
+	PromptTokens     int     `json:"prompt_tokens,omitempty"`
+	CompletionTokens int     `json:"completion_tokens,omitempty"`
+	CachedTokens     int     `json:"cached_tokens,omitempty"`
+	CacheWriteTokens int     `json:"cache_write_tokens,omitempty"`
+	CostUSD          float64 `json:"cost_usd"`
+	Duration         string  `json:"duration"` // agent time, excluding grading
+	GradeDuration    string  `json:"grade_duration,omitempty"`
+	TranscriptPath   string  `json:"transcript_path,omitempty"`
+	EventsPath       string  `json:"events_path,omitempty"`
+	SourcePath       string  `json:"source_path,omitempty"`
+	ReproHash        string  `json:"repro_hash,omitempty"`
 	// Harbor-style trial layout (P1-10): config.json pins model/config,
 	// trajectory.json is the ATIF-v1.8 export, artifacts/ holds recorded
 	// outputs, verifier-result.json is the scorer verdict. Legacy paths
@@ -149,6 +155,8 @@ func RunTrial(ctx context.Context, client engine.ChatClient, provider, model, pr
 	t.Duration, t.ReproHash = result.Duration.String(), result.ReproHash
 	t.TokensEstimated = result.TokensEstimated
 	t.CostUSD, t.TokensUsed = result.CostUSD, result.TokensUsed
+	t.PromptTokens, t.CompletionTokens = result.PromptTokens, result.CompletionTokens
+	t.CachedTokens, t.CacheWriteTokens = result.CachedTokens, result.CacheWriteTokens
 	if len(result.Transcript) > 0 {
 		t.TranscriptPath = filepath.Join(dir, "transcript.json")
 		if err := os.WriteFile(t.TranscriptPath, result.Transcript, 0o600); err != nil {
@@ -254,10 +262,39 @@ func trialTrajectory(transcript []byte, prompt string, t Trial, tokensUsed int, 
 		msgs = []types.RelayMessage{{Role: "user", Content: prompt}}
 	}
 	opts := atif.ConvertOptions{AgentVersion: reflectmod.Version, ModelName: t.Model}
+	// ATIF final_metrics keeps the prompt/completion/cached axes separate,
+	// so thread the per-axis splits from the cost snapshot (copied onto the
+	// Trial in RunTrial) into their schema fields. The combined count also
+	// stays as agent extra for backward compatibility.
+	if t.PromptTokens > 0 {
+		promptTokens := t.PromptTokens
+		opts.PromptTokens = &promptTokens
+	}
+	if t.CompletionTokens > 0 {
+		completionTokens := t.CompletionTokens
+		opts.CompletionTokens = &completionTokens
+	}
+	extra := map[string]any{}
 	if tokensUsed > 0 {
-		// TokensUsed is prompt+completion combined; ATIF final_metrics keeps
-		// the axes separate, so record the combined count as agent extra.
-		opts.Extra = map[string]any{"reflect_tokens_used_total": tokensUsed}
+		extra["reflect_tokens_used_total"] = tokensUsed
+	}
+	if t.CachedTokens > 0 {
+		// ATIF requires cached_tokens to be a subset of prompt_tokens when
+		// both are set; a provider reporting cache reads disjoint from its
+		// prompt count goes to extra instead of failing validation.
+		if t.PromptTokens == 0 || t.CachedTokens <= t.PromptTokens {
+			cachedTokens := t.CachedTokens
+			opts.CachedTokens = &cachedTokens
+		} else {
+			extra["reflect_cached_tokens"] = t.CachedTokens
+		}
+	}
+	if t.CacheWriteTokens > 0 {
+		// ATIF-v1.8 final_metrics has no cache-write field.
+		extra["reflect_cache_write_tokens"] = t.CacheWriteTokens
+	}
+	if len(extra) > 0 {
+		opts.Extra = extra
 	}
 	if costUSD > 0 {
 		opts.CostUSD = &costUSD

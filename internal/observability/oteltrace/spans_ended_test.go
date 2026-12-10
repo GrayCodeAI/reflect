@@ -225,6 +225,73 @@ func TestOtelStartSessionSpanTagsRealSessionID(t *testing.T) {
 	}
 }
 
+// TestOtelToolEventsCarryParentSessionID: a tool span started in the
+// agent-loop span's ctx copies its session.id tag, and tool.start,
+// tool.end (ok and error), and the legacy error event all carry
+// session_id so the JSONL stream is attributable by session.
+func TestOtelToolEventsCarryParentSessionID(t *testing.T) {
+	var buf bytes.Buffer
+	prev := DefaultEmitter()
+	SetDefaultEmitter(NewJSONLEmitter(&buf))
+	defer SetDefaultEmitter(prev)
+
+	tr := NewTracer()
+	loopCtx, _ := StartAgentLoopSpan(context.Background(), tr, "sess-tool-1", "p", "m", 1)
+
+	_, toolSpan := StartToolSpan(loopCtx, tr, "Bash", "call-9")
+	if got := toolSpan.Tags["session.id"]; got != "sess-tool-1" {
+		t.Fatalf("tool span session.id tag = %q, want sess-tool-1 (copied from parent)", got)
+	}
+	EndSpanWithError(toolSpan, nil)
+
+	_, toolSpan2 := StartToolSpan(loopCtx, tr, "Bash", "call-10")
+	EndSpanWithError(toolSpan2, errors.New("boom "+testSecret))
+
+	events := parseHostEventRecords(t, &buf)
+	wantKinds := []string{HostEventTurnStart, HostEventToolStart, HostEventToolEnd, HostEventToolStart, HostEventError, HostEventToolEnd}
+	if len(events) != len(wantKinds) {
+		t.Fatalf("events = %v, want kinds %v\n%s", kindsOf(events), wantKinds, buf.String())
+	}
+	for i, want := range wantKinds {
+		if events[i].Kind != want {
+			t.Fatalf("event[%d].kind = %q, want %q (all: %v)", i, events[i].Kind, want, kindsOf(events))
+		}
+		if events[i].SessionID != "sess-tool-1" {
+			t.Fatalf("event[%d] (%s) session_id = %q, want sess-tool-1", i, events[i].Kind, events[i].SessionID)
+		}
+	}
+	if strings.Contains(buf.String(), testSecret) {
+		t.Fatalf("error text leaked into host events:\n%s", buf.String())
+	}
+}
+
+// TestOtelToolEventsWithoutParentUnattributed: a tool span on a span-less
+// ctx (direct ExecuteOne callers) keeps the prior behaviour — no
+// session.id tag and no session_id key on the wire.
+func TestOtelToolEventsWithoutParentUnattributed(t *testing.T) {
+	var buf bytes.Buffer
+	prev := DefaultEmitter()
+	SetDefaultEmitter(NewJSONLEmitter(&buf))
+	defer SetDefaultEmitter(prev)
+
+	tr := NewTracer()
+	_, span := StartToolSpan(context.Background(), tr, "Bash", "call-1")
+	if got := span.Tags["session.id"]; got != "" {
+		t.Fatalf("tool span session.id tag = %q, want absent without a parent span", got)
+	}
+	EndSpanWithError(span, errors.New("boom "+testSecret))
+
+	events := parseHostEventRecords(t, &buf)
+	for _, ev := range events {
+		if ev.SessionID != "" {
+			t.Fatalf("event (%s) session_id = %q, want unattributed", ev.Kind, ev.SessionID)
+		}
+	}
+	if strings.Contains(buf.String(), "session_id") {
+		t.Fatalf("unattributed events must not carry a session_id key:\n%s", buf.String())
+	}
+}
+
 // TestOtelNonToolSpanEmitsNoEndedEvent: session/ad-hoc spans keep the
 // legacy silence (no tool.end/turn.end, no error event on success).
 func TestOtelNonToolSpanEmitsNoEndedEvent(t *testing.T) {
