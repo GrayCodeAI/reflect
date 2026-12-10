@@ -102,6 +102,13 @@ Compress conversation history to save context:
 
 Auto-compact triggers when context window approaches limit.
 
+When compaction drops or summarizes older turns, Reflect retains the verbatim
+originals as a transcript segment under the session's `compaction/` directory
+(indexed by `INDEX.md`), and the compaction event facts carry a `segment_ids`
+pointer to that segment. This is on by default. To restore the legacy event
+shape (no `segment_ids` pointers, and no segment capture on the split/truncate
+paths), set `REFLECT_COMPACTION_TOMBSTONE=0`.
+
 ---
 
 ## Session Info
