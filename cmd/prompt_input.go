@@ -111,46 +111,84 @@ func (p promptInput) readLineCtx(ctx context.Context, prompt string) (string, er
 
 func configureInteractivePrompts(sess *engine.Session, input promptInput) {
 	sess.PermSvc().SetPermissionFn(func(req safety.PermissionRequest) {
-		answer, err := input.readLine(formatInteractivePermissionPrompt(req))
-		if err != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "\nAllow %s: %s (denied: %v)\n", req.ToolName, req.Summary, err)
-			resolvePermissionResponse(&req, false)
-			return
+		// The engine calls PromptFn synchronously before its own
+		// 5-minute select (permission_engine.go promptDecisionWithSummary),
+		// so that select is unreachable while this prompt blocks in a
+		// bare read. Bound the read here with the same
+		// interactivePromptTimeout the TUI card uses, parented on the
+		// request ctx so caller cancellation/deadline still wins. A
+		// nil request ctx (direct test/EvaluateTool-shaped calls)
+		// normalizes to Background so WithTimeout cannot panic.
+		ctx := req.Context
+		if ctx == nil {
+			ctx = context.Background()
 		}
-		answer = strings.ToLower(strings.TrimSpace(answer))
-		allow := answer == "y" || answer == "yes"
-		var remember func()
-		switch answer {
-		case "s", "session":
-			allow = true
-			remember = func() { _ = rememberSessionPermission(sess, &req, true) }
-		case "d", "deny-session":
-			allow = false
-			remember = func() { _ = sess.PermSvc().RememberSessionTool(req.ToolName, false) }
-		case "p", "allow-project", "x", "deny-project":
-			decision := stableid.Allow
-			if answer == "x" || answer == "deny-project" {
-				decision = stableid.Deny
-			}
-			allow = sess.PermSvc().ExactRulesConfigured()
-			if decision == stableid.Deny {
-				allow = false
-			}
-			if allow {
-				remember = func() { _, _ = rememberExactPermissionForSession(sess, &req, decision) }
-			}
-		}
-		if !resolvePermissionResponse(&req, allow) {
-			// A cancelled or stale request must not leave behind a remembered rule.
-			return
-		}
-		if remember != nil {
-			remember()
-		}
+		promptCtx, cancel := context.WithTimeout(ctx, interactivePromptTimeout)
+		defer cancel()
+		answerPermissionPrompt(sess, input, req, promptCtx)
 	})
 	sess.SetAskUserFn(func(question string) (string, error) {
 		return input.readLine(fmt.Sprintf("\n%s\n> ", question))
 	})
+}
+
+// answerPermissionPrompt reads one line-mode permission answer over
+// input, honoring ctx via readLineCtx, and resolves req exactly once.
+// Any read error — ctx deadline (the interactivePromptTimeout bound
+// applied by configureInteractivePrompts), caller cancellation, IO
+// error, or no interactive input — takes the deny branch below:
+// resolvePermissionResponse(false) is the engine's only PromptFn
+// error signal, and the engine maps it to DecisionDeny (fail-closed).
+// The stdin-branch abandonment documented on readLineCtx applies
+// unchanged: on expiry the reader goroutine stays blocked in
+// ReadString(os.Stdin) because stdin is never closed — and unlike
+// consent, this input is session-shared, so a later prompt's read
+// races the abandoned goroutine for typed input (accepted residual
+// risk; the tty branch instead closes the shared tty, after which
+// later prompts fail closed on read error). Split from the
+// PermissionFn closure so tests can inject a short ctx and a fake
+// promptInput, mirroring promptConsentLine. Ask-user and
+// confirmDestructive deliberately keep the unbounded readLine: neither
+// sits behind the engine's prompt timeout (ask-user has no ctx in its
+// signature; confirmDestructive is a user-invoked CLI confirmation,
+// not a mid-turn prompt).
+func answerPermissionPrompt(sess *engine.Session, input promptInput, req safety.PermissionRequest, ctx context.Context) {
+	answer, err := input.readLineCtx(ctx, formatInteractivePermissionPrompt(req))
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "\nAllow %s: %s (denied: %v)\n", req.ToolName, req.Summary, err)
+		resolvePermissionResponse(&req, false)
+		return
+	}
+	answer = strings.ToLower(strings.TrimSpace(answer))
+	allow := answer == "y" || answer == "yes"
+	var remember func()
+	switch answer {
+	case "s", "session":
+		allow = true
+		remember = func() { _ = rememberSessionPermission(sess, &req, true) }
+	case "d", "deny-session":
+		allow = false
+		remember = func() { _ = sess.PermSvc().RememberSessionTool(req.ToolName, false) }
+	case "p", "allow-project", "x", "deny-project":
+		decision := stableid.Allow
+		if answer == "x" || answer == "deny-project" {
+			decision = stableid.Deny
+		}
+		allow = sess.PermSvc().ExactRulesConfigured()
+		if decision == stableid.Deny {
+			allow = false
+		}
+		if allow {
+			remember = func() { _, _ = rememberExactPermissionForSession(sess, &req, decision) }
+		}
+	}
+	if !resolvePermissionResponse(&req, allow) {
+		// A cancelled or stale request must not leave behind a remembered rule.
+		return
+	}
+	if remember != nil {
+		remember()
+	}
 }
 
 func formatInteractivePermissionPrompt(req safety.PermissionRequest) string {
