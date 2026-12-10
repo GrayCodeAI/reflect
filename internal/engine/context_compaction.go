@@ -8,6 +8,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine/token"
 
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
+	"github.com/GrayCodeAI/reflect/internal/observability/oteltrace"
 	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/types"
@@ -183,6 +184,8 @@ func (s *Session) recordCompaction(strategy string, tokensBefore, tokensAfter in
 	if s == nil || strategy == "" {
 		return
 	}
+	// Content-free host event: strategy name only, never summary text.
+	oteltrace.EmitHostEvent(oteltrace.CompactionEvent(strategy))
 	s.notifyCompaction(CompactionEvent{
 		Strategy:     strategy,
 		TokensBefore: tokensBefore,

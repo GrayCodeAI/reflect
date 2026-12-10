@@ -1,0 +1,216 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/engine/safety"
+	"github.com/GrayCodeAI/reflect/internal/observability/oteltrace"
+	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/GrayCodeAI/reflect/internal/tool"
+	"github.com/GrayCodeAI/reflect/internal/types"
+)
+
+// captureHostEmitter records host events in-process (Enabled=true) so
+// engine emission sites can be asserted on the safe HostEvent shape.
+type captureHostEmitter struct {
+	mu     sync.Mutex
+	events []oteltrace.HostEvent
+}
+
+func (c *captureHostEmitter) Enabled() bool { return true }
+func (c *captureHostEmitter) Emit(ev oteltrace.HostEvent) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.events = append(c.events, ev)
+}
+func (c *captureHostEmitter) Close() error { return nil }
+
+func (c *captureHostEmitter) find(kind string) []oteltrace.HostEvent {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []oteltrace.HostEvent
+	for _, ev := range c.events {
+		if ev.Kind == kind {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func (c *captureHostEmitter) all() []oteltrace.HostEvent {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]oteltrace.HostEvent(nil), c.events...)
+}
+
+func installCaptureHostEmitter(t *testing.T) *captureHostEmitter {
+	t.Helper()
+	cap := &captureHostEmitter{}
+	prev := oteltrace.DefaultEmitter()
+	oteltrace.SetDefaultEmitter(cap)
+	t.Cleanup(func() { oteltrace.SetDefaultEmitter(prev) })
+	return cap
+}
+
+const otelTestSecret = "sk-otel-secret-must-not-leak"
+
+// TestOtelApprovalAndToolEndedEventsAllow: a permitted+executed tool
+// emits approval(allow) and tool.end(ok) carrying no args/content.
+func TestOtelApprovalAndToolEndedEventsAllow(t *testing.T) {
+	storage.SetTestDirs(t, t.TempDir())
+	sess := NewSession("test", "test", "system", tool.NewRegistry(orderedReadTool{}))
+	sess.PermSvc().SetAutonomy(safety.AutonomyYOLO)
+	cap := installCaptureHostEmitter(t)
+
+	ch := make(chan StreamEvent, 16)
+	call := types.ToolCall{
+		ID:        "ok-1",
+		Name:      "Read",
+		Arguments: map[string]interface{}{"id": 7, "delay": 3, "note": otelTestSecret},
+	}
+	results := sess.Tools().ExecuteAll(context.Background(), []types.ToolCall{call}, ch, 0, "")
+	if len(results) != 1 || results[0].isErr {
+		t.Fatalf("allow call must succeed: %+v", results)
+	}
+
+	approvals := cap.find(oteltrace.HostEventApproval)
+	if len(approvals) != 1 || approvals[0].ToolName != "Read" || approvals[0].ApprovalDecision != "allow" {
+		t.Fatalf("approval events = %+v, want exactly one Read/allow", approvals)
+	}
+	ends := cap.find(oteltrace.HostEventToolEnd)
+	if len(ends) != 1 || ends[0].ToolName != "Read" || ends[0].ToolCallID != "ok-1" || ends[0].Status != "ok" || ends[0].ErrorKind != "" {
+		t.Fatalf("tool.end events = %+v, want one Read/ok-1/ok", ends)
+	}
+	if len(cap.find(oteltrace.HostEventToolStart)) != 1 {
+		t.Fatalf("tool.start events = %+v, want exactly one", cap.find(oteltrace.HostEventToolStart))
+	}
+	blob := fmt.Sprintf("%+v", cap.all())
+	if strings.Contains(blob, otelTestSecret) || strings.Contains(blob, "result-7") {
+		t.Fatalf("host events leaked args/content: %s", blob)
+	}
+}
+
+// TestOtelApprovalAndToolEndedEventsDeny: a denied tool emits
+// approval(deny) and tool.end(error/other) via the finishDenied path,
+// with no denial text or args in any host event.
+func TestOtelApprovalAndToolEndedEventsDeny(t *testing.T) {
+	storage.SetTestDirs(t, t.TempDir())
+	sess := NewSession("test", "test", "system", tool.NewRegistry(orderedReadTool{}))
+	sess.PermSvc().SetDryRun(true)
+	cap := installCaptureHostEmitter(t)
+
+	ch := make(chan StreamEvent, 8)
+	call := types.ToolCall{
+		ID:        "denied-1",
+		Name:      "Read",
+		Arguments: map[string]interface{}{"id": 7, "note": otelTestSecret},
+	}
+	results := sess.Tools().ExecuteAll(context.Background(), []types.ToolCall{call}, ch, 0, "")
+	if len(results) != 1 || !results[0].isErr {
+		t.Fatalf("denied call must fail: %+v", results)
+	}
+
+	approvals := cap.find(oteltrace.HostEventApproval)
+	if len(approvals) != 1 || approvals[0].ToolName != "Read" || approvals[0].ApprovalDecision != "deny" {
+		t.Fatalf("approval events = %+v, want exactly one Read/deny", approvals)
+	}
+	ends := cap.find(oteltrace.HostEventToolEnd)
+	if len(ends) != 1 || ends[0].ToolName != "Read" || ends[0].ToolCallID != "denied-1" || ends[0].Status != "error" || ends[0].ErrorKind != "other" {
+		t.Fatalf("tool.end events = %+v, want one Read/denied-1/error/other", ends)
+	}
+	blob := fmt.Sprintf("%+v", cap.all())
+	if strings.Contains(blob, otelTestSecret) || strings.Contains(blob, results[0].output) {
+		t.Fatalf("host events leaked args/denial text: %s (output %q)", blob, results[0].output)
+	}
+}
+
+// TestOtelCompactionEventEmitted: recordCompaction emits
+// compaction(strategy) only — never the summary text — and an empty
+// strategy emits nothing.
+func TestOtelCompactionEventEmitted(t *testing.T) {
+	cap := installCaptureHostEmitter(t)
+	s := testSession(t, 128000)
+	s.lastCompactionSummary = "summary containing " + otelTestSecret
+	s.lastCompactionMsgDelta = 2
+	s.recordCompaction("smart", 1000, 100, false)
+	s.recordCompaction("", 1000, 100, false)
+
+	events := cap.find(oteltrace.HostEventCompaction)
+	if len(events) != 1 || events[0].CompactionStrategy != "smart" {
+		t.Fatalf("compaction events = %+v, want exactly one strategy=smart", events)
+	}
+	blob := fmt.Sprintf("%+v", cap.all())
+	if strings.Contains(blob, otelTestSecret) || strings.Contains(blob, "summary containing") {
+		t.Fatalf("compaction host event leaked summary text: %s", blob)
+	}
+}
+
+// TestOtelTurnEventsCarrySessionIDAndTokens: a full streamed turn emits
+// turn.start/turn.end with the session's real persist id, and turn.end
+// carries the usage token counts from the stream.
+func TestOtelTurnEventsCarrySessionIDAndTokens(t *testing.T) {
+	storage.SetTestDirs(t, t.TempDir())
+	client := &resilienceBoundaryClient{streams: [][]types.RelayStreamEvent{
+		{
+			{Type: "content", Content: "Hello."},
+			{Type: "done", StopReason: "end_turn", Usage: &types.RelayUsage{PromptTokens: 11, CompletionTokens: 7}},
+		},
+	}}
+	sess := NewSessionWithClient(client, "test", "test-model", "test system", tool.NewRegistry(orderedReadTool{}), false)
+	sess.SetPersistID("sess-turn-1")
+	sess.PermSvc().SetAutonomy(safety.AutonomyYOLO)
+	sess.LifecycleSvc().Limits().SetMaxTurns(3)
+	cap := installCaptureHostEmitter(t)
+
+	sess.AddUser("Say hello.")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := sess.Stream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range stream {
+	}
+
+	starts := cap.find(oteltrace.HostEventTurnStart)
+	if len(starts) != 1 || starts[0].SessionID != "sess-turn-1" {
+		t.Fatalf("turn.start events = %+v, want exactly one with session sess-turn-1", starts)
+	}
+	ends := cap.find(oteltrace.HostEventTurnEnd)
+	if len(ends) != 1 || ends[0].SessionID != "sess-turn-1" || ends[0].Status != "ok" ||
+		ends[0].PromptTokens != 11 || ends[0].CompletionTokens != 7 {
+		t.Fatalf("turn.end events = %+v, want one sess-turn-1/ok with 11/7 tokens", ends)
+	}
+}
+
+// TestOtelDisabledEmitterLeavesToolResultsUnchanged: with the Noop
+// default emitter, execution results are identical (allow succeeds,
+// deny fails) — emission is fully inert when disabled.
+func TestOtelDisabledEmitterLeavesToolResultsUnchanged(t *testing.T) {
+	storage.SetTestDirs(t, t.TempDir())
+	prev := oteltrace.DefaultEmitter()
+	oteltrace.SetDefaultEmitter(oteltrace.NoopEmitter{})
+	defer oteltrace.SetDefaultEmitter(prev)
+
+	sess := NewSession("test", "test", "system", tool.NewRegistry(orderedReadTool{}))
+	sess.PermSvc().SetAutonomy(safety.AutonomyYOLO)
+	results := sess.Tools().ExecuteAll(context.Background(),
+		[]types.ToolCall{{ID: "ok-1", Name: "Read", Arguments: map[string]interface{}{"id": 7}}},
+		make(chan StreamEvent, 8), 0, "")
+	if len(results) != 1 || results[0].isErr || results[0].output != "result-7" {
+		t.Fatalf("disabled emitter changed allow result: %+v", results)
+	}
+
+	sess.PermSvc().SetDryRun(true)
+	results = sess.Tools().ExecuteAll(context.Background(),
+		[]types.ToolCall{{ID: "denied-1", Name: "Read", Arguments: map[string]interface{}{"id": 7}}},
+		make(chan StreamEvent, 8), 0, "")
+	if len(results) != 1 || !results[0].isErr {
+		t.Fatalf("disabled emitter changed deny result: %+v", results)
+	}
+}

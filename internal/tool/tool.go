@@ -254,6 +254,18 @@ type HierarchyClaimer interface {
 	SettleHierarchyInstruction(instructionPath string, deliveredBytes int)
 }
 
+// HierarchyBudgetPeeker is an OPTIONAL interface a HierarchyClaimer may
+// also implement to expose a read-only peek at its session budget
+// (delivered bytes, budget bytes, remaining bytes = budget − delivered
+// − reserved, and files marked delivered this session). Callers assert
+// it via type assertion; claimers without it (tests, direct tool calls)
+// are unaffected — no Claim/Settle signature changes. Hierarchy
+// delivery uses it only to skip candidate collection once the budget
+// is exhausted (remaining ≤ 0), where every claim would refuse anyway.
+type HierarchyBudgetPeeker interface {
+	HierarchyBudgetStatus() (deliveredBytes, budgetBytes, remainingBytes, deliveredFiles int)
+}
+
 // ToolContext carries session-level functions for tools that need them.
 type ToolContext struct {
 	Tasks               func() (*TaskStore, error)

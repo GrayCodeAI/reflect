@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/GrayCodeAI/reflect/internal/engine"
 )
 
 func TestContextSubcommand_ShowsInstructionInspector(t *testing.T) {
@@ -38,6 +40,49 @@ func TestContextSubcommand_ShowsInstructionInspector(t *testing.T) {
 		}
 		if !strings.Contains(content, agentsPath) {
 			t.Errorf("%s inspector missing loaded path %s:\n%s", text, agentsPath, content)
+		}
+	}
+}
+
+func TestContextSubcommand_ShowsHierarchyBudgetLine(t *testing.T) {
+	// Isolate the user instruction file (see sibling tests) and pin the
+	// session hierarchy budget so the usage line is exact.
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("REFLECT_CONFIG_DIR", filepath.Join(t.TempDir(), "config"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "xdg"))
+	t.Setenv("REFLECT_HIERARCHY_SESSION_BUDGET_BYTES", "1000")
+
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("context instructions"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	orig, _ := os.Getwd()
+	_ = os.Chdir(dir)
+	defer os.Chdir(orig)
+
+	sess := engine.NewSession("test", "test-model", "system", nil)
+	tools := sess.Tools()
+	if tools == nil {
+		t.Fatal("wired session must expose a ToolService")
+	}
+	if _, ok := tools.ClaimHierarchyInstruction(filepath.Join(dir, "AGENTS.md"), 400); !ok {
+		t.Fatal("setup claim failed")
+	}
+	tools.SettleHierarchyInstruction(filepath.Join(dir, "AGENTS.md"), 400)
+
+	want := "hierarchy session budget: 400 / 1000 bytes used (1 files delivered)"
+	for _, text := range []string{"/context", "/context show"} {
+		m := &chatModel{session: sess}
+		_, _ = (&contextSubcommand{}).Handle(m, nil, text)
+		if len(m.messages) == 0 {
+			t.Fatalf("%s produced no messages", text)
+		}
+		content := m.messages[len(m.messages)-1].content
+		if !strings.Contains(content, want) {
+			t.Errorf("%s missing hierarchy budget line %q:\n%s", text, want, content)
 		}
 	}
 }

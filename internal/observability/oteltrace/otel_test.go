@@ -99,7 +99,7 @@ func TestStartAgentLoopSpan(t *testing.T) {
 	tr := NewTracer()
 	ctx := context.Background()
 
-	ctx, span := StartAgentLoopSpan(ctx, tr, "anthropic", "claude-4", 10)
+	ctx, span := StartAgentLoopSpan(ctx, tr, "sess-1", "anthropic", "claude-4", 10)
 	if span == nil {
 		t.Fatal("expected non-nil span")
 	}
@@ -108,6 +108,9 @@ func TestStartAgentLoopSpan(t *testing.T) {
 	}
 	if span.Tags["provider"] != "anthropic" {
 		t.Errorf("expected provider=anthropic, got %s", span.Tags["provider"])
+	}
+	if span.Tags["session.id"] != "sess-1" {
+		t.Errorf("expected session.id=sess-1, got %s", span.Tags["session.id"])
 	}
 
 	span.Finish()
