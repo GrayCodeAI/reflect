@@ -126,10 +126,12 @@ func Start(ctx context.Context, command string, args []string, opts ...ClientOpt
 
 	cmd := exec.CommandContext(context.Background(), command, args...) // #nosec G204 -- host-configured ACP executable and argv; process lifetime is managed by Client.Close
 	setCmdProcessGroup(cmd)
-	// The ACP peer is an extension subprocess: allowlisted parent env plus
-	// explicitly configured extras only — provider keys and REFLECT_*
-	// control vars never leak into it.
-	cmd.Env = reflectenv.ExtensionEnv(opt.Env...)
+	// The ACP peer is a host-launched subprocess: allowlisted parent env
+	// inheritance (provider keys and parent REFLECT_* control vars never
+	// leak), plus the host's explicit WithEnv entries after hijack
+	// sanitization. Host-explicit REFLECT_* keys (e.g. sdk.Launch setting
+	// REFLECT_CONFIG_DIR for a reflect subprocess) are kept — see HostEnv.
+	cmd.Env = reflectenv.HostEnv(opt.Env...)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

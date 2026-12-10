@@ -65,6 +65,36 @@ func TestExtensionEnv_ExplicitExtraFiltered(t *testing.T) {
 	}
 }
 
+// HostEnv (acp.Start host-launch path): parent inheritance stays
+// allowlisted, hijack extras are dropped, but host-explicit REFLECT_*
+// config keys survive (sdk.Launch -> reflect subprocess contract).
+func TestHostEnv_ExplicitReflectKeptParentFiltered(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("REFLECT_PARENT_SECRET", "leaked")
+	t.Setenv("OPENAI_API_KEY", "sk-parent")
+	got := envMap(HostEnv(
+		"REFLECT_CONFIG_DIR=/tmp/host-config",
+		"REFLECT_SDK_TEST_CHILD=1",
+		"PATH=/evil",
+		"LD_PRELOAD=/evil.so",
+	))
+	if got["REFLECT_CONFIG_DIR"] != "/tmp/host-config" || got["REFLECT_SDK_TEST_CHILD"] != "1" {
+		t.Fatalf("host-explicit REFLECT_* must pass: %v", got)
+	}
+	if _, ok := got["REFLECT_PARENT_SECRET"]; ok {
+		t.Fatal("parent REFLECT_* must not be inherited")
+	}
+	if _, ok := got["OPENAI_API_KEY"]; ok {
+		t.Fatal("parent provider key must not be inherited")
+	}
+	if got["PATH"] != "/usr/bin:/bin" {
+		t.Fatalf("hijack PATH extra must be dropped, got %q", got["PATH"])
+	}
+	if _, ok := got["LD_PRELOAD"]; ok {
+		t.Fatal("hijack LD_PRELOAD extra must be dropped")
+	}
+}
+
 func TestExtensionEnv_ChildProcessHasNoSecrets(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh unavailable")

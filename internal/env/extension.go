@@ -117,6 +117,37 @@ func FilterExtensionExtra(extra []string) []string {
 	return out
 }
 
+// HostEnv builds the environment for a subprocess launched by the host
+// program itself (acp.Start via sdk.WithEnv): allowlisted-only parent
+// inheritance, plus the caller's explicit entries after hijack
+// sanitization (PATH/LD_PRELOAD-style keys dropped). Unlike
+// FilterExtensionExtra, explicit REFLECT_* keys are kept: the caller is
+// the embedding host (same trust as os.Environ), and hosts legitimately
+// configure a reflect subprocess with REFLECT_CONFIG_DIR/REFLECT_STATE_DIR;
+// silently dropping those broke sdk.Launch. Parent REFLECT_* variables are
+// still never inherited.
+func HostEnv(extra ...string) []string {
+	merged := make(map[string]string)
+	for _, kv := range ExtensionEnv() {
+		name, _, _ := strings.Cut(kv, "=")
+		merged[name] = kv
+	}
+	for _, kv := range SanitizeEnv(extra).Env {
+		name, _, _ := strings.Cut(kv, "=")
+		merged[name] = kv
+	}
+	order := make([]string, 0, len(merged))
+	for name := range merged {
+		order = append(order, name)
+	}
+	sort.Strings(order)
+	out := make([]string, 0, len(order))
+	for _, name := range order {
+		out = append(out, merged[name])
+	}
+	return out
+}
+
 // ExtensionEnvMap is ExtensionEnv for map-form explicit entries.
 func ExtensionEnvMap(extra map[string]string) []string {
 	if len(extra) == 0 {

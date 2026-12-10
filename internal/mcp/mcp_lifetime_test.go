@@ -10,7 +10,10 @@ import (
 )
 
 func TestConnectSurvivesDiscoveryCancellation(t *testing.T) {
-	t.Setenv("REFLECT_MCP_TEST_CHILD", "1")
+	// Signal var uses an LC_* name: Connect sanitizes the child env to the
+	// extension allowlist (#14), which passes LC_* inherited vars but drops
+	// REFLECT_* — a REFLECT_-prefixed signal never reached the fixture.
+	t.Setenv("LC_MCP_TEST_CHILD", "1")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	server, err := Connect(ctx, "fixture", os.Args[0], "-test.run=^TestMCPStdioProcessHelper$")
 	cancel()
@@ -28,7 +31,7 @@ func TestConnectSurvivesDiscoveryCancellation(t *testing.T) {
 }
 
 func TestMCPStdioProcessHelper(t *testing.T) {
-	if os.Getenv("REFLECT_MCP_TEST_CHILD") != "1" {
+	if os.Getenv("LC_MCP_TEST_CHILD") != "1" {
 		return
 	}
 	scanner := bufio.NewScanner(os.Stdin)
