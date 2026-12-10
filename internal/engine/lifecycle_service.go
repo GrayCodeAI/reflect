@@ -5,7 +5,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/GrayCodeAI/reflect/internal/engine/cost"
 	"github.com/GrayCodeAI/reflect/internal/engine/scaffold"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/control"
@@ -75,10 +74,9 @@ type LifecycleService struct {
 	lintLoop *validation.LintLoop
 	testLoop *validation.TestLoop
 	// session-level lifecycle hook.
-	lifecycle   *lifecycle.SessionLifecycle
-	costTracker *cost.CostTracker
-	teach       TeachConfig
-	trajectory  *TrajectoryDistiller
+	lifecycle  *lifecycle.SessionLifecycle
+	teach      TeachConfig
+	trajectory *TrajectoryDistiller
 	// smartSkills caches loaded SmartSkills for auto-discovery per-turn.
 	skillsMu       sync.Mutex
 	skillsDisabled bool
@@ -297,8 +295,6 @@ func (s *LifecycleService) ResponseCache() *streaming.ResponseCache { return s.r
 func (s *LifecycleService) Pipeline() *IntegrationPipeline          { return s.pipeline }
 func (s *LifecycleService) Steering() *streaming.SteeringQueue      { return s.steering }
 func (s *LifecycleService) Lifecycle() *lifecycle.SessionLifecycle  { return s.lifecycle }
-func (s *LifecycleService) CostTracker() *cost.CostTracker          { return s.costTracker }
-func (s *LifecycleService) SetCostTracker(c *cost.CostTracker)      { s.costTracker = c }
 func (s *LifecycleService) Teach() TeachConfig                      { return s.teach }
 func (s *LifecycleService) SetTeach(t TeachConfig)                  { s.teach = t }
 func (s *LifecycleService) Trajectory() *TrajectoryDistiller        { return s.trajectory }

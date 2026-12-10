@@ -12,8 +12,6 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/types"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 	"github.com/GrayCodeAI/reflect/internal/usage"
-
-	analytics "github.com/GrayCodeAI/reflect/internal/observability"
 )
 
 // streamUsageLedger prevents providers that repeat their final usage on the
@@ -89,18 +87,13 @@ func (s *Session) recordStreamUsage(ch chan<- StreamEvent, providerUsage *types.
 	s.RecordAPIUsage(prompt, completion)
 	costBefore := s.CostValue().Total()
 	s.CostValue().AddForModel(model, prompt, completion)
+	// Counters-only cache/thinking feeding: Relay PromptTokens already
+	// includes cache reads/writes and CompletionTokens includes thinking,
+	// so these splits update the reporting counters (cost snapshot, ATIF,
+	// ledger) without changing the billed total computed above.
+	s.CostValue().RecordCacheTokens(providerUsage.CacheReadTokens, providerUsage.CacheCreationTokens)
+	s.CostValue().RecordThinkingTokens(providerUsage.ThinkingTokens)
 	requestCost := s.CostValue().Total() - costBefore
-	if tracker := s.LifecycleSvc().CostTracker(); tracker != nil && model != "" {
-		_ = tracker.Record(analytics.CostEntry{
-			Model:        model,
-			TaskType:     taskType,
-			InputTokens:  prompt,
-			OutputTokens: completion,
-			CostUSD:      requestCost,
-			Duration:     time.Since(apiStart),
-			Kept:         true,
-		})
-	}
 
 	// Record this generation in the persistent usage ledger (fx `usage`
 	// parity). TaskType/subagent/mission attribution enable per-helper
@@ -108,17 +101,21 @@ func (s *Session) recordStreamUsage(ch chan<- StreamEvent, providerUsage *types.
 	if s.evalStateDir == "" {
 		attrib := s.usageAttribution()
 		_ = usage.Append(usage.Record{
-			CreatedAtMS:  apiStart.UnixMilli(),
-			Model:        model,
-			Provider:     provider,
-			InputTokens:  prompt,
-			OutputTokens: completion,
-			TotalCost:    requestCost,
-			TaskType:     taskType,
-			SubagentID:   attrib.SubagentID,
-			MissionID:    attrib.MissionID,
-			ProjectKey:   attrib.QuotaProjectKey,
-			WorktreePath: attrib.WorktreePath,
+			CreatedAtMS:      apiStart.UnixMilli(),
+			Model:            model,
+			Provider:         provider,
+			InputTokens:      prompt,
+			OutputTokens:     completion,
+			CacheReadTokens:  providerUsage.CacheReadTokens,
+			CacheWriteTokens: providerUsage.CacheCreationTokens,
+			ReasoningTokens:  providerUsage.ThinkingTokens,
+			TotalCost:        requestCost,
+			TaskType:         taskType,
+			SubagentID:       attrib.SubagentID,
+			MissionID:        attrib.MissionID,
+			SessionID:        s.SessionID(),
+			ProjectKey:       attrib.QuotaProjectKey,
+			WorktreePath:     attrib.WorktreePath,
 		})
 	}
 
