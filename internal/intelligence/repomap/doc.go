@@ -33,10 +33,13 @@
 //
 // reflect ships a second package, internal/context/repomap, that exposes a much
 // narrower surface - essentially just RepoMap(root, budget) (string, error).
-// That package is the prompt-injection shim: it is what reflect's context layer
+// That package is the canonical prompt-map path (see
+// docs/plans/top20-p1-repomap-context.md): it is what reflect's context layer
 // calls when it needs a budgeted overview for the system prompt. It does its
-// own AST parsing, PageRank pass, and rendering, and shares no code with this
-// package beyond the name. The package you are reading is the deeper
+// own AST parsing, PageRank pass, and rendering, and shares no extraction
+// code with this package beyond the name. Generate/Format here are
+// deprecated for prompt injection and now order results by the canonical
+// ranking (see canonical.go). The package you are reading is the deeper
 // analysis engine that drives the higher-level navigators, quality tools, and
 // search index, not the prompt-injection shim. See internal/context/repomap's
 // own package comment for the shim side of the boundary.

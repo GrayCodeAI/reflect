@@ -90,7 +90,7 @@ func (GlobTool) Execute(ctx context.Context, input json.RawMessage) (string, err
 		return "", err
 	}
 	if len(matches) == 0 {
-		return "No files found", nil
+		return "No files found (" + ACISuccessNoOutput + ")", nil
 	}
 	return fmt.Sprintf("%d files:\n%s", len(matches), strings.Join(matches, "\n")), nil
 }

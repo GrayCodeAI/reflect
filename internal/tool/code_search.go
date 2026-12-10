@@ -77,7 +77,7 @@ func (CodeSearchTool) Execute(ctx context.Context, input json.RawMessage) (strin
 	}
 
 	if len(results) == 0 {
-		return "No results found.", nil
+		return "No results found (" + ACISuccessNoOutput + ").", nil
 	}
 
 	// Filter by language if specified

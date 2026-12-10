@@ -10,12 +10,13 @@
 // reflect ships a second package, internal/intelligence/repomap, that exposes
 // a much larger surface: call graphs, search, quality signals, API
 // scanning, incremental indexing, and so on. That package is the deep
-// analysis engine. THIS package is intentionally narrow: one entry point
-// (RepoMap), a single Graph type, a self-contained scan/rank/render
-// pipeline, and a stdlib-only dependency surface. The two packages share
-// no code; they merely share a name and a goal (a useful map of a
-// repository). The deep package's doc.go spells this out from the other
-// side of the boundary.
+// analysis engine. THIS package is the canonical prompt-map path: it
+// produces the token-budgeted, graph-ranked repository overview injected
+// into the system prompt (see docs/plans/top20-p1-repomap-context.md).
+// The intelligence package's Generate is deprecated for prompt maps and
+// now orders its results by this package's ranking; it remains the home
+// of the deep analyses. The two packages share no extraction code; they
+// share a name and a goal (a useful map of a repository).
 //
 // Callers that need more than a budgeted text block - symbol-level
 // navigation, BM25 search, dead-code detection, OpenAPI export, etc. -
@@ -37,7 +38,9 @@
 package repomap
 
 import (
+	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -45,19 +48,26 @@ import (
 type Symbol struct {
 	Name     string // declared identifier
 	Kind     string // "func", "type", "const", "var", "method", etc.
+	Line     int    // 1-based source line of the declaration, 0 if unknown
 	Exported bool   // true if the symbol is part of the file's public surface
+	// Rank is the symbol's reference score: how often the symbol name is
+	// referenced from other scanned files (filled in by RankSymbols).
+	Rank float64
 }
 
 // FileNode is a node in the repository graph.
 type FileNode struct {
 	Path    string   // path relative to the scanned root, slash-separated
 	Lang    string   // detected language ("go", "python", ...)
-	Symbols []Symbol // extracted symbols, in source order
+	Symbols []Symbol // extracted symbols, in source order (reordered by RankSymbols)
 	Imports []string // raw import/reference targets (module paths, file refs)
 	// Rank is the combined importance score: the import-graph PageRank
 	// (filled in by Rank), optionally scaled by a git-churn multiplier
 	// (ApplyChurn).
 	Rank float64
+	// Pinned marks an explicitly listed chat file (see Options.ChatFiles).
+	// Pinned files render before all others, regardless of rank.
+	Pinned bool
 }
 
 // Graph is the in-memory representation of a scanned repository.
@@ -66,6 +76,9 @@ type Graph struct {
 	Nodes map[string]*FileNode
 	// edges[a][b] is the weight of references from file a to file b.
 	edges map[string]map[string]float64
+	// contents holds each scanned file's source for symbol reference
+	// counting (RankSymbols). Empty when the graph was built by hand.
+	contents map[string]string
 }
 
 // Options configures a RepoMap build.
@@ -78,6 +91,14 @@ type Options struct {
 	MaxSymbolsPerFile int
 	// ExportedOnly, when true, lists only exported/public symbols.
 	ExportedOnly bool
+	// Roots, when non-empty, names multiple roots to scan (multi-root
+	// folders). Build/RepoMap use it via BuildRoots/RepoMapRoots; the
+	// single-root entry points ignore it.
+	Roots []string
+	// ChatFiles lists files the user explicitly put in the chat. Matching
+	// nodes are pinned and render first. Entries may be absolute, relative
+	// to a root, or root-prefixed paths as rendered by a multi-root build.
+	ChatFiles []string
 }
 
 const (
@@ -103,15 +124,117 @@ func RepoMap(root string, budget int) (string, error) {
 		return "", err
 	}
 	g.Rank()
+	g.RankSymbols()
 	g.ApplyChurn(ChurnMultipliers(GitChurn(root, DefaultChurnCommits)))
 	return g.Render(Options{Budget: budget}), nil
+}
+
+// RepoMapRoots is RepoMap over multiple roots with explicit chat files.
+// Paths are prefixed with each root's label when more than one root is
+// given. Chat files are pinned to render first. Churn is applied per root.
+func RepoMapRoots(roots []string, chatFiles []string, budget int) (string, error) {
+	g, err := BuildRoots(roots, chatFiles)
+	if err != nil {
+		return "", err
+	}
+	g.Rank()
+	g.RankSymbols()
+	labels := RootLabels(roots)
+	for i, root := range roots {
+		mults := ChurnMultipliers(GitChurn(root, DefaultChurnCommits))
+		if len(roots) > 1 {
+			prefixed := make(map[string]float64, len(mults))
+			for p, m := range mults {
+				prefixed[labels[i]+"/"+p] = m
+			}
+			mults = prefixed
+		}
+		g.ApplyChurn(mults)
+	}
+	return g.Render(Options{Budget: budget}), nil
+}
+
+// BuildWithOptions scans opts.Roots (or the single root argument when
+// Roots is empty) and pins opts.ChatFiles.
+func BuildWithOptions(root string, opts Options) (*Graph, error) {
+	roots := opts.Roots
+	if len(roots) == 0 {
+		roots = []string{root}
+	}
+	return BuildRoots(roots, opts.ChatFiles)
+}
+
+// BuildRoots scans every root into one graph and pins chatFiles. With a
+// single root, node paths are root-relative as in Build. With several
+// roots, each path is prefixed with the root's label (its directory base
+// name, suffixed on collision) so identically named files from different
+// roots stay distinct.
+func BuildRoots(roots []string, chatFiles []string) (*Graph, error) {
+	g := &Graph{
+		Nodes:    make(map[string]*FileNode),
+		edges:    make(map[string]map[string]float64),
+		contents: make(map[string]string),
+	}
+	labels := RootLabels(roots)
+	for i, root := range roots {
+		prefix := ""
+		if len(roots) > 1 {
+			prefix = labels[i]
+		}
+		if err := g.scanRoot(root, prefix); err != nil {
+			return nil, err
+		}
+	}
+	g.linkEdges()
+	g.PinFiles(chatFiles)
+	return g, nil
+}
+
+// RootLabels returns a deterministic, unique label per root: the base name
+// of the cleaned absolute root path, suffixed -2, -3, ... on collision.
+func RootLabels(roots []string) []string {
+	labels := make([]string, len(roots))
+	seen := make(map[string]int)
+	for i, root := range roots {
+		label := filepath.Base(filepath.Clean(root))
+		if label == "." || label == "" || label == string(filepath.Separator) {
+			if abs, err := filepath.Abs(root); err == nil {
+				label = filepath.Base(abs)
+			}
+		}
+		seen[label]++
+		if n := seen[label]; n > 1 {
+			label = label + "-" + strconv.Itoa(n)
+		}
+		labels[i] = normalizePath(label)
+	}
+	return labels
+}
+
+// PinFiles marks nodes matching any chatFiles entry as Pinned. An entry
+// matches a node when it equals the node path, the node path ends with
+// "/" + entry, or the entry (as a path) ends with the node path. Absolute
+// entries therefore match by suffix.
+func (g *Graph) PinFiles(chatFiles []string) {
+	for _, cf := range chatFiles {
+		cf = normalizePath(strings.TrimSpace(strings.TrimPrefix(cf, "./")))
+		if cf == "" {
+			continue
+		}
+		for p, n := range g.Nodes {
+			if p == cf || strings.HasSuffix(p, "/"+cf) || strings.HasSuffix(cf, "/"+p) {
+				n.Pinned = true
+			}
+		}
+	}
 }
 
 // Build scans root and returns the populated graph (without ranking).
 func Build(root string) (*Graph, error) {
 	g := &Graph{
-		Nodes: make(map[string]*FileNode),
-		edges: make(map[string]map[string]float64),
+		Nodes:    make(map[string]*FileNode),
+		edges:    make(map[string]map[string]float64),
+		contents: make(map[string]string),
 	}
 	if err := g.scan(root); err != nil {
 		return nil, err
@@ -134,13 +257,16 @@ func (g *Graph) addEdge(src, dst string, weight float64) {
 }
 
 // rankedFiles returns nodes sorted by descending rank, then ascending path for
-// deterministic ordering.
+// deterministic ordering. Pinned (chat) files always come first.
 func (g *Graph) rankedFiles() []*FileNode {
 	nodes := make([]*FileNode, 0, len(g.Nodes))
 	for _, n := range g.Nodes {
 		nodes = append(nodes, n)
 	}
 	sort.Slice(nodes, func(i, j int) bool {
+		if nodes[i].Pinned != nodes[j].Pinned {
+			return nodes[i].Pinned
+		}
 		if nodes[i].Rank != nodes[j].Rank {
 			return nodes[i].Rank > nodes[j].Rank
 		}

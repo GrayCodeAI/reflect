@@ -1,6 +1,7 @@
 package repomap
 
 import (
+	"strconv"
 	"strings"
 )
 
@@ -62,6 +63,11 @@ func renderFile(node *FileNode, maxSyms int, exportedOnly bool) string {
 		b.WriteString(s.Kind)
 		b.WriteString(" ")
 		b.WriteString(s.Name)
+		if s.Line > 0 {
+			b.WriteString(" (line ")
+			b.WriteString(strconv.Itoa(s.Line))
+			b.WriteString(")")
+		}
 		b.WriteString("\n")
 		count++
 	}

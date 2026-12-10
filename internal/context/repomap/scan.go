@@ -27,6 +27,12 @@ const maxFileBytes = 1 << 20 // 1 MiB
 
 // scan walks root, extracting symbols and imports for each supported source file.
 func (g *Graph) scan(root string) error {
+	return g.scanRoot(root, "")
+}
+
+// scanRoot walks one root, storing nodes under prefix ("" for single-root
+// builds, the root label for multi-root builds).
+func (g *Graph) scanRoot(root string, prefix string) error {
 	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// Skip unreadable entries rather than aborting the whole walk.
@@ -64,7 +70,15 @@ func (g *Graph) scan(root string) error {
 		node := &FileNode{Path: rel, Lang: lang}
 		node.Symbols, node.Imports = extract(lang, rel, data)
 		node.Imports = dedupeStrings(node.Imports)
-		g.Nodes[rel] = node
+		key := rel
+		if prefix != "" {
+			key = prefix + "/" + rel
+			node.Path = key
+		}
+		g.Nodes[key] = node
+		if g.contents != nil {
+			g.contents[key] = string(data)
+		}
 		return nil
 	})
 }

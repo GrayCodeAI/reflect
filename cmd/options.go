@@ -20,7 +20,6 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine/lifecycle"
 	"github.com/GrayCodeAI/reflect/internal/harness/profile"
 	"github.com/GrayCodeAI/reflect/internal/intelligence/memory"
-	"github.com/GrayCodeAI/reflect/internal/intelligence/repomap"
 	"github.com/GrayCodeAI/reflect/internal/observability/logger"
 	"github.com/GrayCodeAI/reflect/internal/permissions"
 	"github.com/GrayCodeAI/reflect/internal/plugin"
@@ -179,20 +178,23 @@ const startupPlaceholderProvider = "anthropic"
 
 // injectRepoMap generates a repo map of the current directory and appends
 // it to the system prompt when the repo_map setting is enabled.
+//
+// Both opt-ins (--repo-map flag and the repo_map setting) go through the
+// canonical internal/context/repomap path: graph-ranked (PageRank + churn)
+// symbols under a token budget. See
+// docs/plans/top20-p1-repomap-context.md.
 func injectRepoMap(base, cwd string) string {
+	if cwd == "" {
+		return base
+	}
 	// --repo-map opts into the AST-ranked, PageRank-weighted overview (Aider
 	// parity) at the --map-tokens budget, independent of the settings toggle.
 	if repoMapFlag {
-		if cwd != "" {
-			budget := mapTokensFlag
-			if budget <= 0 {
-				budget = ctxrepomap.DefaultBudget
-			}
-			if formatted, err := ctxrepomap.RepoMap(cwd, budget); err == nil && formatted != "" {
-				base += "\n\n# Repository Map\n" + formatted
-			}
+		budget := mapTokensFlag
+		if budget <= 0 {
+			budget = ctxrepomap.DefaultBudget
 		}
-		return base
+		return appendCanonicalRepoMap(base, cwd, budget)
 	}
 
 	settings := reflectconfig.LoadSettings()
@@ -203,15 +205,12 @@ func injectRepoMap(base, cwd string) string {
 	if maxTokens <= 0 {
 		maxTokens = 2000
 	}
-	rm, err := repomap.Generate(cwd, repomap.Options{
-		MaxFiles:  500,
-		MaxTokens: maxTokens,
-	})
-	if err != nil || rm == nil || len(rm.Files) == 0 {
-		return base
-	}
-	formatted := rm.Format(maxTokens)
-	if formatted == "" {
+	return appendCanonicalRepoMap(base, cwd, maxTokens)
+}
+
+func appendCanonicalRepoMap(base, cwd string, budget int) string {
+	formatted, err := ctxrepomap.RepoMap(cwd, budget)
+	if err != nil || formatted == "" {
 		return base
 	}
 	return base + "\n\n# Repository Map\n" + formatted

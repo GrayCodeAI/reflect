@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -143,9 +144,9 @@ func (GrepTool) Execute(ctx context.Context, input json.RawMessage) (string, err
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	out := strings.Join(results.lines, "\n")
-	if len(results.lines) == 0 {
-		out = "No matches found"
+	out := formatGrepMatches(results.matches)
+	if len(results.matches) == 0 {
+		out = "No matches found (" + ACISuccessNoOutput + ")"
 	}
 	if results.truncated {
 		out += "\n[Results truncated; narrow the pattern or use include.]"
@@ -162,21 +163,58 @@ func (GrepTool) Execute(ctx context.Context, input json.RawMessage) (string, err
 	return out, nil
 }
 
+type grepMatch struct {
+	path string
+	line int
+	text string
+}
+
 type grepResults struct {
-	lines     []string
+	matches   []grepMatch
 	bytes     int
 	truncated bool
 }
 
 func (r *grepResults) add(path string, line int, text string) {
-	entry := fmt.Sprintf("%s:%d: %s", path, line, grepPreview(text))
-	if r.bytes+len(entry)+1 > maxGrepOutputBytes {
+	text = grepPreview(text)
+	entry := fmt.Sprintf("%s:%d: %s\n", path, line, text)
+	header := 0
+	if len(r.matches) == 0 || r.matches[len(r.matches)-1].path != path {
+		header = len(path) + 1
+	}
+	if r.bytes+len(entry)+header+1 > maxGrepOutputBytes {
 		r.truncated = true
 		return
 	}
-	r.lines = append(r.lines, entry)
-	r.bytes += len(entry) + 1
-	r.truncated = len(r.lines) >= maxGrepMatches
+	r.matches = append(r.matches, grepMatch{path: path, line: line, text: text})
+	r.bytes += len(entry) + header + 1
+	r.truncated = len(r.matches) >= maxGrepMatches
+}
+
+// formatGrepMatches renders filename-first: matches grouped under their
+// file name (sorted by path then line), each match still carrying its
+// full path:line: prefix for unambiguous reference.
+func formatGrepMatches(matches []grepMatch) string {
+	if len(matches) == 0 {
+		return ""
+	}
+	sorted := make([]grepMatch, len(matches))
+	copy(sorted, matches)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].path != sorted[j].path {
+			return sorted[i].path < sorted[j].path
+		}
+		return sorted[i].line < sorted[j].line
+	})
+	var b strings.Builder
+	for i, m := range sorted {
+		if i == 0 || sorted[i-1].path != m.path {
+			b.WriteString(m.path)
+			b.WriteString("\n")
+		}
+		fmt.Fprintf(&b, "  %s:%d: %s\n", m.path, m.line, m.text)
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 func grepPreview(text string) string {
