@@ -926,7 +926,13 @@ paths:
       description: |
         Splices a guidance message into the session's active generation. The
         message is injected between tool batches; the run is not interrupted.
-        Requires an in-flight generation for the session.
+        Requires an in-flight generation for the session. The optional
+        `mode` field selects the typed delivery lane: `steer` (default)
+        splices mid-run; `follow_up` queues the message for delivery as the
+        next turn after the current run ends; `enqueue` queues a plain
+        next-turn prompt. follow_up/enqueue are delivered at run end inside
+        the original chat response (202). In legacy REFLECT_QUEUE_MODES=0
+        mode they are rejected with 409.
       parameters:
         - name: id
           in: path
@@ -943,9 +949,13 @@ paths:
               properties:
                 message:
                   type: string
+                mode:
+                  type: string
+                  enum: [steer, follow_up, enqueue]
+                  default: steer
       responses:
         "200":
-          description: Guidance queued for the active generation
+          description: Guidance queued for the active generation (mode=steer)
           content:
             application/json:
               schema:
@@ -953,8 +963,23 @@ paths:
                 properties:
                   steered:
                     type: boolean
+        "202":
+          description: Message queued for delivery after the run (mode=follow_up|enqueue)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  follow_up_queued:
+                    type: boolean
+                  enqueued:
+                    type: boolean
+                  mode:
+                    type: string
+                  id:
+                    type: string
         "400":
-          description: Invalid session id or missing message
+          description: Invalid session id, missing message, or invalid mode
           content:
             application/json:
               schema:
@@ -967,6 +992,102 @@ paths:
                 $ref: "#/components/schemas/Error"
         "404":
           description: No active generation for the session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Typed queue modes disabled (REFLECT_QUEUE_MODES=0) for follow_up/enqueue
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/sessions/{id}/follow-up:
+    post:
+      operationId: followUpSession
+      tags: [agent]
+      summary: Queue a follow-up prompt for after the in-flight generation
+      description: |
+        Queues the message for delivery after the session's active
+        generation ends: it is run as the next turn inside the original
+        chat request's response, exactly once, FIFO within its lane
+        (follow_up lane drains before the enqueue lane). The optional
+        `mode` field may be `follow_up` (default) or `enqueue`; `steer`
+        keeps the message spliced mid-run. Requires an in-flight
+        generation for the session. In legacy REFLECT_QUEUE_MODES=0 mode
+        follow_up/enqueue are rejected with 409.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message:
+                  type: string
+                mode:
+                  type: string
+                  enum: [steer, follow_up, enqueue]
+                  default: follow_up
+      responses:
+        "200":
+          description: Guidance queued for the active generation (mode=steer)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  steered:
+                    type: boolean
+        "202":
+          description: Message queued for delivery after the run
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  follow_up_queued:
+                    type: boolean
+                  enqueued:
+                    type: boolean
+                  mode:
+                    type: string
+                  id:
+                    type: string
+        "400":
+          description: Invalid session id, missing message, or invalid mode
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: No active generation for the session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Typed queue modes disabled (REFLECT_QUEUE_MODES=0) for follow_up/enqueue
           content:
             application/json:
               schema:

@@ -17,7 +17,8 @@ the threat model, attack surface, and mitigation controls.
 | `DELETE /v1/sessions/:id` | Configurable | Deletes a session |
 | `GET /v1/stats` | Configurable | Usage/cost statistics |
 | `POST /v1/cancel` | Configurable | Cancels the active generation |
-| `POST /v1/sessions/:id/steer` | Configurable | Splices guidance into the active generation (between tool batches; no interruption) |
+| `POST /v1/sessions/:id/steer` | Configurable | Splices guidance into the active generation (between tool batches; no interruption); with `mode=follow_up\|enqueue` queues a prompt for delivery after the run instead |
+| `POST /v1/sessions/:id/follow-up` | Configurable | Queues a prompt for delivery as the next turn after the active generation ends (then 404s once no generation is active) |
 
 ---
 
