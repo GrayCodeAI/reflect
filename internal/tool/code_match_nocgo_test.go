@@ -159,6 +159,197 @@ func TestCodeMatchPureGoAutoDetectScansGoOnly(t *testing.T) {
 	}
 }
 
+func TestCodeMatchPureGoDescriptionsListNewPatterns(t *testing.T) {
+	desc := (CodeMatchTool{}).Description()
+	for _, want := range []string{"import_declaration", "assignment_statement", "var_spec", "composite_literal", "func_literal"} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("pure-Go CodeMatch description must mention %q: %q", want, desc)
+		}
+	}
+	schemaDesc := ""
+	if props, ok := (CodeMatchTool{}).Parameters()["properties"].(map[string]interface{}); ok {
+		if pat, ok := props["pattern"].(map[string]interface{}); ok {
+			schemaDesc, _ = pat["description"].(string)
+		}
+	}
+	for _, want := range []string{"import_spec", "const_spec", "short_var_declaration", "expression_list"} {
+		if !strings.Contains(schemaDesc, want) {
+			t.Fatalf("pattern schema description must mention %q: %q", want, schemaDesc)
+		}
+	}
+}
+
+func TestCodeMatchPureGoNewNodePatterns(t *testing.T) {
+	cases := []struct {
+		name    string
+		src     string
+		pattern string
+		want    int
+	}{
+		{
+			name:    "import alias name and path",
+			src:     "package demo\n\nimport (\n\t\"fmt\"\n\talias \"os\"\n)\n\nvar _, _ = fmt.Sprint, alias.Args\n",
+			pattern: `(import_spec name: (identifier) @name path: (string_literal) @path) @spec`,
+			want:    1,
+		},
+		{
+			name:    "import spec list grouped",
+			src:     "package demo\n\nimport (\n\t\"fmt\"\n\t\"os\"\n)\n\nvar _, _ = fmt.Sprint, os.Args\n",
+			pattern: `(import_declaration (import_spec_list (import_spec path: (string_literal) @p) @s) @l) @d`,
+			want:    1,
+		},
+		{
+			name:    "assignment direct elements",
+			src:     "package demo\n\nfunc run() {\n\tx = y\n\tz := w\n}\n",
+			pattern: `(assignment_statement left: (identifier) @l right: (identifier) @r) @s`,
+			want:    1,
+		},
+		{
+			name:    "short var direct elements",
+			src:     "package demo\n\nfunc run() {\n\tx = y\n\tz := w\n}\n",
+			pattern: `(short_var_declaration left: (identifier) @l right: (identifier) @r) @s`,
+			want:    1,
+		},
+		{
+			name:    "var spec root excludes const",
+			src:     "package demo\n\nvar count = 3\n\nconst Limit = 10\n",
+			pattern: `(var_spec name: (identifier) @n value: (int_literal) @v) @s`,
+			want:    1,
+		},
+		{
+			name:    "const spec root excludes var",
+			src:     "package demo\n\nvar count = 3\n\nconst Limit = 10\n",
+			pattern: `(const_spec name: (identifier) @n value: (int_literal) @v) @s`,
+			want:    1,
+		},
+		{
+			name:    "var spec list grouped",
+			src:     "package demo\n\nvar (\n\ta = 1\n\tb = 2\n)\n",
+			pattern: `(var_declaration (var_spec_list (var_spec name: (identifier) @n) @s) @l) @d`,
+			want:    1,
+		},
+		{
+			name:    "const spec under var declaration never matches",
+			src:     "package demo\n\nvar count = 3\n",
+			pattern: `(var_declaration (const_spec name: (identifier) @n) @s) @d`,
+			want:    0,
+		},
+		{
+			name:    "keyed element field spelling",
+			src:     "package demo\n\ntype Point struct{ X int }\n\nvar p = Point{X: 1}\n",
+			pattern: `(keyed_element key: (identifier) @k value: (int_literal) @v) @e`,
+			want:    1,
+		},
+		{
+			name:    "literal element root",
+			src:     "package demo\n\nvar s = []int{\n\t7,\n\t8,\n}\n",
+			pattern: `(literal_element (int_literal) @v) @e`,
+			want:    2,
+		},
+		{
+			name:    "index expression",
+			src:     "package demo\n\nfunc run(xs []int) int {\n\treturn xs[0]\n}\n",
+			pattern: `(index_expression operand: (identifier) @arr index: (int_literal) @i) @ix`,
+			want:    1,
+		},
+		{
+			name:    "slice expression",
+			src:     "package demo\n\nvar xs = []int{1, 2, 3}\n\nvar ys = xs[1:2]\n",
+			pattern: `(slice_expression operand: (identifier) @arr start: (int_literal) @s end: (int_literal) @e) @sl`,
+			want:    1,
+		},
+		{
+			name:    "type assertion expression",
+			src:     "package demo\n\nfunc run(v interface{}) string {\n\ts, _ := v.(string)\n\treturn s\n}\n",
+			pattern: `(type_assertion_expression operand: (identifier) @v type: (type_identifier) @t) @ta`,
+			want:    1,
+		},
+		{
+			name:    "unary expression",
+			src:     "package demo\n\nvar n = -1\n",
+			pattern: `(unary_expression operand: (int_literal) @v) @u`,
+			want:    1,
+		},
+		{
+			name:    "parenthesized expression",
+			src:     "package demo\n\nvar n = (3)\n",
+			pattern: `(parenthesized_expression (int_literal) @v) @p`,
+			want:    1,
+		},
+		{
+			name:    "true literal via assignment",
+			src:     "package demo\n\nvar ok = true\n\nvar nope = false\n",
+			pattern: `(assignment_statement right: (expression_list (true) @t)) @s`,
+			want:    0, // var specs are not assignment statements
+		},
+		{
+			name:    "true node in short var",
+			src:     "package demo\n\nfunc run() {\n\tok := true\n\t_ = ok\n}\n",
+			pattern: `(short_var_declaration right: (expression_list (true) @t)) @s`,
+			want:    1,
+		},
+		{
+			name:    "go statement",
+			src:     "package demo\n\nfunc run() {\n\tgo worker()\n\tdefer cleanup()\n}\n",
+			pattern: `(go_statement (call_expression function: (identifier) @callee) @call) @s`,
+			want:    1,
+		},
+		{
+			name:    "call arguments list",
+			src:     "package demo\n\nfunc run() {\n\tf(1, 2)\n\tg()\n}\n",
+			pattern: `(call_expression function: (identifier) @callee arguments: (argument_list (int_literal) @a) @args) @call`,
+			want:    1,
+		},
+		{
+			name:    "rune and float literals",
+			src:     "package demo\n\nvar r = 'a'\n\nvar f = 1.5\n",
+			pattern: `(rune_literal) @r`,
+			want:    1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeMatchTree(t, map[string]string{"demo.go": tc.src})
+			resp, out := execCodeMatch(t, tc.pattern, root, "go")
+			if resp.Matches != tc.want {
+				t.Fatalf("pattern %q matches = %d, want %d\n%s", tc.pattern, resp.Matches, tc.want, out)
+			}
+		})
+	}
+	// float_literal separately (rune pattern above must not also catch it).
+	root := writeMatchTree(t, map[string]string{"demo.go": "package demo\n\nvar f = 1.5\n"})
+	resp, out := execCodeMatch(t, `(float_literal) @f`, root, "go")
+	if resp.Matches != 1 {
+		t.Fatalf("float literal matches = %d, want 1\n%s", resp.Matches, out)
+	}
+}
+
+func TestCodeMatchPureGoUnsupportedNewNodesHonestErrors(t *testing.T) {
+	root := t.TempDir()
+	tool := CodeMatchTool{}
+	for _, tc := range []struct {
+		name    string
+		pattern string
+		want    string
+	}{
+		{"value_spec does not exist", `(value_spec name: (identifier) @n) @s`, "unsupported node type"},
+		{"assignment operator field", `(assignment_statement operator: (identifier) @o) @s`, "unsupported field"},
+		{"binary operator field", `(binary_expression operator: (identifier) @o) @b`, "unsupported field"},
+		{"import spec bogus field", `(import_spec bogus: (identifier) @x) @s`, "unsupported field"},
+		{"invented node", `(service_statement) @s`, "unsupported node type"},
+		{"if statement unsupported", `(if_statement condition: (identifier) @c) @s`, "unsupported node type"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tool.Execute(testCtx(), json.RawMessage(
+				`{"pattern":`+codeMatchJSONString(tc.pattern)+`,"path":`+codeMatchJSONString(root)+`,"language":"go"}`,
+			))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("pattern %q error = %v, want containing %q", tc.pattern, err, tc.want)
+			}
+		})
+	}
+}
+
 func codeMatchContains(list []string, want string) bool {
 	for _, s := range list {
 		if s == want {

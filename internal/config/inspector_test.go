@@ -142,6 +142,75 @@ func TestInstructionInventoryUnscopedPrimaryAndRuleAtStartup(t *testing.T) {
 	}
 }
 
+func TestInstructionInventoryListsCrossAgentFiles(t *testing.T) {
+	isolateUserInstructions(t)
+	root := hierarchyRepo(t)
+
+	claudeContent := "claude body\n"
+	geminiContent := strings.Repeat("g", maxAgentsMDSize+100) + "\nTAIL-MARKER\n"
+	writeHierarchyFile(t, filepath.Join(root, "AGENTS.md"), "ROOT-PRIMARY\n")
+	writeHierarchyFile(t, filepath.Join(root, "CLAUDE.md"), claudeContent)
+	writeHierarchyFile(t, filepath.Join(root, "GEMINI.md"), geminiContent)
+
+	inv := LoadInstructionInventory(root)
+	if len(inv.CrossAgent) != 2 {
+		t.Fatalf("expected 2 cross-agent records, got %#v", inv.CrossAgent)
+	}
+	claude, gemini := inv.CrossAgent[0], inv.CrossAgent[1]
+	if claude.Name != "CLAUDE.md" || claude.Format != "claude" || claude.Truncated ||
+		claude.Bytes != len(claudeContent) || claude.Injected != len(claudeContent) {
+		t.Fatalf("claude record = %+v, want untruncated %d bytes", claude, len(claudeContent))
+	}
+	if !sameAbsPath(claude.Path, filepath.Join(root, "CLAUDE.md")) {
+		t.Fatalf("claude path = %q, want under %q", claude.Path, root)
+	}
+	if gemini.Name != "GEMINI.md" || gemini.Format != "gemini" || !gemini.Truncated ||
+		gemini.Bytes != len(geminiContent) || gemini.Injected != maxAgentsMDSize {
+		t.Fatalf("gemini record = %+v (content len %d), want truncated at %d of %d bytes",
+			gemini, len(gemini.Content), maxAgentsMDSize, len(geminiContent))
+	}
+	if strings.Contains(gemini.Content, "TAIL-MARKER") {
+		t.Fatal("gemini injected content must stop at the 10KiB cap")
+	}
+
+	got := FormatInstructionInventory(inv)
+	for _, want := range []string{
+		"Cross-agent instructions (loaded at startup): (2)",
+		fmt.Sprintf("- %s (%d bytes) [claude, startup-loaded]", filepath.Join(root, "CLAUDE.md"), len(claudeContent)),
+		fmt.Sprintf("- %s (%d bytes) [gemini, startup-loaded, truncated (injected %d bytes)]",
+			filepath.Join(root, "GEMINI.md"), len(geminiContent), maxAgentsMDSize),
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("formatted inventory missing %q:\n%s", want, got)
+		}
+	}
+
+	// Format-disabled files are omitted by the same records loader.
+	disabled := loadCrossAgentInstructionsWithSettingsRecords(root, Settings{
+		InstructionFormats: map[string]bool{"claude": false},
+	})
+	if len(disabled) != 1 || disabled[0].Name != "GEMINI.md" {
+		t.Fatalf("claude-disabled records = %#v, want only GEMINI.md", disabled)
+	}
+
+	// Cross-check against the real prompt path: every record's Text()
+	// is injected verbatim, and the over-cap tail is not.
+	orig, _ := os.Getwd()
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(orig) }()
+	ctx := BuildDeferredContextWithDirs(nil)
+	for _, rec := range inv.CrossAgent {
+		if !strings.Contains(ctx, rec.Text()) {
+			t.Fatalf("startup prompt must inject cross-agent record %q verbatim", rec.Name)
+		}
+	}
+	if strings.Contains(ctx, "TAIL-MARKER") {
+		t.Fatalf("startup prompt must not contain over-cap tail: %q", ctx[:min(len(ctx), 200)])
+	}
+}
+
 func TestInstructionInventoryEmpty(t *testing.T) {
 	isolateUserInstructions(t)
 	root := hierarchyRepo(t)

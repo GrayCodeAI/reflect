@@ -120,7 +120,12 @@ func BuildDeferredContextWithDirs(addDirs []string) string {
 	if inventory.GlobalRules.Text != "" {
 		parts = append(parts, inventory.GlobalRules.Text)
 	}
-	parts = append(parts, loadCrossAgentInstructions(cwd)...)
+	// Cross-agent files come from the inventory's records — the same
+	// loader records the /context inspector renders — so prompt and
+	// inspector cannot drift.
+	for _, rec := range inventory.CrossAgent {
+		parts = append(parts, rec.Text())
+	}
 	for _, dir := range extras {
 		// Additional directories contribute only their project files; the
 		// personal user file is already included once above.
@@ -170,40 +175,96 @@ func WorkspaceContextDirs(cwd string, addDirs []string) (string, []string) {
 	return cwd, extras
 }
 
+// CrossAgentInstruction is one cross-agent instruction file (CLAUDE.md
+// and friends) as actually injected into the startup prompt: the record
+// the prompt path consumes and the /context inspector renders, so the
+// two share a single source of truth.
+type CrossAgentInstruction struct {
+	Path      string // full path of the file on disk
+	Name      string // file name as listed in the loader table (e.g. CLAUDE.md)
+	Format    string // cross-agent format toggle name (e.g. claude)
+	Bytes     int    // original on-disk size in bytes
+	Injected  int    // bytes actually injected (Bytes capped at maxAgentsMDSize)
+	Truncated bool   // true when Bytes exceeded the maxAgentsMDSize cap
+	Content   string // injected text (post-truncation, without the header line)
+}
+
+// Text renders the record exactly as the prompt path has always emitted
+// it, so consuming records changes no prompt bytes.
+func (c CrossAgentInstruction) Text() string {
+	return fmt.Sprintf("Cross-agent instructions (%s):\n%s", c.Name, c.Content)
+}
+
+// crossAgentFileTable is the per-format gate table for cross-agent
+// instruction files: file name (relative to cwd) and the
+// Settings.InstructionFormats toggle that gates it.
+// MERGE NOTE (P0-2): this table is the per-format gate site; fold it
+// into the rewritten loader's format registry when rebasing.
+var crossAgentFileTable = []struct {
+	name   string
+	format string
+}{
+	{"CLAUDE.md", "claude"}, {"CLAUDE.local.md", "claude"},
+	{"GEMINI.md", "gemini"},
+	{".cursorrules", "cursor"},
+	{".github/copilot-instructions.md", "copilot"},
+	{"crush.md", "crush"}, {"CRUSH.md", "crush"},
+}
+
 func loadCrossAgentInstructions(cwd string) []string {
-	return loadCrossAgentInstructionsWithSettings(cwd, LoadSettings())
+	records := loadCrossAgentInstructionRecords(cwd)
+	parts := make([]string, 0, len(records))
+	for _, rec := range records {
+		parts = append(parts, rec.Text())
+	}
+	return parts
+}
+
+// loadCrossAgentInstructionRecords is the loader call both the prompt
+// path (via LoadInstructionInventory) and the /context inspector share.
+func loadCrossAgentInstructionRecords(cwd string) []CrossAgentInstruction {
+	return loadCrossAgentInstructionsWithSettingsRecords(cwd, LoadSettings())
 }
 
 // loadCrossAgentInstructionsWithSettings is the settings-aware variant:
 // formats disabled via Settings.InstructionFormats are skipped entirely.
-// MERGE NOTE (P0-2): the file table below is the per-format gate site;
-// fold it into the rewritten loader's format registry when rebasing.
 func loadCrossAgentInstructionsWithSettings(cwd string, s Settings) []string {
-	crossAgentFiles := []struct {
-		name   string
-		format string
-	}{
-		{"CLAUDE.md", "claude"}, {"CLAUDE.local.md", "claude"},
-		{"GEMINI.md", "gemini"},
-		{".cursorrules", "cursor"},
-		{".github/copilot-instructions.md", "copilot"},
-		{"crush.md", "crush"}, {"CRUSH.md", "crush"},
+	records := loadCrossAgentInstructionsWithSettingsRecords(cwd, s)
+	parts := make([]string, 0, len(records))
+	for _, rec := range records {
+		parts = append(parts, rec.Text())
 	}
-	var parts []string
-	for _, file := range crossAgentFiles {
+	return parts
+}
+
+// loadCrossAgentInstructionsWithSettingsRecords loads the cross-agent
+// files present under cwd whose format is enabled in s, applying the
+// maxAgentsMDSize cap and recording the original/injected byte counts.
+func loadCrossAgentInstructionsWithSettingsRecords(cwd string, s Settings) []CrossAgentInstruction {
+	var records []CrossAgentInstruction
+	for _, file := range crossAgentFileTable {
 		if !FormatEnabled(s, file.format) {
 			continue
 		}
-		name := file.name
-		data, err := os.ReadFile(filepath.Join(cwd, name)) // #nosec G304 -- cwd is the process working directory; name is drawn from a fixed constant list
+		path := filepath.Join(cwd, file.name)
+		data, err := os.ReadFile(path) // #nosec G304 -- cwd is the process working directory; name is drawn from a fixed constant list
 		if err != nil {
 			continue
 		}
 		content := string(data)
-		if len(content) > maxAgentsMDSize {
-			content = content[:maxAgentsMDSize]
+		rec := CrossAgentInstruction{
+			Path:    path,
+			Name:    file.name,
+			Format:  file.format,
+			Bytes:   len(data),
+			Content: content,
 		}
-		parts = append(parts, fmt.Sprintf("Cross-agent instructions (%s):\n%s", name, content))
+		if len(content) > maxAgentsMDSize {
+			rec.Content = content[:maxAgentsMDSize]
+			rec.Truncated = true
+		}
+		rec.Injected = len(rec.Content)
+		records = append(records, rec)
 	}
-	return parts
+	return records
 }

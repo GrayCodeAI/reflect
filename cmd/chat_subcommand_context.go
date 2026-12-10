@@ -14,8 +14,8 @@ import (
 // shows the current context, or initializes it (init), or shows
 // the loaded project context files (show). Bare and show forms also list
 // the instruction files (AGENTS.md/ZERO.md hierarchy) injected at
-// startup, the .reflect/rules hierarchy files, and any deferred
-// paths-scoped files.
+// startup, the cross-agent files (CLAUDE.md etc.) injected at startup,
+// the .reflect/rules hierarchy files, and any deferred paths-scoped files.
 type contextSubcommand struct{}
 
 func (c *contextSubcommand) Name() string      { return "context" }

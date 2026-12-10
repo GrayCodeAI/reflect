@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -546,9 +547,13 @@ type quotaFile struct {
 // and rotation is automatic on read and write: once the clock passes a
 // bucket boundary the next Record/Counter for a scope prunes its expired
 // buckets and starts the new bucket at zero (alert state included, so
-// alerts re-fire once per scope/axis/window). Expired buckets are
-// discarded, not archived, keeping the file bounded to the current
-// window — history remains in the usage ledger/security log. It
+// alerts re-fire once per scope/axis/window). The quota file itself stays
+// bounded to the current window: at the two persisting prune sites
+// (Record via bucketLocked, and saveLocked via syncCounterLocked) each
+// expired bucket is first archived as one JSON line to the sibling
+// history file (<path>-history.jsonl, best-effort append) so its totals
+// survive; the read-rotation prune in Counter is in-memory only and
+// never archives (no writes on read). The store itself
 // performs no network I/O; alert delivery is the caller's (TUI/stderr
 // notice + audit log), with the pre-existing completion-notify webhook
 // reusable by hosts that forward QuotaAlert details through
@@ -682,21 +687,126 @@ func normalizeCounterLocked(c *quotaCounter, bucketKey string) {
 	}
 }
 
-// bucketLocked returns the counter's bucket for bucketKey, creating it
-// when absent. With windows enabled it first prunes every other bucket
-// (rotation on write): expired windows are discarded, alert state with
-// them, so thresholds can fire again in the new window.
-func (q *QuotaStore) bucketLocked(c *quotaCounter, bucketKey string) *quotaWindowCounter {
-	if c.Windows == nil {
-		c.Windows = map[string]*quotaWindowCounter{}
+// quotaHistoryRecord is one expired window bucket archived to the
+// sibling history file (<quota path>-history.jsonl) before pruning, so
+// per-window totals survive rotation instead of being discarded.
+type quotaHistoryRecord struct {
+	Scope       string   `json:"scope"`        // "project" or "agent"
+	Key         string   `json:"key"`          // project path or agent type
+	BucketStart int64    `json:"bucket_start"` // bucket-start Unix nanos (UTC); key of the pruned bucket
+	Tokens      int      `json:"tokens"`
+	CostUSD     float64  `json:"cost_usd"`
+	Requests    int      `json:"requests"`
+	AlertsFired []string `json:"alerts_fired"` // sorted alert keys that fired in the bucket
+}
+
+// quotaHistoryPath returns the sibling history file path, or "" for
+// in-memory stores (no path configured — nothing is archived).
+func (q *QuotaStore) quotaHistoryPath() string {
+	if q == nil || q.path == "" {
+		return ""
 	}
-	if q.windowDuration() > 0 {
-		for k := range c.Windows {
-			if k != bucketKey {
-				delete(c.Windows, k)
+	return q.path + "-history.jsonl"
+}
+
+// pruneExpiredLocked deletes every bucket of c except keepKey. It is the
+// single persisting prune site: called from bucketLocked (Record) and
+// syncCounterLocked (saveLocked). Each expired bucket (except the
+// cumulative "0" bucket, which never archives) is appended to the
+// history file before deletion; archive failure is logged and pruning
+// continues (best-effort history, never gating Record). The read path
+// in Counter deliberately does NOT call this — reads never write.
+func (q *QuotaStore) pruneExpiredLocked(scope, key string, c *quotaCounter, keepKey string) {
+	if q == nil || c == nil || q.windowDuration() <= 0 {
+		return
+	}
+	expired := make([]string, 0, len(c.Windows))
+	for k := range c.Windows {
+		if k != keepKey {
+			expired = append(expired, k)
+		}
+	}
+	if len(expired) == 0 {
+		return
+	}
+	sort.Strings(expired)
+	var records []quotaHistoryRecord
+	for _, k := range expired {
+		if k != "0" {
+			if start, err := strconv.ParseInt(k, 10, 64); err == nil {
+				b := c.Windows[k]
+				rec := quotaHistoryRecord{
+					Scope: scope, Key: key, BucketStart: start,
+					AlertsFired: []string{},
+				}
+				if b != nil {
+					rec.Tokens, rec.CostUSD, rec.Requests = b.Tokens, b.CostUSD, b.Requests
+					for name, fired := range b.Alerted {
+						if fired {
+							rec.AlertsFired = append(rec.AlertsFired, name)
+						}
+					}
+					sort.Strings(rec.AlertsFired)
+				}
+				records = append(records, rec)
 			}
 		}
 	}
+	if len(records) > 0 {
+		if err := q.appendQuotaHistoryLocked(records); err != nil {
+			slog.Warn("usage quota: archive expired buckets failed (continuing)", "path", q.quotaHistoryPath(), "error", err)
+		}
+	}
+	for _, k := range expired {
+		delete(c.Windows, k)
+	}
+}
+
+// appendQuotaHistoryLocked appends one bounded JSONL write (all lines in
+// a single Write call, O_APPEND, never read back) to the history file.
+// The caller handles failure as non-fatal.
+func (q *QuotaStore) appendQuotaHistoryLocked(records []quotaHistoryRecord) error {
+	path := q.quotaHistoryPath()
+	if path == "" {
+		return nil
+	}
+	var buf []byte
+	for _, rec := range records {
+		line, err := json.Marshal(rec)
+		if err != nil {
+			return fmt.Errorf("quota history: marshal: %w", err)
+		}
+		buf = append(buf, line...)
+		buf = append(buf, '\n')
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return fmt.Errorf("quota history: create dir: %w", err)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) // #nosec G304 -- path derived from the host-configured quota file
+	if err != nil {
+		return fmt.Errorf("quota history: open: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := f.Chmod(0o600); err != nil {
+		return fmt.Errorf("quota history: chmod: %w", err)
+	}
+	if _, err := f.Write(buf); err != nil {
+		return fmt.Errorf("quota history: write: %w", err)
+	}
+	return nil
+}
+
+// bucketLocked returns the counter's bucket for bucketKey, creating it
+// when absent. With windows enabled it first prunes every other bucket
+// (rotation on write, persisting — expired buckets are archived to the
+// history file first; see pruneExpiredLocked), alert state with them,
+// so thresholds can fire again in the new window.
+func (q *QuotaStore) bucketLocked(scope, key string, c *quotaCounter, bucketKey string) *quotaWindowCounter {
+	if c.Windows == nil {
+		c.Windows = map[string]*quotaWindowCounter{}
+	}
+	q.pruneExpiredLocked(scope, key, c, bucketKey)
 	b, ok := c.Windows[bucketKey]
 	if !ok {
 		b = &quotaWindowCounter{}
@@ -709,19 +819,16 @@ func (q *QuotaStore) bucketLocked(c *quotaCounter, bucketKey string) *quotaWindo
 }
 
 // syncCounterLocked mirrors the current bucket into the flat v1 fields
-// (and prunes expired buckets when windowed) before persisting, so the
-// file stays readable by older builds as "current window values".
-func (q *QuotaStore) syncCounterLocked(c *quotaCounter, bucketKey string, bucketStart int64) {
+// (and prunes expired buckets when windowed, archiving them first via
+// pruneExpiredLocked — the second persisting prune site) before
+// persisting, so the file stays readable by older builds as "current
+// window values". Buckets already pruned by bucketLocked in the same
+// Record are gone, so nothing double-archives.
+func (q *QuotaStore) syncCounterLocked(scope, key string, c *quotaCounter, bucketKey string, bucketStart int64) {
 	if c == nil {
 		return
 	}
-	if q.windowDuration() > 0 {
-		for k := range c.Windows {
-			if k != bucketKey {
-				delete(c.Windows, k)
-			}
-		}
-	}
+	q.pruneExpiredLocked(scope, key, c, bucketKey)
 	b := c.Windows[bucketKey]
 	if b == nil {
 		c.Tokens, c.CostUSD, c.Requests = 0, 0, 0
@@ -757,7 +864,7 @@ func (q *QuotaStore) Record(projectPath, agentType string, tokens int, costUSD f
 	var alerts []QuotaAlert
 	if strings.TrimSpace(projectPath) != "" {
 		c := q.counterLocked(q.data.Projects, projectPath)
-		b := q.bucketLocked(c, bucketKey)
+		b := q.bucketLocked("project", projectPath, c, bucketKey)
 		b.Tokens += tokens
 		b.CostUSD += costUSD
 		b.Requests++
@@ -765,7 +872,7 @@ func (q *QuotaStore) Record(projectPath, agentType string, tokens int, costUSD f
 	}
 	if strings.TrimSpace(agentType) != "" {
 		c := q.counterLocked(q.data.Agents, agentType)
-		b := q.bucketLocked(c, bucketKey)
+		b := q.bucketLocked("agent", agentType, c, bucketKey)
 		b.Tokens += tokens
 		b.CostUSD += costUSD
 		b.Requests++
@@ -802,6 +909,8 @@ func (q *QuotaStore) Counter(scope, key string) (quotaCounter, bool) {
 		return quotaCounter{}, false
 	}
 	bucketKey, bucketStart, _ := q.currentBucketLocked()
+	// Read-rotation: in-memory only, never archives and never writes —
+	// persisting prune sites (pruneExpiredLocked) own the history file.
 	if q.windowDuration() > 0 {
 		for k := range c.Windows {
 			if k != bucketKey {
@@ -950,11 +1059,22 @@ func (q *QuotaStore) saveLocked() error {
 	}
 	q.data.Version = quotaFileVersion
 	bucketKey, bucketStart, _ := q.currentBucketLocked()
-	for _, c := range q.data.Projects {
-		q.syncCounterLocked(c, bucketKey, bucketStart)
+	// Sorted keys keep history appends deterministic across counters.
+	projectKeys := make([]string, 0, len(q.data.Projects))
+	for k := range q.data.Projects {
+		projectKeys = append(projectKeys, k)
 	}
-	for _, c := range q.data.Agents {
-		q.syncCounterLocked(c, bucketKey, bucketStart)
+	sort.Strings(projectKeys)
+	for _, k := range projectKeys {
+		q.syncCounterLocked("project", k, q.data.Projects[k], bucketKey, bucketStart)
+	}
+	agentKeys := make([]string, 0, len(q.data.Agents))
+	for k := range q.data.Agents {
+		agentKeys = append(agentKeys, k)
+	}
+	sort.Strings(agentKeys)
+	for _, k := range agentKeys {
+		q.syncCounterLocked("agent", k, q.data.Agents[k], bucketKey, bucketStart)
 	}
 	data, err := json.MarshalIndent(q.data, "", "  ")
 	if err != nil {

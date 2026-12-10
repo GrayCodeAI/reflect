@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -278,5 +279,230 @@ func TestQuotaWindowRotationOnReadFreshStore(t *testing.T) {
 	c, ok := fresh.Counter("project", "/repo/a")
 	if !ok || c.Tokens != 10 || c.Requests != 1 {
 		t.Fatalf("counter after fresh rotation = %+v ok=%v, want 10/1", c, ok)
+	}
+}
+
+func readQuotaHistory(t *testing.T, quotaPath string) []quotaHistoryRecord {
+	t.Helper()
+	raw, err := os.ReadFile(quotaPath + "-history.jsonl")
+	if err != nil {
+		t.Fatalf("read quota history: %v", err)
+	}
+	var out []quotaHistoryRecord
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if line == "" {
+			continue
+		}
+		var rec quotaHistoryRecord
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("parse history line %q: %v", line, err)
+		}
+		out = append(out, rec)
+	}
+	return out
+}
+
+func TestQuotaExpiredBucketArchivedOnPersistingPrune(t *testing.T) {
+	now := time.Date(2026, 1, 1, 10, 15, 0, 0, time.UTC)
+	bucket1Start, _ := quotaBucketStart(now, time.Hour)
+	window := time.Hour
+	path := filepath.Join(t.TempDir(), "usage_quotas.json")
+	historyPath := path + "-history.jsonl"
+	store := quotaWindowStore(path, QuotaLimits{ProjectTokens: 1000, ProjectCostUSD: 10, Window: window}, &now)
+
+	if _, err := store.Record("/repo/a", "explore", 800, 0.5); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Record("/repo/a", "explore", 100, 0.25); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(historyPath); !os.IsNotExist(err) {
+		t.Fatalf("history must not exist before any prune, stat err = %v", err)
+	}
+
+	// Rotation on write (persisting prune) archives bucket 1 for both
+	// scopes touched by the Record.
+	now = time.Date(2026, 1, 1, 11, 5, 0, 0, time.UTC)
+	if _, err := store.Record("/repo/a", "explore", 10, 0); err != nil {
+		t.Fatal(err)
+	}
+	lines := readQuotaHistory(t, path)
+	if len(lines) != 2 {
+		t.Fatalf("history lines = %d (%+v), want 2 (project + agent)", len(lines), lines)
+	}
+	proj := lines[0]
+	if proj.Scope != "project" || proj.Key != "/repo/a" || proj.BucketStart != bucket1Start ||
+		proj.Tokens != 900 || proj.CostUSD != 0.75 || proj.Requests != 2 ||
+		len(proj.AlertsFired) != 1 || proj.AlertsFired[0] != "tokens_80" {
+		t.Fatalf("project history record = %+v, want bucket %d totals 900/0.75/2 alerts [tokens_80]", proj, bucket1Start)
+	}
+	agent := lines[1]
+	if agent.Scope != "agent" || agent.Key != "explore" || agent.BucketStart != bucket1Start ||
+		agent.Tokens != 900 || agent.CostUSD != 0.75 || agent.Requests != 2 || len(agent.AlertsFired) != 0 {
+		t.Fatalf("agent history record = %+v, want bucket %d totals 900/0.75/2 no alerts", agent, bucket1Start)
+	}
+
+	// Same-bucket records do not duplicate the archive.
+	if _, err := store.Record("/repo/a", "", 5, 0); err != nil {
+		t.Fatal(err)
+	}
+	if lines := readQuotaHistory(t, path); len(lines) != 2 {
+		t.Fatalf("history duplicated on same-bucket record: %d lines, want 2", len(lines))
+	}
+
+	// Next rotation archives bucket 2 exactly once per scope: the
+	// project bucket via bucketLocked, and the untouched agent bucket
+	// via saveLocked's syncCounterLocked (the second persisting site).
+	now = time.Date(2026, 1, 1, 12, 5, 0, 0, time.UTC)
+	if _, err := store.Record("/repo/a", "", 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	lines = readQuotaHistory(t, path)
+	if len(lines) != 4 {
+		t.Fatalf("history lines after second rotation = %d (%+v), want 4", len(lines), lines)
+	}
+	bucket2Start, _ := quotaBucketStart(time.Date(2026, 1, 1, 11, 5, 0, 0, time.UTC), window)
+	last := lines[2]
+	if last.Scope != "project" || last.BucketStart != bucket2Start || last.Tokens != 15 || last.Requests != 2 {
+		t.Fatalf("bucket-2 history record = %+v, want project bucket %d tokens 15 requests 2", last, bucket2Start)
+	}
+	if agent2 := lines[3]; agent2.Scope != "agent" || agent2.BucketStart != bucket2Start ||
+		agent2.Tokens != 10 || agent2.Requests != 1 {
+		t.Fatalf("bucket-2 agent history record = %+v, want agent bucket %d tokens 10 requests 1", agent2, bucket2Start)
+	}
+	// History file permissions: 0600.
+	info, err := os.Stat(historyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("history file perm = %o, want 600", perm)
+	}
+}
+
+func TestQuotaReadRotationDoesNotArchive(t *testing.T) {
+	now := time.Date(2026, 5, 1, 8, 10, 0, 0, time.UTC)
+	window := 30 * time.Minute
+	limits := QuotaLimits{ProjectTokens: 100, Window: window}
+
+	t.Run("counter read writes nothing", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "usage_quotas.json")
+		store := quotaWindowStore(path, limits, &now)
+		if _, err := store.Record("/repo/a", "", 90, 0); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(window)
+		defer func() { now = now.Add(-window) }()
+		if c, ok := store.Counter("project", "/repo/a"); ok {
+			t.Fatalf("counter after rotation = %+v, want not-ok", c)
+		}
+		if _, err := os.Stat(path + "-history.jsonl"); !os.IsNotExist(err) {
+			t.Fatalf("read rotation must not archive, stat history err = %v", err)
+		}
+	})
+
+	t.Run("fresh store archives persisted bucket on first write", func(t *testing.T) {
+		base := time.Date(2026, 5, 1, 8, 10, 0, 0, time.UTC)
+		now := base
+		path := filepath.Join(t.TempDir(), "usage_quotas.json")
+		first := quotaWindowStore(path, limits, &now)
+		if _, err := first.Record("/repo/a", "", 90, 0); err != nil {
+			t.Fatal(err)
+		}
+		now = base.Add(window)
+		// A read-only fresh store rotates in memory and writes nothing
+		// (the on-disk bucket survives for the next writer).
+		freshRead := quotaWindowStore(path, limits, &now)
+		if c, ok := freshRead.Counter("project", "/repo/a"); ok {
+			t.Fatalf("fresh counter in new bucket = %+v, want not-ok", c)
+		}
+		if _, err := os.Stat(path + "-history.jsonl"); !os.IsNotExist(err) {
+			t.Fatalf("fresh read must not archive, stat history err = %v", err)
+		}
+		// A fresh store whose first operation is a write archives the
+		// persisted expired bucket at its persisting prune.
+		fresh := quotaWindowStore(path, limits, &now)
+		if _, err := fresh.Record("/repo/a", "", 10, 0); err != nil {
+			t.Fatal(err)
+		}
+		lines := readQuotaHistory(t, path)
+		bucketStart, _ := quotaBucketStart(base, window)
+		if len(lines) != 1 || lines[0].Scope != "project" || lines[0].BucketStart != bucketStart ||
+			lines[0].Tokens != 90 || lines[0].Requests != 1 {
+			t.Fatalf("history after fresh persisting prune = %+v, want one line bucket %d tokens 90", lines, bucketStart)
+		}
+	})
+}
+
+func TestQuotaArchiveFailureTolerated(t *testing.T) {
+	now := time.Date(2026, 1, 1, 10, 15, 0, 0, time.UTC)
+	window := time.Hour
+	path := filepath.Join(t.TempDir(), "usage_quotas.json")
+	// Occupying the history path with a directory makes every append fail.
+	if err := os.MkdirAll(path+"-history.jsonl", 0o750); err != nil {
+		t.Fatal(err)
+	}
+	store := quotaWindowStore(path, QuotaLimits{ProjectTokens: 1000, Window: window}, &now)
+	if _, err := store.Record("/repo/a", "", 800, 0); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(window)
+	alerts, err := store.Record("/repo/a", "", 100, 0)
+	if err != nil {
+		t.Fatalf("archive failure must not break Record: %v", err)
+	}
+	if len(alerts) != 0 {
+		t.Fatalf("alerts = %+v, want none at 100/1000 in new bucket", alerts)
+	}
+	c, ok := store.Counter("project", "/repo/a")
+	if !ok || c.Tokens != 100 || c.Requests != 1 {
+		t.Fatalf("counter after failed archive = %+v ok=%v, want 100/1", c, ok)
+	}
+}
+
+func TestQuotaArchiveSkipsCumulativeAndZeroConfig(t *testing.T) {
+	now := time.Date(2026, 1, 1, 10, 15, 0, 0, time.UTC)
+
+	// Cumulative mode never archives and never rotates.
+	cumPath := filepath.Join(t.TempDir(), "usage_quotas.json")
+	cum := quotaWindowStore(cumPath, QuotaLimits{ProjectTokens: 1000}, &now)
+	if _, err := cum.Record("/repo/a", "", 800, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cum.Record("/repo/a", "", 100, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(cumPath + "-history.jsonl"); !os.IsNotExist(err) {
+		t.Fatalf("cumulative mode must write no history, stat err = %v", err)
+	}
+
+	// Disabled quotas write neither quota nor history files.
+	offPath := filepath.Join(t.TempDir(), "usage_quotas.json")
+	off := quotaWindowStore(offPath, QuotaLimits{}, &now)
+	if _, err := off.Record("/repo/a", "", 100, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{offPath, offPath + "-history.jsonl"} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("disabled quota must write no file %s, stat err = %v", p, err)
+		}
+	}
+
+	// A stray cumulative "0" bucket beside a real expired bucket is pruned
+	// without an archive line; only the real bucket is archived.
+	expiredStart, _ := quotaBucketStart(time.Date(2026, 1, 1, 9, 30, 0, 0, time.UTC), time.Hour)
+	seededPath := filepath.Join(t.TempDir(), "usage_quotas.json")
+	seeded := fmt.Sprintf(`{"version":2,"projects":{"/repo/a":{"tokens":42,"cost_usd":1.25,"requests":3,"window_start":%d,"windows":{"0":{"tokens":5,"requests":1},"%d":{"tokens":42,"cost_usd":1.25,"requests":3,"alerted":{"tokens_80":true}}}}},"agents":{}}`, expiredStart, expiredStart)
+	if err := os.WriteFile(seededPath, []byte(seeded), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := quotaWindowStore(seededPath, QuotaLimits{ProjectTokens: 1000, Window: time.Hour}, &now)
+	if _, err := store.Record("/repo/a", "", 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	lines := readQuotaHistory(t, seededPath)
+	if len(lines) != 1 || lines[0].BucketStart != expiredStart || lines[0].Tokens != 42 ||
+		len(lines[0].AlertsFired) != 1 || lines[0].AlertsFired[0] != "tokens_80" {
+		t.Fatalf("history for seeded buckets = %+v, want one line for expired bucket %d (no \"0\" line)", lines, expiredStart)
 	}
 }
