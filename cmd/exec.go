@@ -88,6 +88,8 @@ Supports piping from stdin, JSON output format, and autonomy levels.
 Use --ephemeral to skip session persistence (ideal for CI runs).
 Use --json for JSON output (alias for --output-format json).
 Use --output-format stream-json for newline-delimited progress events.
+Use --output ndjson for the typed NDJSON contract (one JSON event per line:
+session_start, message_delta/final, tool_start/end, usage, error, done).
 Use --steer-file to feed guidance into the live run between tool batches.
 
 Autonomy Levels:
@@ -111,7 +113,8 @@ Examples:
 }
 
 func init() {
-	execCmd.Flags().StringVarP(&execOutputFormat, "output-format", "o", "text", "Output format: text, json, or stream-json")
+	execCmd.Flags().StringVarP(&execOutputFormat, "output-format", "o", "text", "Output format: text, json, stream-json, or ndjson")
+	execCmd.Flags().StringVar(&execOutputFormat, "output", "text", "Alias for --output-format (e.g. --output ndjson)")
 	execCmd.Flags().StringVar(&execAutoLevel, "auto", "", "Autonomy level: supervised|basic|semi|full|yolo")
 	execCmd.Flags().StringVarP(&execModel, "model", "m", "", "Model ID to use")
 	execCmd.Flags().IntVar(&execMaxTurns, "max-turns", 0, "Maximum agentic turns (0 = unlimited)")
@@ -135,8 +138,8 @@ func runExec(command *cobra.Command, args []string) error {
 	if execJSON {
 		execOutputFormat = "json"
 	}
-	if execOutputFormat != "text" && execOutputFormat != "json" && execOutputFormat != "stream-json" {
-		return fmt.Errorf("--output-format must be one of: text, json, stream-json")
+	if err := validateExecOutput(execOutputFormat, execFanout); err != nil {
+		return err
 	}
 
 	prompt, err := resolveExecPrompt(args)
@@ -326,7 +329,17 @@ func runExec(command *cobra.Command, args []string) error {
 	var execErr string
 	jsonEnc := json.NewEncoder(os.Stdout)
 
+	// G38 NDJSON contract: typed events, one JSON object per line on stdout.
+	var ndEmitter *ndjsonEmitter
+	if execOutputFormat == "ndjson" {
+		ndEmitter = newNDJSONEmitter(os.Stdout, record.ID, effectiveModel)
+		ndEmitter.start()
+	}
+
 	for ev := range events {
+		if ndEmitter != nil {
+			ndEmitter.emitStreamEvent(ev)
+		}
 		switch ev.Type {
 		case "content":
 			response.WriteString(ev.Content)
@@ -400,6 +413,21 @@ func runExec(command *cobra.Command, args []string) error {
 		exitCode = 1
 	}
 	sessionID := record.ID
+
+	if ndEmitter != nil {
+		ndEmitter.finish(ExecResult{
+			SessionID:  sessionID,
+			Response:   response.String(),
+			ExitCode:   exitCode,
+			TokensIn:   totalIn,
+			TokensOut:  totalOut,
+			TurnsTaken: turns,
+			Duration:   time.Since(start).Round(time.Millisecond).String(),
+			Model:      effectiveModel,
+			Worktree:   wtPath,
+			Branch:     wtBranch,
+		}, response.String())
+	}
 
 	// Optional GrayCode Cloud accounting is fail-open: it never changes the
 	// result, and the deferred wait is bounded by cloudUsageWait so a slow or
