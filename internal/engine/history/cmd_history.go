@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // CommandRecord represents a single command execution with metadata.
@@ -60,7 +62,7 @@ func (ch *CommandHistory) Record(cmd string, exitCode int, duration time.Duratio
 	// Truncate output to 500 characters
 	truncated := output
 	if len(truncated) > 500 {
-		truncated = truncated[:500] + "... (truncated)"
+		truncated = toolsafety.TruncateToUTF8Boundary(truncated, 500) + "... (truncated)"
 	}
 
 	record := CommandRecord{

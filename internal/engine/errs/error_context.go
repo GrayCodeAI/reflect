@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 type ErrorContext struct {
@@ -758,7 +760,7 @@ func sanitizePatternKey(pattern string) string {
 	key = strings.ReplaceAll(key, "*", "")
 	key = strings.ReplaceAll(key, "?", "")
 	if len(key) > 50 {
-		key = key[:50]
+		key = toolsafety.TruncateToUTF8Boundary(key, 50)
 	}
 	return "custom_" + key
 }

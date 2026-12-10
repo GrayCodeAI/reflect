@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
@@ -167,7 +168,7 @@ func summarizeToolArgs(args map[string]interface{}, detail CompactionDetail) str
 	if raw, err := json.Marshal(args); err == nil {
 		s := string(raw)
 		if len(s) > 300 {
-			s = s[:300] + "…"
+			s = toolsafety.TruncateToUTF8Boundary(s, 300) + "…"
 		}
 		return s
 	}
@@ -177,7 +178,7 @@ func summarizeToolArgs(args map[string]interface{}, detail CompactionDetail) str
 func oneLine(s string) string {
 	s = strings.ReplaceAll(s, "\n", " ")
 	if len(s) > 200 {
-		s = s[:200] + "…"
+		s = toolsafety.TruncateToUTF8Boundary(s, 200) + "…"
 	}
 	return s
 }

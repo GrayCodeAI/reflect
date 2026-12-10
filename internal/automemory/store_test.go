@@ -13,6 +13,38 @@ func newTestStore(t *testing.T) *Store {
 	return NewStore(t.TempDir())
 }
 
+func TestUnindexedTopicSlugs(t *testing.T) {
+	s := newTestStore(t)
+	if _, err := s.Add("indexed-one", "Indexed", "in the index", "body"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	// Hand-created topic file with no index line: an orphan.
+	orphanPath := s.TopicPath("hand-made")
+	if err := os.MkdirAll(filepath.Dir(orphanPath), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(orphanPath, []byte("# Hand Made\n\norphan body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	orphans, err := s.UnindexedTopicSlugs()
+	if err != nil {
+		t.Fatalf("UnindexedTopicSlugs: %v", err)
+	}
+	if len(orphans) != 1 || orphans[0] != "hand-made" {
+		t.Fatalf("orphans = %v, want [hand-made]", orphans)
+	}
+	// The orphan is still readable by slug (pre-existing Get contract).
+	if _, body, err := s.Get("hand-made"); err != nil || !strings.Contains(body, "orphan body") {
+		t.Fatalf("Get(hand-made) body=%q err=%v", body, err)
+	}
+	// Empty store: no orphans, no error.
+	empty := newTestStore(t)
+	orphans, err = empty.UnindexedTopicSlugs()
+	if err != nil || len(orphans) != 0 {
+		t.Fatalf("empty store orphans = %v, %v", orphans, err)
+	}
+}
+
 func TestStoreAddListGetPatchRemove(t *testing.T) {
 	s := newTestStore(t)
 

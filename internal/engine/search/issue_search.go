@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // Issue represents a project issue (bug, feature request, etc.) for similarity search.
@@ -324,7 +326,7 @@ func BuildSearchContext(similar []*SimilarIssue) string {
 			// Truncate long bodies for context
 			body := s.Issue.Body
 			if len(body) > 200 {
-				body = body[:200] + "..."
+				body = toolsafety.TruncateToUTF8Boundary(body, 200) + "..."
 			}
 			sb.WriteString(fmt.Sprintf("Description: %s\n", body))
 		}

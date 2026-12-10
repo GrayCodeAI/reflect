@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
@@ -174,11 +175,9 @@ func parseSelfReview(response string) *SelfReviewResult {
 }
 
 // truncateForReview truncates content for inclusion in a review prompt,
-// keeping the beginning and end for context.
+// keeping the beginning and end for context. Thin wrapper over the shared
+// toolsafety head+tail helper (improve8-batch-d Item 1): the view name is
+// kept for its callers/tests, the byte logic lives in exactly one place.
 func truncateForReview(content string, maxLen int) string {
-	if len(content) <= maxLen {
-		return content
-	}
-	half := maxLen / 2
-	return content[:half] + "\n... (truncated) ...\n" + content[len(content)-half:]
+	return toolsafety.TruncateHeadTail(content, maxLen)
 }

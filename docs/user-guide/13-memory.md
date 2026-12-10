@@ -42,14 +42,19 @@ useful.
 
 ## How Memory Is Stored
 
-| Location | Scope | Contents |
-|----------|-------|----------|
-| `~/.reflect/memories/` | Global | JSON memory records |
-| Reflect project state (`memory/` under the project's state directory) | Project | Topic-based Markdown notes |
+Reflect has two local memory stores, both under the per-user state directory
+(`storage.StateDir()` — by default `~/.reflect/state`, overridable with
+`REFLECT_STATE_DIR`):
 
-Memory files are plain text and JSON. You can read them directly, back them up,
-or delete a file to forget that item. There is no destructive "forget"
-command; removing the file is the supported way to delete a memory.
+| Location | Contents |
+|----------|----------|
+| `<state dir>/memory/MEMORY.md` + `<state dir>/memory/topics/<slug>.md` | Bounded auto-memory: a small always-loaded index plus topic files loaded on demand |
+| `<state dir>/memories/<id>.json` | Extracted JSON memory records |
+
+Memory files are plain text and JSON. You can read them directly and back
+them up. For the bounded auto-memory store there is also a destructive
+"forget": the Memory tool's `remove` action (and deleting the topic file).
+Removing a JSON record's file deletes that record.
 
 ---
 
@@ -65,15 +70,27 @@ When memory is used, the injected block appears as `## Relevant Memories`.
 
 ## Inspecting Memory
 
-There is no dedicated memory browser command. Use the filesystem:
+The bounded auto-memory store has two surfaces:
+
+- **`/memory`** (the TUI subcommand): `/memory list` shows the index
+  entries — plus any topic files on disk that are not yet in the index,
+  marked `(unindexed)` — `/memory show <slug>` prints one topic, and
+  `/memory edit [slug]` opens the index or a topic file in `$EDITOR`.
+  Bare `/memory` shows the same memory listing and then appends the
+  project's `AGENTS.md` instructions (see
+  [Project Rules](12-project-rules.md) for that file).
+- **The Memory tool** (model-callable, default off — enable with the
+  `memory_tool` setting or `REFLECT_MEMORY_TOOL=1`): `add`, `patch`,
+  `remove`, `list`, and `get` actions over the same store. Its `list`
+  output marks unindexed topic files the same way.
+
+For the JSON records store there is no dedicated browser command; use the
+filesystem:
 
 ```bash
-ls ~/.reflect/memories/
-cat ~/.reflect/memories/<id>.json
+ls <state dir>/memories/
+cat <state dir>/memories/<id>.json
 ```
-
-`/memory` is unrelated to this store: it prints the project's `AGENTS.md`
-instructions. See [Project Rules](12-project-rules.md) for that file.
 
 ---
 

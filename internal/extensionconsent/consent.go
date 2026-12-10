@@ -342,13 +342,3 @@ func (s *Store) Ensure(ctx context.Context, id string, capabilities []string, po
 		"hint", "re-approve via the extension's activation/trust flow, or set REFLECT_EXTENSION_CONSENT=allow-new to approve declaratively")
 	return fmt.Errorf("%w: %s (status %s; run the extension activation/trust command or set %s=allow-new)", ErrConsentRequired, id, status, EnvMode)
 }
-
-// DefaultEnsure gates with the default store.
-func DefaultEnsure(ctx context.Context, id string, capabilities []string, policy Policy) error {
-	return Open("").Ensure(ctx, id, capabilities, policy)
-}
-
-// DefaultApprove records approval in the default store.
-func DefaultApprove(id string, capabilities []string) error {
-	return Open("").Approve(id, capabilities)
-}

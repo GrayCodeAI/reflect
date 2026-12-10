@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // ClipboardMonitor watches the system clipboard for changes and fires a callback
@@ -320,7 +322,7 @@ func SummarizeClipboard(content string, maxChars int) string {
 	lines := strings.Split(content, "\n")
 	if len(lines) <= 6 {
 		// Few lines but long content: simple truncation.
-		return content[:maxChars] + "..."
+		return toolsafety.TruncateToUTF8Boundary(content, maxChars) + "..."
 	}
 
 	// Show first 3 and last 3 lines.

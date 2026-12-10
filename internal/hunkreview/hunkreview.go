@@ -43,12 +43,20 @@ const BlindSpotNotice = "Shadow checkpoints cover tracked working-tree files onl
 //
 // Retention: BeginTurn wipes this tracker's prior turn dirs (see
 // wipePriorTurnsLocked), bounding a live session to the current turn.
-// Cross-session/cross-process pruning of sibling shadow dirs needs a
-// retention sign-off and is a documented follow-up
-// (docs/plans/top20-improve7-batch-b.md).
+// Cross-session pruning (improve8-batch-d Item 3, audit9 candidate 9):
+// NewTracker prunes sibling session-<nano> shadow dirs whose verified
+// activity is older than DefaultShadowRetention — named/reattachable
+// session dirs are never touched. See pruneStaleShadowSiblings.
 const (
 	DefaultMaxFileBytes  = 10 << 20 // mirrors internal/tool/backup.go's 10 MiB cap
 	DefaultMaxTotalBytes = 256 << 20
+	// DefaultShadowRetention bounds how long a stale sibling shadow dir
+	// may survive cross-session pruning at tracker creation. Tuneable by
+	// editing this one constant; there is deliberately no settings/env
+	// surface. Conservative default: a week of total inactivity (session
+	// dir, every turn dir, and every manifest CreatedAt) must pass before
+	// a verified-owned ephemeral dir is removed.
+	DefaultShadowRetention = 7 * 24 * time.Hour
 )
 
 // Hunk is one unified-diff hunk for one file, with a stable ID and a
@@ -113,6 +121,9 @@ type Tracker struct {
 // NewTracker creates a tracker for sessionID rooted at root ("" = discover
 // the git top-level lazily, falling back to the working directory).
 // shadowRoot "" defaults to storage.StateDir()/shadow/<sessionID>.
+// Creating a tracker also prunes stale sibling shadow dirs (see
+// pruneStaleShadowSiblings); prune failures are ignored so housekeeping can
+// never fail session startup.
 func NewTracker(root, sessionID string) *Tracker {
 	if sessionID == "" {
 		sessionID = fmt.Sprintf("session-%d", time.Now().UnixNano())
@@ -120,10 +131,32 @@ func NewTracker(root, sessionID string) *Tracker {
 	if abs, err := filepath.Abs(root); err == nil && root != "" {
 		root = abs
 	}
+	shadowRoot := filepath.Join(storage.StateDir(), "shadow", sessionID)
+	pruneStaleShadowSiblings(filepath.Dir(shadowRoot), sessionID, time.Now(), DefaultShadowRetention)
+	return makeTracker(root, sessionID, shadowRoot)
+}
+
+// NewTrackerWithShadow is NewTracker with an explicit shadow root (tests).
+// It deliberately does NOT prune: an explicit/test root must never trigger
+// housekeeping against the real state-dir shadow tree.
+func NewTrackerWithShadow(root, sessionID, shadowRoot string) *Tracker {
+	if sessionID == "" {
+		sessionID = fmt.Sprintf("session-%d", time.Now().UnixNano())
+	}
+	if abs, err := filepath.Abs(root); err == nil && root != "" {
+		root = abs
+	}
+	if shadowRoot == "" {
+		shadowRoot = filepath.Join(storage.StateDir(), "shadow", sessionID)
+	}
+	return makeTracker(root, sessionID, shadowRoot)
+}
+
+func makeTracker(root, sessionID, shadowRoot string) *Tracker {
 	return &Tracker{
 		root:          root,
 		sessionID:     sessionID,
-		shadowRoot:    filepath.Join(storage.StateDir(), "shadow", sessionID),
+		shadowRoot:    shadowRoot,
 		preDirty:      map[string]bool{},
 		agentFiles:    map[string]bool{},
 		absentBefore:  map[string]bool{},
@@ -132,15 +165,6 @@ func NewTracker(root, sessionID string) *Tracker {
 		maxFileBytes:  DefaultMaxFileBytes,
 		maxTotalBytes: DefaultMaxTotalBytes,
 	}
-}
-
-// NewTrackerWithShadow is NewTracker with an explicit shadow root (tests).
-func NewTrackerWithShadow(root, sessionID, shadowRoot string) *Tracker {
-	t := NewTracker(root, sessionID)
-	if shadowRoot != "" {
-		t.shadowRoot = shadowRoot
-	}
-	return t
 }
 
 // SetCaps overrides the shadow size guards (zero keeps the default).
@@ -401,6 +425,138 @@ func (t *Tracker) Close() error {
 		return fmt.Errorf("hunkreview: remove shadow root %q: %w", root, err)
 	}
 	return nil
+}
+
+// parseEphemeralSessionName reports whether name is a canonical ephemeral
+// session ID — "session-<unixnano>" decimal with no leading zeros, the
+// shape NewTracker mints for a "" ID and the daemon treats as ephemeral
+// (internal/daemon isEphemeralHunkSessionID, there without the canonicity
+// requirement). Named session IDs never match: their shadow dirs may be
+// reattached to by a later process (/hunks reattaches by session ID), so
+// cross-session pruning must not touch them.
+func parseEphemeralSessionName(name string) bool {
+	suffix, ok := strings.CutPrefix(name, "session-")
+	if !ok || suffix == "" {
+		return false
+	}
+	n, err := strconv.ParseInt(suffix, 10, 64)
+	if err != nil || n <= 0 || strconv.FormatInt(n, 10) != suffix {
+		return false
+	}
+	return true
+}
+
+// staleOwnedShadowDir reports whether dir is a prune candidate: a real
+// (non-symlink) session dir whose every entry is a non-symlink canonical
+// turn-<n> dir owned by sessionID per the Close ownership rules — with one
+// hardening: the manifest must be present and parse (Close accepts a
+// manifest-less current-turn dir only because it knows its own in-process
+// turn counter; cross-session there is no such knowledge, so a missing
+// manifest means doubt, and doubt means keep). Age is checked on the
+// session dir mtime first (the cheap gate), then every turn dir mtime and
+// every manifest CreatedAt must also predate cutoff. An empty session dir
+// has no ownership evidence and is kept.
+func staleOwnedShadowDir(dir, sessionID string, cutoff time.Time) bool {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	if !info.ModTime().Before(cutoff) {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) == 0 {
+		return false
+	}
+	for _, e := range entries {
+		n, isTurn := parseTurnDirName(e.Name())
+		if !isTurn {
+			return false
+		}
+		tdir := filepath.Join(dir, e.Name())
+		if filepath.Dir(tdir) != dir {
+			return false
+		}
+		tinfo, err := os.Lstat(tdir)
+		if err != nil || !tinfo.IsDir() || tinfo.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+		if !tinfo.ModTime().Before(cutoff) {
+			return false
+		}
+		mm, ok := ownedTurnManifest(tdir, sessionID, n)
+		if !ok || mm.CreatedAt.IsZero() || !mm.CreatedAt.Before(cutoff) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownedTurnManifest reads and ownership-verifies one turn dir's manifest:
+// it must be a regular non-symlink file, parse as JSON, and name
+// sessionID/turn n. Shared shape with ownedTurnDir, but stricter on a
+// missing manifest (see staleOwnedShadowDir).
+func ownedTurnManifest(dir, sessionID string, n int) (Manifest, bool) {
+	manifestPath := filepath.Join(dir, "manifest.json")
+	minfo, err := os.Lstat(manifestPath)
+	if err != nil || minfo.Mode()&os.ModeSymlink != 0 || minfo.IsDir() {
+		return Manifest{}, false
+	}
+	data, err := os.ReadFile(manifestPath) // #nosec G304 -- path built from internal shadow root + verified turn name
+	if err != nil {
+		return Manifest{}, false
+	}
+	var m Manifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		return Manifest{}, false
+	}
+	if m.SessionID != sessionID || m.Turn != n {
+		return Manifest{}, false
+	}
+	return m, true
+}
+
+// pruneStaleShadowSiblings removes OTHER sessions' ephemeral shadow dirs
+// under parentDir whose verified activity predates now−retention, and
+// returns how many were removed. Best-effort by contract: any doubt about
+// a dir (name, type, ownership, age, I/O) keeps it, the caller's own
+// session dir is never touched, and errors are swallowed — callers treat
+// pruning as housekeeping that must not fail session startup.
+func pruneStaleShadowSiblings(parentDir, currentSessionID string, now time.Time, retention time.Duration) int {
+	if retention <= 0 || parentDir == "" {
+		return 0
+	}
+	parent := filepath.Clean(parentDir)
+	if parent == "." || parent == string(filepath.Separator) {
+		return 0
+	}
+	pinfo, err := os.Lstat(parent)
+	if err != nil || !pinfo.IsDir() || pinfo.Mode()&os.ModeSymlink != 0 {
+		return 0
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return 0
+	}
+	cutoff := now.Add(-retention)
+	removed := 0
+	for _, e := range entries {
+		name := e.Name()
+		if name == currentSessionID || !parseEphemeralSessionName(name) {
+			continue
+		}
+		dir := filepath.Join(parent, name)
+		if filepath.Dir(dir) != parent || !staleOwnedShadowDir(dir, name, cutoff) {
+			continue
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			continue
+		}
+		if _, err := os.Lstat(dir); os.IsNotExist(err) {
+			removed++
+		}
+	}
+	return removed
 }
 
 // rel converts an absolute (or root-relative) path to a slash repo-relative

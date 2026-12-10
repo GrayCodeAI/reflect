@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
 
@@ -145,7 +146,7 @@ func NewSuggestionEngine() *SuggestionEngine {
 		Suggest: func(ctx map[string]string) *CommandSuggestion {
 			errMsg := ctx["last_error"]
 			if len(errMsg) > 60 {
-				errMsg = errMsg[:60] + "..."
+				errMsg = toolsafety.TruncateToUTF8Boundary(errMsg, 60) + "..."
 			}
 			return &CommandSuggestion{
 				Command:     "try a different approach",

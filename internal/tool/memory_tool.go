@@ -138,13 +138,28 @@ func (t MemoryTool) Execute(_ context.Context, input json.RawMessage) (string, e
 		if err != nil {
 			return "", err
 		}
-		if len(entries) == 0 {
-			return fmt.Sprintf("No memory entries yet. Index: %s\nUse Memory add to store a topic.", store.IndexPath()), nil
+		orphans, oerr := store.UnindexedTopicSlugs()
+		if oerr != nil {
+			// Surface the read failure without failing the whole list.
+			orphans = nil
 		}
 		var b strings.Builder
-		b.WriteString("Memory index entries (use get with a slug for the topic body):\n")
-		for _, e := range entries {
-			fmt.Fprintf(&b, "- %s: %s — %s\n", e.Slug, e.Title, e.Summary)
+		if len(entries) == 0 {
+			fmt.Fprintf(&b, "No memory entries yet. Index: %s\nUse Memory add to store a topic.", store.IndexPath())
+		} else {
+			b.WriteString("Memory index entries (use get with a slug for the topic body):\n")
+			for _, e := range entries {
+				fmt.Fprintf(&b, "- %s: %s — %s\n", e.Slug, e.Title, e.Summary)
+			}
+		}
+		switch {
+		case oerr != nil:
+			fmt.Fprintf(&b, "\nUnindexed topic files: cannot read topics directory: %v", oerr)
+		case len(orphans) > 0:
+			b.WriteString("\nUnindexed topic files (on disk but not in the index; use get with a slug to read one — add it to the index to adopt it):\n")
+			for _, slug := range orphans {
+				fmt.Fprintf(&b, "- %s (unindexed)\n", slug)
+			}
 		}
 		return strings.TrimSpace(b.String()), nil
 	case "get", "read":

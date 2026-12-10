@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // SummaryLevel defines the granularity of a conversation summary.
@@ -327,7 +329,7 @@ func (cs *ConversationSummarizer) GenerateTitle(messages []SumMessage) string {
 			if m.Role == "user" && m.Content != "" {
 				title := firstSentence(m.Content)
 				if len(title) > 60 {
-					title = title[:57] + "..."
+					title = toolsafety.TruncateToUTF8Boundary(title, 57) + "..."
 				}
 				return title
 			}
@@ -350,7 +352,7 @@ func (cs *ConversationSummarizer) GenerateTitle(messages []SumMessage) string {
 	}
 
 	if len(title) > 70 {
-		title = title[:67] + "..."
+		title = toolsafety.TruncateToUTF8Boundary(title, 67) + "..."
 	}
 
 	return title

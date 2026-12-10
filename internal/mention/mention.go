@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 )
 
@@ -61,129 +60,6 @@ func ParseMentions(input string, projectRoot string) ParseResult {
 	return result
 }
 
-// FuzzyMatch performs fuzzy matching of a partial path against the project file tree.
-// Returns up to maxResults matching paths, sorted by relevance.
-func FuzzyMatch(partial string, projectRoot string, maxResults int) []string {
-	if partial == "" || projectRoot == "" {
-		return nil
-	}
-
-	partial = strings.TrimPrefix(partial, "@")
-	partial = strings.ToLower(partial)
-
-	var matches []scoredMatch
-	_ = filepath.WalkDir(projectRoot, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-
-		// Skip hidden directories and common noise.
-		name := d.Name()
-		if strings.HasPrefix(name, ".") && d.IsDir() {
-			return filepath.SkipDir
-		}
-		if d.IsDir() && isIgnoredDir(name) {
-			return filepath.SkipDir
-		}
-		if d.IsDir() {
-			return nil
-		}
-
-		rel, err := filepath.Rel(projectRoot, path)
-		if err != nil {
-			return nil
-		}
-
-		score := fuzzyScore(partial, strings.ToLower(rel))
-		if score > 0 {
-			matches = append(matches, scoredMatch{path: rel, score: score})
-		}
-		return nil
-	})
-
-	sort.Slice(matches, func(i, j int) bool {
-		return matches[i].score > matches[j].score
-	})
-
-	if len(matches) > maxResults {
-		matches = matches[:maxResults]
-	}
-
-	results := make([]string, len(matches))
-	for i, m := range matches {
-		results[i] = m.path
-	}
-	return results
-}
-
-// IsMention returns true if the token starts with @.
-func IsMention(token string) bool {
-	return strings.HasPrefix(token, "@") && len(token) > 1
-}
-
-// ExtractPartial extracts the partial path being typed after @ for completion.
-func ExtractPartial(input string, cursorPos int) string {
-	if cursorPos > len(input) {
-		cursorPos = len(input)
-	}
-
-	// Walk backwards from cursor to find the @.
-	start := cursorPos - 1
-	for start >= 0 {
-		if input[start] == '@' {
-			return input[start+1 : cursorPos]
-		}
-		if input[start] == ' ' || input[start] == '\n' {
-			break
-		}
-		start--
-	}
-	return ""
-}
-
-type scoredMatch struct {
-	path  string
-	score int
-}
-
-// fuzzyScore computes a relevance score for matching partial against candidate.
-func fuzzyScore(partial, candidate string) int {
-	if partial == "" {
-		return 0
-	}
-
-	// Exact prefix match gets highest score.
-	if strings.HasPrefix(candidate, partial) {
-		return 100 + len(partial)
-	}
-
-	// Check if the filename starts with partial.
-	base := filepath.Base(candidate)
-	if strings.HasPrefix(base, partial) {
-		return 80 + len(partial)
-	}
-
-	// Path contains partial as substring.
-	if strings.Contains(candidate, partial) {
-		return 60
-	}
-
-	// Fuzzy character matching.
-	pi := 0
-	matchCount := 0
-	for ci := 0; ci < len(candidate) && pi < len(partial); ci++ {
-		if candidate[ci] == partial[pi] {
-			pi++
-			matchCount++
-		}
-	}
-	if pi == len(partial) {
-		return 30 + matchCount
-	}
-
-	return 0
-}
-
 // resolvePath resolves a mentioned path relative to the project root.
 func resolvePath(path string, projectRoot string) string {
 	if filepath.IsAbs(path) {
@@ -207,19 +83,4 @@ func resolvePath(path string, projectRoot string) string {
 
 	// Return the path as-is if it looks reasonable (user might add it later).
 	return filepath.Join(projectRoot, path)
-}
-
-// isIgnoredDir returns true for directories that should be skipped during file matching.
-func isIgnoredDir(name string) bool {
-	ignored := map[string]bool{
-		"node_modules": true,
-		"vendor":       true,
-		".git":         true,
-		"__pycache__":  true,
-		".cache":       true,
-		"dist":         true,
-		"build":        true,
-		"target":       true,
-	}
-	return ignored[name]
 }

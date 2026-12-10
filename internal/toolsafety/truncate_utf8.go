@@ -49,3 +49,23 @@ func TruncateTailToUTF8Boundary(s string, n int) string {
 	}
 	return s[start:]
 }
+
+// HeadTailMarker separates the kept head and tail in TruncateHeadTail.
+const HeadTailMarker = "\n... (truncated) ...\n"
+
+// TruncateHeadTail shortens s to at most maxLen bytes of content (plus the
+// marker), keeping the first and last halves so both ends of s stay visible
+// — the shape review prompts want. Both cuts snap to UTF-8 rune boundaries
+// (worst case ≤3 fewer content bytes), so the result is valid UTF-8 whenever
+// s is. Content of length ≤ maxLen is returned unchanged; the marker is
+// emitted only when truncation actually happens. ASCII output is
+// byte-identical to the historical hand-rolled head+tail splices this
+// replaces (engine's truncateForReview and engine/review's
+// truncateForPrompt were verbatim duplicates of this logic).
+func TruncateHeadTail(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	half := maxLen / 2
+	return TruncateToUTF8Boundary(s, half) + HeadTailMarker + TruncateTailToUTF8Boundary(s, half)
+}

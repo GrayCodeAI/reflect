@@ -18,6 +18,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/permissions"
 	"github.com/GrayCodeAI/reflect/internal/permissions/stableid"
 	"github.com/GrayCodeAI/reflect/internal/tool"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 var reNeedsClarify = regexp.MustCompile(`\[NEEDS CLARIFICATION.*?\]`)
@@ -1031,7 +1032,7 @@ func specApprovalSummary(slug string) string {
 		preview := strings.TrimSpace(string(content))
 		const maxPreview = 300
 		if len(preview) > maxPreview {
-			preview = preview[:maxPreview] + "..."
+			preview = toolsafety.TruncateToUTF8Boundary(preview, maxPreview) + "..."
 		}
 		fmt.Fprintf(&b, "## %s\n%s\n\n", f, preview)
 	}

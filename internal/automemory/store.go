@@ -339,6 +339,35 @@ func (s *Store) TopicSlugs() ([]string, error) {
 	return slugs, nil
 }
 
+// UnindexedTopicSlugs returns slugs of topic files present on disk that the
+// index does not reference (orphans, e.g. hand-created files), sorted. It is
+// listing-only: callers render these as unindexed; nothing here adopts them
+// into the index. A missing topics dir yields (nil, nil) via TopicSlugs.
+func (s *Store) UnindexedTopicSlugs() ([]string, error) {
+	topics, err := s.TopicSlugs()
+	if err != nil {
+		return nil, err
+	}
+	if len(topics) == 0 {
+		return nil, nil
+	}
+	entries, err := s.List()
+	if err != nil {
+		return nil, err
+	}
+	indexed := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		indexed[e.Slug] = true
+	}
+	var orphans []string
+	for _, slug := range topics {
+		if !indexed[slug] {
+			orphans = append(orphans, slug)
+		}
+	}
+	return orphans, nil
+}
+
 func (s *Store) findEntry(entries []Entry, slug string) (Entry, bool) {
 	for _, e := range entries {
 		if e.Slug == slug {

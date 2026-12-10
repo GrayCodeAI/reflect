@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // ContextProvider is a pluggable source of context that can be injected into the agent's system prompt.
@@ -330,7 +332,7 @@ func (e *ErrorContextProvider) Gather(ctx context.Context, query string) ([]Cont
 		content := string(data)
 		// Truncate long logs
 		if len(content) > 1000 {
-			content = content[len(content)-1000:]
+			content = toolsafety.TruncateTailToUTF8Boundary(content, 1000)
 		}
 		items = append(items, ContextItem{
 			Source:     "errors",

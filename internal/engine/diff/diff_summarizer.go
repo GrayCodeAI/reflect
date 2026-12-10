@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // DiffSummary holds the full summarized output of a diff analysis.
@@ -468,7 +470,7 @@ func (ds *DiffSummarizer) commitDescription(summary *DiffSummary) string {
 		}
 		// Trim to keep it concise
 		if len(desc) > 72 {
-			desc = desc[:69] + "..."
+			desc = toolsafety.TruncateToUTF8Boundary(desc, 69) + "..."
 		}
 		return desc
 	}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
@@ -102,7 +103,7 @@ func contentPrefix(s string, n int) string {
 		return s[:idx]
 	}
 	if len(s) > n {
-		return s[:n]
+		return toolsafety.TruncateToUTF8Boundary(s, n)
 	}
 	return s
 }

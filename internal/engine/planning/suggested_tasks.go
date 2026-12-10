@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // SuggestedTask represents a proactive task suggestion based on repository state.
@@ -275,14 +277,14 @@ func ScanTODOs(projectDir string) []*SuggestedTask {
 					comment := strings.TrimSpace(line[idx+len(marker):])
 					comment = strings.TrimLeft(comment, ":( ")
 					if len(comment) > 80 {
-						comment = comment[:80] + "..."
+						comment = toolsafety.TruncateToUTF8Boundary(comment, 80) + "..."
 					}
 
 					title := fmt.Sprintf("Remove %s at %s:%d", marker, relPath, lineNum)
 					if comment != "" {
 						title = fmt.Sprintf("%s: %s", marker, comment)
 						if len(title) > 80 {
-							title = title[:80] + "..."
+							title = toolsafety.TruncateToUTF8Boundary(title, 80) + "..."
 						}
 					}
 

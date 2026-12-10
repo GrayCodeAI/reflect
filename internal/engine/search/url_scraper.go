@@ -333,7 +333,7 @@ func ExtractMarkdown(body string) string {
 	const maxLen = 8000
 	body = strings.TrimSpace(body)
 	if len(body) > maxLen {
-		return body[:maxLen] + "\n\n... (truncated)"
+		return toolsafety.TruncateToUTF8Boundary(body, maxLen) + "\n\n... (truncated)"
 	}
 	return body
 }
@@ -468,7 +468,7 @@ func (s *URLScraper) FormatForContext(result *ScrapeResult, maxTokens int) strin
 	// Truncate to approximate maxTokens (4 chars per token).
 	maxChars := maxTokens * 4
 	if maxChars > 0 && len(content) > maxChars {
-		content = content[:maxChars] + "\n\n... (truncated)"
+		content = toolsafety.TruncateToUTF8Boundary(content, maxChars) + "\n\n... (truncated)"
 	}
 	sb.WriteString(content)
 

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // FewShotStore collects successful (prompt, response) pairs and injects
@@ -54,10 +55,10 @@ func (fs *FewShotStore) Record(prompt, response, taskType string) {
 
 	// Truncate for storage efficiency
 	if len(prompt) > 500 {
-		prompt = prompt[:500]
+		prompt = toolsafety.TruncateToUTF8Boundary(prompt, 500)
 	}
 	if len(response) > 1000 {
-		response = response[:1000]
+		response = toolsafety.TruncateToUTF8Boundary(response, 1000)
 	}
 
 	fs.examples = append(fs.examples, FewShotExample{

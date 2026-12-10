@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // EfficientPrompter implements a token-efficient prompting system that minimizes
@@ -168,7 +170,7 @@ func (ep *EfficientPrompter) OptimizeMessages(messages []PromptMsg) []PromptMsg 
 			}
 			// Additional aggressive compression for old messages: truncate long content
 			if len(content) > 200 {
-				content = content[:200] + "..."
+				content = toolsafety.TruncateToUTF8Boundary(content, 200) + "..."
 			}
 			originalTokens := epEstimateTokens(result[i].Content)
 			optimizedTokens := epEstimateTokens(content)

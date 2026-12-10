@@ -3,8 +3,12 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/GrayCodeAI/reflect/internal/automemory"
 )
 
 func enabledMemoryTool(t *testing.T) MemoryTool {
@@ -55,6 +59,31 @@ func TestMemoryToolCRUD(t *testing.T) {
 	}
 	if _, err := execMemory(t, tool, `{"action":"get","slug":"deploy-notes"}`); err == nil {
 		t.Fatal("expected error getting removed entry")
+	}
+}
+
+func TestMemoryToolListShowsUnindexedOrphan(t *testing.T) {
+	tool := enabledMemoryTool(t)
+	store := automemory.NewStore(tool.Dir)
+	if _, err := store.Add("indexed-one", "Indexed", "in the index", "body"); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	orphanPath := store.TopicPath("hand-made")
+	if err := os.MkdirAll(filepath.Dir(orphanPath), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(orphanPath, []byte("# Hand Made\n\norphan body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := execMemory(t, tool, `{"action":"list"}`)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if !strings.Contains(out, "indexed-one") {
+		t.Fatalf("list should show indexed entry:\n%s", out)
+	}
+	if !strings.Contains(out, "hand-made") || !strings.Contains(out, "(unindexed)") {
+		t.Fatalf("list should show orphan marked unindexed:\n%s", out)
 	}
 }
 
