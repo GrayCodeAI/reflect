@@ -211,15 +211,6 @@ var crossAgentFileTable = []struct {
 	{"crush.md", "crush"}, {"CRUSH.md", "crush"},
 }
 
-func loadCrossAgentInstructions(cwd string) []string {
-	records := loadCrossAgentInstructionRecords(cwd)
-	parts := make([]string, 0, len(records))
-	for _, rec := range records {
-		parts = append(parts, rec.Text())
-	}
-	return parts
-}
-
 // loadCrossAgentInstructionRecords is the loader call both the prompt
 // path (via LoadInstructionInventory) and the /context inspector share.
 func loadCrossAgentInstructionRecords(cwd string) []CrossAgentInstruction {
