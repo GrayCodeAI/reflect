@@ -764,6 +764,47 @@ func TestRefactorToolRenameSymbol_FallbackErrorKeepsCause(t *testing.T) {
 	}
 }
 
+// TestRefactorToolRenameSymbol_ViaLanguageServer proves the wired
+// Manager path (improve8-batch-a item 2): with a manager whose fake
+// server handles .go, rename_symbol must resolve through the language
+// server — output names the LSP rename, not the regex fallback — and
+// apply the server's edits.
+func TestRefactorToolRenameSymbol_ViaLanguageServer(t *testing.T) {
+	mgr := fakeEncodingManager(t, "utf-16")
+	dir := t.TempDir()
+	file := filepath.Join(dir, "main.go")
+	mustWriteFile(t, file, fakeEncodingFixture)
+
+	tool := NewRefactorTool()
+	tool.Manager = mgr
+	input, err := json.Marshal(map[string]interface{}{
+		"action":   "rename_symbol",
+		"file":     file,
+		"old_name": "alpha",
+		"new_name": "beta",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := tool.Execute(testCtx(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "via language-server rename") {
+		t.Errorf("output should name the language-server rename:\n%s", out)
+	}
+	if strings.Contains(out, "regex fallback") {
+		t.Errorf("output must not report the regex fallback when the LSP path succeeded:\n%s", out)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(data); got != fakeEncodingRenamed {
+		t.Errorf("content = %q, want %q", got, fakeEncodingRenamed)
+	}
+}
+
 func TestOneLineClip(t *testing.T) {
 	cases := []struct {
 		name string

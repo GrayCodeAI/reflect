@@ -260,7 +260,12 @@ func loadStartupMCPToolSetsWith(loadMCP mcpStdioLoader, loadRemoteMCP mcpRemoteL
 	return results
 }
 
-// defaultRegistry is shared by chat, exec, print, daemon and ACP sessions.
+// defaultRegistry builds a fresh per-session registry (chat, exec,
+// print, daemon and ACP sessions each get their own). Process-backed
+// resources underneath — MCP connections (internal/tool) and LSP
+// managers (internal/lsp) — are shared process-wide, so per-request
+// registry construction no longer spawns a child process or a reaper
+// goroutine per request.
 func defaultRegistry(settings reflectconfig.Settings) (*tool.Registry, error) {
 	plan, err := activeHarnessPlan()
 	if err != nil {

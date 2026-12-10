@@ -488,6 +488,18 @@ func (s *WSServer) CallTool(ctx context.Context, name string, args map[string]in
 	return parseToolCallResult(result)
 }
 
+// Alive reports whether the WebSocket connection is still open (Close
+// has not been called). A zero-value WSServer has a nil closed channel
+// and is reported alive; only ConnectWS-constructed servers are shared.
+func (s *WSServer) Alive() bool {
+	select {
+	case <-s.closed:
+		return false
+	default:
+		return true
+	}
+}
+
 // Close sends a WebSocket close frame and tears down the connection.
 func (s *WSServer) Close() error {
 	var err error

@@ -65,7 +65,10 @@ func nativeToolPlugins() []nativeToolPlugin {
 		{tool: tool.RequestCredentialTool{Gateway: currentCredentialGate}, eager: true},
 		{tool: tool.PowerShellTool{}, eager: true, available: tool.IsPowerShellAvailable},
 		{tool: tool.LSPTool{}, eager: true, start: func(cwd string) tool.Tool {
-			return tool.LSPTool{Manager: lsp.NewManagerFromProject(cwd)}
+			// Shared per-cwd manager: registries are built per session
+			// (per daemon request), but the manager (reaper goroutine +
+			// language-server clients) is built once per cwd.
+			return tool.LSPTool{Manager: lsp.SharedManagerFromProject(cwd)}
 		}},
 		{tool: tool.GitTool{}},
 		{tool: tool.OutlineTool{}},
@@ -75,7 +78,15 @@ func nativeToolPlugins() []nativeToolPlugin {
 		{tool: tool.TransactionTool{}},
 		{tool: &tool.AutoImportTool{}, start: func(string) tool.Tool { return tool.NewAutoImportTool() }},
 		{tool: tool.ImportOrganizerTool{}},
-		{tool: &tool.RefactorTool{}, start: func(string) tool.Tool { return tool.NewRefactorTool() }},
+		{tool: &tool.RefactorTool{}, start: func(cwd string) tool.Tool {
+			// Wire the shared per-cwd manager so rename_symbol resolves
+			// through the language server instead of always taking the
+			// regex fallback (the fallback still runs when the manager
+			// errors or has no server for the file's language).
+			rt := tool.NewRefactorTool()
+			rt.Manager = lsp.SharedManagerFromProject(cwd)
+			return rt
+		}},
 		{tool: tool.ConflictResolverTool{}},
 		{tool: tool.DebuggerTool{}},
 		{tool: tool.ProjectVerifyTool{}},
@@ -163,7 +174,7 @@ func nativeToolPlugins() []nativeToolPlugin {
 		// happens (language server, else codegraph/linter fallbacks), and
 		// hover fails closed with the missing backend named.
 		{tool: tool.MCPLanguageServerTool{}, start: func(cwd string) tool.Tool {
-			return tool.MCPLanguageServerTool{Manager: lsp.NewManagerFromProject(cwd)}
+			return tool.MCPLanguageServerTool{Manager: lsp.SharedManagerFromProject(cwd)}
 		}},
 		{tool: tool.SQLTool{}},
 		{tool: tool.JobsTool{}},
