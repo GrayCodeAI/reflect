@@ -203,10 +203,12 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		defer s.tools.maybeAutoShip(ctx)
 	}
 
-	// Start session-level trace span
+	// Start session-level trace span, tagged with the real session id
+	// (the start timestamp travels under its own session.start_unix_nano
+	// tag inside StartSessionSpan, never as the id).
 	var sessionSpan *oteltrace.Span
 	if s.TracerValue() != nil {
-		ctx, sessionSpan = oteltrace.StartSessionSpan(ctx, s.TracerValue(), fmt.Sprintf("%d", sessionStart.UnixNano()))
+		ctx, sessionSpan = oteltrace.StartSessionSpan(ctx, s.TracerValue(), s.SessionID())
 		defer oteltrace.EndSpanWithError(sessionSpan, nil)
 	}
 
@@ -877,6 +879,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			if lastUsage != nil {
 				loopSpan.SetTag("prompt_tokens", fmt.Sprintf("%d", lastUsage.PromptTokens))
 				loopSpan.SetTag("completion_tokens", fmt.Sprintf("%d", lastUsage.CompletionTokens))
+				loopSpan.SetTag("cached_tokens", fmt.Sprintf("%d", lastUsage.CacheReadTokens))
 			}
 			oteltrace.EndSpanWithError(loopSpan, nil)
 		}

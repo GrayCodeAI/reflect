@@ -16,7 +16,7 @@ import (
 // content attribute) is dropped before writing.
 var allowedSpanAttributes = map[string]bool{
 	"provider": true, "model": true, "message_count": true,
-	"tool.name": true, "tool.id": true, "session.id": true, "turn.id": true,
+	"tool.name": true, "tool.id": true, "session.id": true, "session.start_unix_nano": true, "turn.id": true,
 	"error": true, "status": true, "error.kind": true,
 	"approval.decision": true, "compaction.strategy": true,
 	"duration_ms": true, "prompt_tokens": true, "completion_tokens": true,

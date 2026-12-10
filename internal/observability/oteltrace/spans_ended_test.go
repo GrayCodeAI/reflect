@@ -87,7 +87,7 @@ func TestOtelToolEndedEventEmitted(t *testing.T) {
 
 // TestOtelTurnEndedEventCarriesSessionID: agent_loop spans emit turn.end
 // with the real session id (threaded through StartAgentLoopSpan), token
-// tags, and a categorical status on the error path.
+// tags (including cached_tokens), and a categorical status on the error path.
 func TestOtelTurnEndedEventCarriesSessionID(t *testing.T) {
 	var buf bytes.Buffer
 	prev := DefaultEmitter()
@@ -99,6 +99,7 @@ func TestOtelTurnEndedEventCarriesSessionID(t *testing.T) {
 	span.StartTime = time.Now().Add(-15 * time.Millisecond)
 	span.SetTag("prompt_tokens", "123")
 	span.SetTag("completion_tokens", "45")
+	span.SetTag("cached_tokens", "17")
 	EndSpanWithError(span, nil)
 
 	_, span2 := StartAgentLoopSpan(context.Background(), tr, "sess-42", "anthropic", "model-x", 4)
@@ -119,8 +120,8 @@ func TestOtelTurnEndedEventCarriesSessionID(t *testing.T) {
 		}
 	}
 	okEnd := events[1]
-	if okEnd.Status != "ok" || okEnd.PromptTokens != 123 || okEnd.CompletionTokens != 45 {
-		t.Fatalf("ok turn.end = %+v, want ok with 123/45 tokens", okEnd)
+	if okEnd.Status != "ok" || okEnd.PromptTokens != 123 || okEnd.CompletionTokens != 45 || okEnd.CachedTokens != 17 {
+		t.Fatalf("ok turn.end = %+v, want ok with 123/45 tokens and 17 cached tokens", okEnd)
 	}
 	if okEnd.DurationMS < 10 {
 		t.Fatalf("ok turn.end duration_ms = %d, want >= 10 (backdated 15ms)", okEnd.DurationMS)
@@ -128,6 +129,9 @@ func TestOtelTurnEndedEventCarriesSessionID(t *testing.T) {
 	timeoutEnd := events[4]
 	if timeoutEnd.Status != "timeout" {
 		t.Fatalf("timeout turn.end status = %q, want timeout (%+v)", timeoutEnd.Status, timeoutEnd)
+	}
+	if timeoutEnd.CachedTokens != 0 {
+		t.Fatalf("timeout turn.end cached_tokens = %d, want 0 when no cached tag was set (%+v)", timeoutEnd.CachedTokens, timeoutEnd)
 	}
 	if events[0].Provider != "anthropic" || events[0].Model != "model-x" || events[0].MessageCount != 3 {
 		t.Fatalf("turn.start = %+v, want provider/model/message-count preserved", events[0])
@@ -156,6 +160,30 @@ func TestOtelEndedEventsDisabledEmitterNoop(t *testing.T) {
 		t.Fatal("agent-loop span must still finish with a disabled emitter")
 	}
 	EndSpanWithError(nil, errors.New("no span")) // must not panic
+}
+
+// TestOtelStartSessionSpanTagsRealSessionID: the session span's session.id
+// tag is the real session id passed in, and the start timestamp travels
+// under its own session.start_unix_nano key instead of masquerading as the id.
+func TestOtelStartSessionSpanTagsRealSessionID(t *testing.T) {
+	tr := NewTracer()
+	_, span := StartSessionSpan(context.Background(), tr, "sess-real-9")
+	if got := span.Tags["session.id"]; got != "sess-real-9" {
+		t.Fatalf("session.id tag = %q, want %q", got, "sess-real-9")
+	}
+	raw := span.Tags["session.start_unix_nano"]
+	if raw == "" || raw == "sess-real-9" {
+		t.Fatalf("session.start_unix_nano tag = %q, want a numeric timestamp separate from the id", raw)
+	}
+	// strconv-free numeric check: every byte must be a digit (UnixNano).
+	for _, r := range raw {
+		if r < '0' || r > '9' {
+			t.Fatalf("session.start_unix_nano tag = %q, want digits only", raw)
+		}
+	}
+	if len(raw) < 10 {
+		t.Fatalf("session.start_unix_nano tag = %q, want a UnixNano-scale value", raw)
+	}
 }
 
 // TestOtelNonToolSpanEmitsNoEndedEvent: session/ad-hoc spans keep the

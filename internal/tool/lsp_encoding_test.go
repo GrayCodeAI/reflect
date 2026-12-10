@@ -359,14 +359,17 @@ func TestLSPRenameExplicitColumnUTF8FakeServer(t *testing.T) {
 func TestLSPDiagnosticsDisplayNegotiatedEncodingFakeServer(t *testing.T) {
 	// Displayed columns are the server's negotiated-unit Characters + 1
 	// (passthrough contract): alpha is at byte 13 / UTF-16 unit 11
-	// (0-based) on line 1 of this fixture.
+	// (0-based) on line 1 of this fixture. The UTF-8 run additionally
+	// labels the unit in the header; UTF-16 (declared or default) output
+	// must stay byte-identical to the unsuffixed form.
 	cases := []struct {
-		declared string
-		want     string
+		declared  string
+		want      string
+		wantExact string
 	}{
-		{"utf-8", "fake:1:14"},
-		{"utf-16", "fake:1:12"},
-		{"", "fake:1:12"},
+		{"utf-8", "fake:1:14", "## Diagnostics (columns in utf-8 bytes)\n\n- fake:1:14 [1] fake diagnostic"},
+		{"utf-16", "fake:1:12", "## Diagnostics\n\n- fake:1:12 [1] fake diagnostic"},
+		{"", "fake:1:12", "## Diagnostics\n\n- fake:1:12 [1] fake diagnostic"},
 	}
 	for _, tc := range cases {
 		t.Run("declared "+tc.declared, func(t *testing.T) {
@@ -386,6 +389,86 @@ func TestLSPDiagnosticsDisplayNegotiatedEncodingFakeServer(t *testing.T) {
 			if !strings.Contains(out, tc.want) {
 				t.Errorf("diagnostics output = %q, want it to contain %q", out, tc.want)
 			}
+			if out != tc.wantExact {
+				t.Errorf("diagnostics output = %q, want exactly %q", out, tc.wantExact)
+			}
+			if tc.declared != "utf-8" && strings.Contains(out, "(columns in utf-8 bytes)") {
+				t.Errorf("utf-16/default diagnostics output = %q, must not carry the utf-8 suffix", out)
+			}
 		})
+	}
+}
+
+// TestLSPFormatServerColumnUnitLabel: the three passthrough display helpers
+// suffix their header with the column unit only for a UTF-8 negotiated
+// encoding; UTF-16, the empty (spec-default) encoding, and UTF-32 output
+// are byte-identical to the unsuffixed form, and empty results never gain
+// a suffix under any encoding.
+func TestLSPFormatServerColumnUnitLabel(t *testing.T) {
+	const suffix = " (columns in utf-8 bytes)"
+	diagnostics := []lsp.Diagnostic{{
+		Range:    lsp.Range{Start: lsp.Position{Line: 0, Character: 13}},
+		Severity: 1, Source: "fake", Message: "boom",
+	}}
+	locations := []lsp.Location{{
+		URI:   "file:///tmp/x.go",
+		Range: lsp.Range{Start: lsp.Position{Line: 2, Character: 4}},
+	}}
+	symbols := []lsp.SymbolInformation{{
+		Name:     "alpha",
+		Location: lsp.Location{Range: lsp.Range{Start: lsp.Position{Line: 1, Character: 0}}},
+	}}
+
+	plainDiag := "## Diagnostics\n\n- fake:1:14 [1] boom"
+	utf8Diag := "## Diagnostics" + suffix + "\n\n- fake:1:14 [1] boom"
+	plainLoc := "## Definitions\n\n- /tmp/x.go:3:5"
+	utf8Loc := "## Definitions" + suffix + "\n\n- /tmp/x.go:3:5"
+	plainSym := "## Symbols\n\n- alpha at 2:1"
+	utf8Sym := "## Symbols" + suffix + "\n\n- alpha at 2:1"
+
+	cases := []struct {
+		name     string
+		enc      lsp.PositionEncoding
+		wantDiag string
+		wantLoc  string
+		wantSym  string
+	}{
+		{"utf-8", lsp.PositionEncodingUTF8, utf8Diag, utf8Loc, utf8Sym},
+		{"UTF-8 case-insensitive", lsp.PositionEncoding("UTF-8"), utf8Diag, utf8Loc, utf8Sym},
+		{"utf-16", lsp.PositionEncodingUTF16, plainDiag, plainLoc, plainSym},
+		{"empty is utf-16 default", "", plainDiag, plainLoc, plainSym},
+		{"utf-32", lsp.PositionEncodingUTF32, plainDiag, plainLoc, plainSym},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatServerDiagnostics(diagnostics, tc.enc); got != tc.wantDiag {
+				t.Errorf("diagnostics = %q, want %q", got, tc.wantDiag)
+			}
+			if got := formatServerLocations("Definitions", locations, tc.enc); got != tc.wantLoc {
+				t.Errorf("locations = %q, want %q", got, tc.wantLoc)
+			}
+			if got := formatServerSymbols(symbols, tc.enc); got != tc.wantSym {
+				t.Errorf("symbols = %q, want %q", got, tc.wantSym)
+			}
+		})
+	}
+
+	// Empty results carry no columns: identical under every encoding.
+	for _, enc := range []lsp.PositionEncoding{lsp.PositionEncodingUTF8, lsp.PositionEncodingUTF16, ""} {
+		if got := formatServerDiagnostics(nil, enc); got != "No diagnostics found." {
+			t.Errorf("empty diagnostics (enc %q) = %q, want unchanged", enc, got)
+		}
+		if got := formatServerLocations("Definitions", nil, enc); got != "No definitions found." {
+			t.Errorf("empty locations (enc %q) = %q, want unchanged", enc, got)
+		}
+		if got := formatServerSymbols(nil, enc); got != "No symbols found." {
+			t.Errorf("empty symbols (enc %q) = %q, want unchanged", enc, got)
+		}
+	}
+
+	// The input column schema states the display-suffix contract.
+	desc := (LSPTool{}).Schema().Properties["column"].Description
+	if !strings.Contains(desc, "(columns in utf-8 bytes)") {
+		t.Errorf("column schema description = %q, want it to mention the utf-8 display suffix", desc)
 	}
 }
