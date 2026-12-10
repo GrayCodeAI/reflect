@@ -101,6 +101,24 @@ func (r *Registry) Register(h Hook) {
 	sortHooks(r.hooks[h.Event])
 }
 
+// Unregister removes every hook with the given name from the registry.
+// LoadHooksDir uses it when a previously loaded hook's capabilities change:
+// the changed version is withheld pending consent, and the stale approved
+// version must not keep running either.
+func (r *Registry) Unregister(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for event, hs := range r.hooks {
+		kept := hs[:0]
+		for _, h := range hs {
+			if h.Name != name {
+				kept = append(kept, h)
+			}
+		}
+		r.hooks[event] = kept
+	}
+}
+
 // Execute runs all hooks for an event.
 // Fail-open: hook errors are logged but do not stop execution of subsequent hooks.
 func (r *Registry) Execute(ctx context.Context, event EventType, data map[string]interface{}) error {
@@ -238,6 +256,9 @@ func registryFor(ctx context.Context) *Registry {
 // Register adds a hook to the global registry.
 func Register(h Hook) { global.Register(h) }
 
+// Unregister removes hooks with the given name from the global registry.
+func Unregister(name string) { global.Unregister(name) }
+
 // Execute runs all hooks for an event on the context registry, defaulting to the global registry.
 func Execute(ctx context.Context, event EventType, data map[string]interface{}) error {
 	return registryFor(ctx).Execute(ctx, event, data)
@@ -318,6 +339,10 @@ func LoadHooksDir(dir string) error {
 		// REFLECT_EXTENSION_CONSENT=allow-new).
 		if caps, ok := FileCapabilities(data); ok {
 			if err := extensionconsent.Open("").Ensure(context.Background(), ConsentIDForFile(path), caps, extensionconsent.Policy{BaselineNew: true}); err != nil {
+				// Withhold completely: a version loaded under earlier
+				// approval must not keep running after its capabilities
+				// changed on disk.
+				Unregister(h.Name)
 				fmt.Fprintf(os.Stderr, "WARNING: hook %s withheld pending extension consent: %v\n", path, err)
 				continue
 			}
