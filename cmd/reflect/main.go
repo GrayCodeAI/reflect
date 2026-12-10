@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -67,6 +68,19 @@ func main() {
 			defer cancel()
 			_ = telemetryProviders.Shutdown(shutdownCtx)
 		}()
+	}
+
+	// Content-free host-event spans to a local file/stdout. OFF by default:
+	// requires REFLECT_OTEL_FILE=<path> or REFLECT_OTEL_STDOUT=1 explicitly;
+	// REFLECT_ENABLE_TELEMETRY alone does not enable it and there is no
+	// network default. Failures are non-fatal.
+	if emitter, emitterErr := oteltrace.NewEmitterFromEnv(); emitterErr != nil {
+		fmt.Fprintln(os.Stderr, "warning: otel file emitter initialization failed:", emitterErr)
+	} else if emitter.Enabled() {
+		oteltrace.SetDefaultEmitter(emitter)
+		if closer, ok := emitter.(io.Closer); ok {
+			defer func() { _ = closer.Close() }()
+		}
 	}
 
 	// OTLP log-record export (DSH session-telemetry-otel port). Opt-in like

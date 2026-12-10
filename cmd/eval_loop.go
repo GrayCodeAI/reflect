@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -53,6 +54,9 @@ type evalLoopSummary struct {
 	Failed    int              `json:"failed"`
 	Errors    int              `json:"errors"`
 	Trials    []evalloop.Trial `json:"trials"`
+	// Results is the publishable results-table file (results.md) written
+	// alongside summary.json, with model/config pinned per trial.
+	Results string `json:"results_path,omitempty"`
 }
 
 func (o evalLoopOptions) run(cmd *cobra.Command) error {
@@ -152,6 +156,10 @@ func (o evalLoopOptions) run(cmd *cobra.Command) error {
 			break
 		}
 	}
+	summary.Results = filepath.Join(dir, "results.md")
+	if err := evalloop.WriteResultsTable(summary.Results, summary.Trials, buildCommit()); err != nil {
+		return err
+	}
 	if err := evalloop.SaveJSON(filepath.Join(dir, "summary.json"), summary); err != nil {
 		return err
 	}
@@ -181,6 +189,25 @@ func (o evalLoopOptions) run(cmd *cobra.Command) error {
 		return fmt.Errorf("evaluation finished with %d failed and %d errored trials (artifacts in %s)", summary.Failed, summary.Errors, dir)
 	}
 	return nil
+}
+
+// buildCommit returns the VCS revision embedded in the binary, if any, for
+// the results.md header pin. Source builds without VCS info report "unknown"
+// rather than guessing a commit.
+func buildCommit() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "unknown"
+	}
+	for _, s := range info.Settings {
+		if s.Key == "vcs.revision" && s.Value != "" {
+			if len(s.Value) > 12 {
+				return s.Value[:12]
+			}
+			return s.Value
+		}
+	}
+	return "unknown"
 }
 
 func (o evalLoopOptions) backend(ctx context.Context, harness *evalloop.TrialHarness) (engine.ChatClient, string, string, error) {

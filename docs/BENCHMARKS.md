@@ -13,11 +13,17 @@ marketing claims.
   `internal/intelligence/repomap/benchmark_test.go`).
 - No benchmark gates releases; this is a reference snapshot.
 
-## Hardware & commit
+> **Status: STALE (P1-10, 2026-12-10).** The CPU numbers below were measured
+> at `b157aaa4` on an old feature branch and have **not** been re-run since.
+> Do not compare them against current main. Re-run the commands under
+> "Reproducing" and update the Measurement commit row before quoting any
+> number. Agent-eval results are separate — see "Agent eval (evalloop)" below.
+
+## Hardware & commit (measurement-time, stale)
 
 | Field | Value |
 |---|---|
-| Commit | `b157aaa4` (branch `feat/competitive-analysis-top20`, working tree) |
+| Measurement commit | `b157aaa4` (branch `feat/competitive-analysis-top20`, working tree) |
 | Go | `go1.26.6 linux/amd64` |
 | CPU | AMD EPYC 7543P 32-Core Processor |
 | OS | Linux (cloud amd64) |
@@ -66,3 +72,16 @@ make bench
 ```
 
 Record the machine + commit alongside any new numbers before comparing.
+
+## Agent eval (evalloop)
+
+Task-quality harness scores are **not** CPU benchmarks and are not published
+as numbers here — there are no task-quality results to publish yet, and no
+SWE-bench claim is made. What P1-10 ships is the reproducible machinery:
+`reflect eval loop` records model/provider/task-hash per trial in Harbor-style
+trial dirs (`config.json`, ATIF-v1.8 `trajectory.json`, `artifacts/`,
+`verifier-result.json`) and writes a commit-pinned `results.md` table next to
+`summary.json`. Re-run with a configured Relay model and commit the resulting
+`results.md` (with its header commit) to publish per-version scores; the
+credential-free scripted smoke (`--smoke`) verifies the harness only and is
+not a model score.

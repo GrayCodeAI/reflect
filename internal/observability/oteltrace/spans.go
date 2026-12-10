@@ -2,6 +2,7 @@ package oteltrace
 
 import (
 	"context"
+	"strings"
 	"sync"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
@@ -13,6 +14,7 @@ func StartAgentLoopSpan(ctx context.Context, t *Tracer, provider, model string, 
 	span.SetTag("provider", provider)
 	span.SetTag("model", model)
 	span.SetTag("message_count", itoa(messageCount))
+	EmitHostEvent(TurnStartedEvent("", provider, model, messageCount))
 	return ctx, span
 }
 
@@ -21,6 +23,7 @@ func StartToolSpan(ctx context.Context, t *Tracer, toolName, toolID string) (con
 	ctx, span := t.StartSpan(ctx, "tool."+toolName)
 	span.SetTag("tool.name", toolName)
 	span.SetTag("tool.id", toolID)
+	EmitHostEvent(ToolStartedEvent(toolName, toolID, nil))
 	return ctx, span
 }
 
@@ -38,6 +41,11 @@ func EndSpanWithError(span *Span, err error) {
 	if err != nil {
 		span.SetTag("error", "true")
 		span.SetTag("error.message", redactErrorMessage(err))
+		// Host-event emission is stricter than the in-memory span tag: only
+		// the categorical error kind travels, never the message text.
+		ev := ErrorEvent(err)
+		ev.ToolName = strings.TrimPrefix(span.Name, "tool.")
+		EmitHostEvent(ev)
 	}
 	span.Finish()
 }
