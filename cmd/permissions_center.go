@@ -156,6 +156,7 @@ func autonomyCommandHelp() string {
 		"  /permission trust       Accept or reject this folder\n" +
 		"  /permission reset       Restore safe defaults\n" +
 		"  /autonomy audit         Show permission + classifier decisions (args hashed)\n" +
+		"  /approvals              List persisted pending approvals (approve/reject/reject-all)\n" +
 		"\n" +
 		"Autonomy controls: /autonomy"
 }
@@ -174,6 +175,13 @@ func (m *chatModel) handlePolicyCommand(args []string) (chatModel, tea.Cmd) {
 	}
 
 	switch strings.ToLower(strings.TrimSpace(args[0])) {
+	case "approvals":
+		approvals := &approvalsSubcommand{}
+		model, cmd := approvals.Handle(m, args[1:], "")
+		if next, ok := model.(*chatModel); ok && next != nil {
+			return *next, cmd
+		}
+		return *m, cmd
 	case "trust":
 		trust := &trustSubcommand{}
 		model, cmd := trust.Handle(m, args[1:], "")
