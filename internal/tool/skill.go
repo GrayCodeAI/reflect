@@ -118,12 +118,30 @@ func (SkillTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 	}
 	sb.WriteString("\n")
 	sb.WriteString(entry.Content)
-	// Best-effort skill-usage recording for the curator (opt-in). Never
-	// interrupts skill execution.
-	if strings.EqualFold(os.Getenv("REFLECT_SKILL_CURATOR"), "1") {
+	// Best-effort skill-usage recording for the curator (default-on;
+	// REFLECT_SKILL_CURATOR=0|false|no|off disables). Never interrupts
+	// skill execution.
+	if skillCuratorRecordingEnabled() {
 		skillcurator.RecordSkillUsage(p.Skill)
 	}
 	return sb.String(), nil
+}
+
+// skillCuratorRecordingEnabled reports whether Skill-tool invocations
+// record usage for the curator. Default ON, mirroring the repo's
+// default-on env-bool convention (CompactionTombstoneEnabled): unset,
+// empty, and unrecognised values record; only the explicit opt-out
+// spellings REFLECT_SKILL_CURATOR=0|false|no|off (case-insensitive)
+// skip. The former opt-in spellings (1|true|yes|on) remain accepted via
+// the default. Recording stays the same cheap, bounded, best-effort
+// state-file write it was under opt-in.
+func skillCuratorRecordingEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("REFLECT_SKILL_CURATOR"))) {
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return true
+	}
 }
 
 // loadSkillRef loads an L2 references/ file for a resolved skill.

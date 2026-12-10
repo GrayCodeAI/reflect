@@ -504,12 +504,10 @@ func (PatchTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 	}
 
 	out := fmt.Sprintf("Successfully applied patch to %d file(s): %s", len(modified), strings.Join(modified, ", "))
-	// Hierarchy trigger: the confirmation above is plain text (no code
-	// parses it back), so appending after it is safe — same seam as
-	// StructuredEdit, aggregated over every file this patch wrote.
-	// Only files whose post-write probe reads as text trigger (binary
-	// results and deleted paths, which no longer probe as text, never
-	// do), and every error return above leaves claims unconsumed.
+	// Only files whose post-write probe reads as text are formatted or
+	// trigger hierarchy delivery (binary results and deleted paths,
+	// which no longer probe as text, never do), and every error return
+	// above leaves claims unconsumed.
 	var accessed []string
 	for _, p := range modified {
 		if !pathLooksBinary(p) {
@@ -519,5 +517,16 @@ func (PatchTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 	if len(accessed) == 0 {
 		return out, nil
 	}
+	// LSP format-on-edit (env-gated off by default; warning-only on
+	// failure) over the same text-file set, aggregated into one suffix
+	// before the hierarchy append — mirroring Write's ordering, so the
+	// hunkreview after-snapshot stays stale by the formatting delta
+	// only.
+	for _, p := range accessed {
+		out += postWriteLSPFormat(ctx, p)
+	}
+	// Hierarchy trigger: the confirmation above is plain text (no code
+	// parses it back), so appending after it is safe — same seam as
+	// StructuredEdit, aggregated over every file this patch wrote.
 	return appendHierarchyInstructionsForPaths(ctx, accessed, out), nil
 }

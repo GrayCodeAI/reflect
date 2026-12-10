@@ -333,7 +333,7 @@ An optional, non-excludable org-policy rule tier (highest precedence) with HTML-
 
 ### Adopted Capabilities (env-gated)
 
-Features adopted from open-source agent projects. All are off by default unless explicitly enabled; see each section for details.
+Features adopted from open-source agent projects. Most are off by default unless explicitly enabled (rows note their exceptions); see each section for details.
 
 | Feature | Flag / Command | What it does |
 |---|---|---|
@@ -342,7 +342,7 @@ Features adopted from open-source agent projects. All are off by default unless 
 | Incremental system-context | `REFLECT_INCREMENTAL_CONTEXT=1` | Reconcile dynamic sections instead of rebuilding the prompt |
 | Tool-catalog shrink | `REFLECT_TOOL_SHRINK=1` | Compress the tool catalog sent on every request |
 | Compaction segments | `REFLECT_COMPACTION_SEGMENT_DETAIL=verbose\|balanced\|minimal\|none` | Persist verbatim compacted turns to disk |
-| Skill curator | `reflect skills curator status/run/pin/unpin/archive` + `REFLECT_SKILL_CURATOR=1` | Auto-archive cold agent-created skills (recoverable) |
+| Skill curator | `reflect skills curator status/run/pin/unpin/archive` (usage recording on by default; `REFLECT_SKILL_CURATOR=0\|false\|no\|off` disables) | Auto-archive cold agent-created skills (recoverable) |
 | Structural code match | `CodeMatch` tool | Tree-sitter-style query search. cgo builds: Go/Python/TS/TSX grammars. Release builds (`CGO_ENABLED=0`): **Go files only** via a pure-Go `go/ast` subset (function/method/type/call patterns); python/typescript/tsx return a requires-cgo error — see `reflect doctor` and `docs/plans/top20-followup-codematch-go.md` |
 | Composable toolsets | `reflect toolset [name]` + `Toolset` tool | Named tool groups (research, dev, ops, full_stack) |
 | App verification | `AppVerify` tool | Boot-smoke check with readiness polling and evidence artifacts |

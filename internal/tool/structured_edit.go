@@ -136,6 +136,12 @@ func (s StructuredEditTool) Execute(ctx context.Context, input json.RawMessage) 
 			slog.Warn("auto-commit failed", "path", p.Path, "error", err)
 		}
 	}
+	// LSP format-on-edit runs after AutoCommit, mirroring Write/Edit:
+	// the commit captures the pre-format content and any formatting
+	// delta lands in the working tree afterwards (warning-only on
+	// failure; env-gated off by default). The note is appended to msg
+	// only now that AutoCommit has consumed the confirmation verbatim.
+	msg += postWriteLSPFormat(ctx, p.Path)
 	// Hierarchy trigger: the confirmation above is plain text (no code
 	// parses it back, and AutoCommit already consumed msg verbatim), so
 	// appending after it is safe — same seam as Write/Edit/MultiEdit.
