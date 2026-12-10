@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // CommitMessageGenerator produces high-quality commit messages using an LLM
@@ -349,7 +351,7 @@ func (g *CommitMessageGenerator) maxLength() int {
 func (g *CommitMessageGenerator) buildPrompt(commitCtx CommitContext, maxLen int) string {
 	diff := commitCtx.Diff
 	if len(diff) > 3000 {
-		diff = diff[:3000] + "\n... (truncated)"
+		diff = toolsafety.TruncateToUTF8Boundary(diff, 3000) + "\n... (truncated)"
 	}
 
 	var sb strings.Builder
@@ -417,7 +419,7 @@ func (g *CommitMessageGenerator) parseResponse(resp string, maxLen int) string {
 
 	// Truncate subject if too long.
 	if len(subject) > maxLen {
-		subject = subject[:maxLen]
+		subject = toolsafety.TruncateToUTF8Boundary(subject, maxLen)
 	}
 
 	if len(lines) == 1 {

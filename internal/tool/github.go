@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // GitHubTool exposes bounded, read-only GitHub inspection through the
@@ -97,10 +99,7 @@ func (GitHubTool) Execute(ctx context.Context, input json.RawMessage) (string, e
 	cmd := exec.CommandContext(cmdCtx, "gh", args...)
 	cmd.Dir = root
 	out, execErr := cmd.CombinedOutput()
-	text := strings.TrimSpace(string(out))
-	if len(text) > 200_000 {
-		text = text[:200_000] + "\n[output truncated]"
-	}
+	text := truncateGitHubOutput(strings.TrimSpace(string(out)))
 	if cmdCtx.Err() != nil {
 		return "", fmt.Errorf("%s: %w", command, cmdCtx.Err())
 	}
@@ -111,6 +110,16 @@ func (GitHubTool) Execute(ctx context.Context, input json.RawMessage) (string, e
 		return "", fmt.Errorf("%s failed: %s", command, text)
 	}
 	return text, nil
+}
+
+// truncateGitHubOutput caps gh output at 200_000 bytes, snapped back to
+// a UTF-8 rune boundary so a multi-byte rune at the cut is dropped whole
+// rather than torn.
+func truncateGitHubOutput(text string) string {
+	if len(text) > 200_000 {
+		return toolsafety.TruncateToUTF8Boundary(text, 200_000) + "\n[output truncated]"
+	}
+	return text
 }
 
 func githubArgs(action, ref string, limit int) ([]string, error) {

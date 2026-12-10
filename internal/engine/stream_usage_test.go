@@ -77,6 +77,33 @@ func TestRecordStreamUsageAttributesResolvedRoute(t *testing.T) {
 	}
 }
 
+func TestRecordStreamUsageReturnsCostDelta(t *testing.T) {
+	const resolvedModel = "openai/return-delta-model"
+	cost.RegisterLivePricing(resolvedModel, 2, 4)
+	sess := NewSessionWithClient(NewMockClientForTest(), "anthropic", "anthropic/requested-test-model", "", nil, true)
+	ch := make(chan StreamEvent, 8)
+
+	// 1M input ($2) + 1M output ($4) = $6 delta.
+	got := sess.recordStreamUsage(ch, &types.RelayUsage{PromptTokens: 1_000_000, CompletionTokens: 1_000_000}, "openai", resolvedModel, "test", time.Now(), false)
+	if got != 6 {
+		t.Fatalf("recordStreamUsage delta = %v, want 6", got)
+	}
+	// A second request returns its own delta, not the running total.
+	got = sess.recordStreamUsage(ch, &types.RelayUsage{PromptTokens: 500_000, CompletionTokens: 250_000}, "openai", resolvedModel, "test", time.Now(), false)
+	if got != 2 {
+		t.Fatalf("second recordStreamUsage delta = %v, want 2 (1 + 1)", got)
+	}
+	if total := sess.Cost.Total(); total != 8 {
+		t.Fatalf("session total = %v, want 8 (deltas summed upstream by the caller)", total)
+	}
+	if got := sess.recordStreamUsage(ch, nil, "openai", resolvedModel, "test", time.Now(), false); got != 0 {
+		t.Fatalf("nil usage delta = %v, want 0", got)
+	}
+	if got := sess.recordStreamUsage(ch, &types.RelayUsage{}, "openai", resolvedModel, "test", time.Now(), false); got != 0 {
+		t.Fatalf("empty usage delta = %v, want 0", got)
+	}
+}
+
 func TestRecordStreamUsagePreservesCacheTokens(t *testing.T) {
 	sess := NewSessionWithClient(NewMockClientForTest(), "anthropic", "anthropic/cache-test-model", "", nil, true)
 	ch := make(chan StreamEvent, 1)

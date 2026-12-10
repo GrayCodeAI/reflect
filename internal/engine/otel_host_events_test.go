@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/engine/cost"
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 	"github.com/GrayCodeAI/reflect/internal/observability/oteltrace"
 	"github.com/GrayCodeAI/reflect/internal/storage"
@@ -211,6 +212,61 @@ func TestOtelTurnEventsCarrySessionIDAndTokens(t *testing.T) {
 		if raw := sessionSpan.Tags["session.start_unix_nano"]; raw == "" {
 			t.Fatal("session span missing session.start_unix_nano tag")
 		}
+	}
+}
+
+// TestOtelTurnEndedCarriesCostUSD: turn.end carries the turn's
+// accumulated per-request cost delta (streaming usage + done usage),
+// equal to the session cost tracker's delta for the turn. The wire
+// shape carries no turn_id (the field was deleted: no sound
+// session-persistent turn sequence exists).
+func TestOtelTurnEndedCarriesCostUSD(t *testing.T) {
+	storage.SetTestDirs(t, t.TempDir())
+	const model = "openai/otel-cost-model"
+	cost.RegisterLivePricing(model, 2, 4)
+	client := &resilienceBoundaryClient{streams: [][]types.RelayStreamEvent{
+		{
+			{Type: "content", Content: "Hello."},
+			// First usage event: 1M prompt tokens → $2.
+			{Type: "usage", Usage: &types.RelayUsage{PromptTokens: 1_000_000, CompletionTokens: 0}},
+			// Distinct done usage: 500k prompt ($1) + 250k completion ($1) → $2.
+			{Type: "done", StopReason: "end_turn", Usage: &types.RelayUsage{PromptTokens: 500_000, CompletionTokens: 250_000}},
+		},
+	}}
+	sess := NewSessionWithClient(client, "test", model, "test system", tool.NewRegistry(orderedReadTool{}), false)
+	sess.SetPersistID("sess-cost-1")
+	sess.PermSvc().SetAutonomy(safety.AutonomyYOLO)
+	sess.LifecycleSvc().Limits().SetMaxTurns(3)
+	cap := installCaptureHostEmitter(t)
+
+	sess.AddUser("Say hello.")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := sess.Stream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range stream {
+	}
+
+	ends := cap.find(oteltrace.HostEventTurnEnd)
+	if len(ends) != 1 {
+		t.Fatalf("turn.end events = %+v, want exactly one", ends)
+	}
+	if ends[0].CostUSD != 4 {
+		t.Fatalf("turn.end cost_usd = %v, want 4 (2 from usage event + 2 from done usage)", ends[0].CostUSD)
+	}
+	if ends[0].CostUSD != sess.CostValue().Total() {
+		t.Fatalf("turn.end cost_usd = %v, session cost total = %v, want equal deltas",
+			ends[0].CostUSD, sess.CostValue().Total())
+	}
+	if ends[0].PromptTokens != 500_000 || ends[0].CompletionTokens != 250_000 {
+		t.Fatalf("turn.end tokens = %d/%d, want the last recorded usage 500000/250000",
+			ends[0].PromptTokens, ends[0].CompletionTokens)
+	}
+	blob := fmt.Sprintf("%+v", cap.all())
+	if strings.Contains(blob, "turn_id") {
+		t.Fatalf("host events still carry a turn_id after field deletion: %s", blob)
 	}
 }
 
