@@ -105,17 +105,19 @@ type Prompter func(ctx context.Context, req Request) (bool, error)
 // Ensure when a Policy carries none. It exists because extension loaders
 // (plugin runtime, file hooks, settings MCP) reach the consent gate without
 // a caller-supplied prompt channel; the interactive TUI host installs one
-// for the lifetime of a chat session and clears it on exit. Headless hosts
-// (exec, print, ACP, daemon) never install one, so the gate stays
-// fail-closed there. The holder indirection lets a nil Prompter be stored
-// and cleared through atomic.Pointer.
+// for the lifetime of a chat session and clears it on exit, and the ACP
+// host installs one (bridging to session/request_permission) for the
+// lifetime of its Serve loop. Headless hosts (exec, print, daemon) never
+// install one, so the gate stays fail-closed there. The holder indirection
+// lets a nil Prompter be stored and cleared through atomic.Pointer.
 type prompterHolder struct{ p Prompter }
 
 var defaultPrompter atomic.Pointer[prompterHolder]
 
 // SetDefaultPrompter installs (or, with nil, clears) the process-wide
-// prompter used when Policy.Prompter is nil. Only interactive hosts should
-// install one, and only for the duration of the interactive session.
+// prompter used when Policy.Prompter is nil. Only interactive hosts (the
+// TUI, the ACP server for its serving lifetime) should install one, and
+// only for the duration of the interactive session.
 func SetDefaultPrompter(p Prompter) {
 	if p == nil {
 		defaultPrompter.Store(nil)

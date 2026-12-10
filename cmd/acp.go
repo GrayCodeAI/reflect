@@ -56,6 +56,10 @@ func runACP(cmd *cobra.Command, _ []string) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Serve installs the extension-consent prompter for its lifetime, so a
+	// capability change detected during a session build prompts via
+	// session/request_permission instead of silently withholding the
+	// extension (see internal/acp/consent.go).
 	srv := acp.NewWorkspaceServer(factory)
 
 	// Mount a durable attachment store for inline image admission, gated on

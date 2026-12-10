@@ -13,7 +13,8 @@
 // session/prompt, session/cancel), streamed session/update notifications, and
 // client-routed tool approvals via session/request_permission mapped onto
 // the permission engine's bool callback (allow once / reject once, plus
-// session-scoped exact always outcomes). File
+// session-scoped exact always outcomes). Extension-consent decisions during
+// session builds bridge onto the same request (consent.go). File
 // reads/writes use reflect's local tools; client fs routing and
 // client-supplied MCP servers (session/new mcpServers) are accepted and
 // ignored — reflect hosts its own tools.
@@ -30,6 +31,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
@@ -37,6 +39,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/attachment"
 	agentcontracts "github.com/GrayCodeAI/reflect/internal/contracts/agent"
 	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/extensionconsent"
 	"github.com/GrayCodeAI/reflect/internal/session"
 	statussnapshot "github.com/GrayCodeAI/reflect/internal/status"
 	"github.com/GrayCodeAI/reflect/internal/taskruntime"
@@ -101,6 +104,18 @@ type Server struct {
 	nextReqID    int
 	disconnected chan struct{}
 	watchers     chan struct{}
+
+	// serving is true only while Serve runs; the extension-consent
+	// prompter refuses to prompt otherwise (fail closed).
+	serving atomic.Bool
+	// consentMu guards pendingConsentSessionID, the session ID attributed
+	// to consent prompts triggered by the synchronous buildSession calls
+	// in sequential request dispatch (see consent.go).
+	consentMu               sync.Mutex
+	pendingConsentSessionID string
+	// consentTimeout bounds one consent prompt; zero means
+	// defaultExtensionConsentTimeout. Tests override it.
+	consentTimeout time.Duration
 }
 
 // maxACPSessions bounds how many sessions are kept alive at once. ACP is a
@@ -141,11 +156,25 @@ func (s *Server) ServeStdio(ctx context.Context) error {
 	return s.Serve(ctx, os.Stdin, os.Stdout)
 }
 
-// Serve runs the ACP server reading from r and writing to w. Each inbound
-// request is dispatched on its own goroutine so the read loop stays free to
-// receive responses to server-initiated requests (e.g. permission prompts)
-// while a prompt is streaming. On cancellation, closable stream endpoints
-// are closed so a blocked read or write cannot hold session leases.
+// Serve runs the ACP server reading from r and writing to w. A reader
+// goroutine scans lines, answers parse errors, and routes responses to
+// server-initiated requests (e.g. permission and consent prompts) straight
+// to their waiters; requests flow over a channel to the dispatch loop
+// below. Splitting the reader matters because session builds run inline in
+// dispatch and may block in a consent prompt: the client's reply must be
+// read and routed while the build is still waiting for it — a single
+// loop-owns-the-reader design deadlocks into the prompt timeout there.
+// session/prompt is long-running and may issue server->client permission
+// requests mid-stream, so it runs on its own goroutine. Other methods are
+// quick and run inline in dispatch order, which also preserves request
+// ordering (e.g. session/new before a session/prompt that references it).
+// On cancellation, closable stream endpoints are closed so a blocked read
+// or write cannot hold session leases.
+//
+// While serving, the extension-consent prompter is installed process-wide
+// (restoring the previous default on exit) so capability changes detected
+// during session builds ask the client via session/request_permission
+// instead of silently withholding the extension (see consent.go).
 func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -159,52 +188,56 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 		}
 	})
 	defer stop()
+	prevConsentPrompter := extensionconsent.DefaultPrompter()
+	extensionconsent.SetDefaultPrompter(s.extensionConsentPrompter())
+	s.serving.Store(true)
+	defer func() {
+		s.serving.Store(false)
+		extensionconsent.SetDefaultPrompter(prevConsentPrompter)
+	}()
 	defer func() {
 		close(s.disconnected)
 		s.handlers.Wait()
 		s.teardown()
 	}()
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 1024*1024), 8*1024*1024)
 
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		if !scanner.Scan() {
-			if err := ctx.Err(); err != nil {
-				return err
+	requests := make(chan rpcMessage)
+	readErr := make(chan error, 1)
+	go func() {
+		defer close(requests)
+		scanner := bufio.NewScanner(r)
+		scanner.Buffer(make([]byte, 0, 1024*1024), 8*1024*1024)
+		for scanner.Scan() {
+			line := scanner.Bytes()
+			if len(line) == 0 {
+				continue
 			}
-			if err := scanner.Err(); err != nil {
-				return fmt.Errorf("acp: read error: %w", err)
+			var msg rpcMessage
+			if err := json.Unmarshal(line, &msg); err != nil {
+				// JSON-RPC requires id:null on a parse error.
+				s.writeMessage(rpcMessage{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{Code: errCodeParseError, Message: "parse error"}})
+				continue
 			}
-			return nil // clean EOF
+			// A message with no method but with a result/error is a response
+			// to a server-initiated request (e.g. session/request_permission).
+			// Route it immediately, even while dispatch below is blocked in a
+			// handler (session build consent prompt) waiting on that reply.
+			if msg.Method == "" && (msg.Result != nil || msg.Error != nil) {
+				s.routeResponse(msg)
+				continue
+			}
+			select {
+			case requests <- msg:
+			case <-ctx.Done():
+				return
+			}
 		}
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
+		if err := scanner.Err(); err != nil {
+			readErr <- err
 		}
-		var msg rpcMessage
-		if err := json.Unmarshal(line, &msg); err != nil {
-			// JSON-RPC requires id:null on a parse error.
-			s.writeMessage(rpcMessage{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{Code: errCodeParseError, Message: "parse error"}})
-			continue
-		}
+	}()
 
-		// A message with no method but with a result/error is a response to a
-		// server-initiated request (e.g. session/request_permission).
-		if msg.Method == "" && (msg.Result != nil || msg.Error != nil) {
-			s.routeResponse(msg)
-			continue
-		}
-
-		// session/prompt is long-running and may issue server->client permission
-		// requests mid-stream, so it runs on its own goroutine to keep the read
-		// loop free to receive those responses. Other methods are quick and run
-		// inline, which also preserves request ordering (e.g. session/new before
-		// a session/prompt that references it).
+	for msg := range requests {
 		if msg.Method == "session/prompt" {
 			// Reserve the session before reading cancel or another prompt.
 			run := s.beginPrompt(ctx, msg)
@@ -215,6 +248,17 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 			s.handle(ctx, msg)
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case err := <-readErr:
+		if err != nil {
+			return fmt.Errorf("acp: read error: %w", err)
+		}
+	default:
+	}
+	return nil // clean EOF
 }
 
 // handleInitialize negotiates the pinned ACP v1 protocol. Clients that
@@ -427,12 +471,15 @@ func (s *Server) handleSessionNew(msg rpcMessage) {
 		s.writeError(msg.ID, errCodeInvalidParams, "invalid workspace parameters")
 		return
 	}
-	sess, err := s.buildSession(p.CWD)
+	// Mint the ID before building so consent prompts triggered during the
+	// build can be attributed to this session (pending consent session);
+	// the ID is consumed even if the build then fails.
+	id := s.newID()
+	sess, err := s.buildSessionForConsent(id, p.CWD)
 	if err != nil {
 		s.writeError(msg.ID, errCodeInternal, "session creation failed: "+err.Error())
 		return
 	}
-	id := s.newID()
 	var record *session.Session
 	if s.workspaceFactory != nil {
 		record = &session.Session{ID: id}
@@ -508,7 +555,7 @@ func (s *Server) handleSessionLoad(msg rpcMessage) {
 		return
 	}
 
-	sess, err := s.buildSession(persisted.CWD)
+	sess, err := s.buildSessionForConsent(p.SessionID, persisted.CWD)
 	if err != nil {
 		s.writeError(msg.ID, errCodeInternal, "failed to construct session: "+err.Error())
 		return
