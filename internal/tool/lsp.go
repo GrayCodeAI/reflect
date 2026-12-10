@@ -48,7 +48,7 @@ func (LSPTool) Schema() ToolSchema {
 			"action":   {Type: "string", Enum: []interface{}{"diagnostics", "definition", "references", "implementations", "prepare_rename", "rename"}, Description: "LSP action"},
 			"path":     {Type: "string", Description: "File path"},
 			"line":     {Type: "integer", Description: "Line number (1-based)"},
-			"column":   {Type: "integer", Description: "Column number (1-based), in the language server's negotiated position encoding units (UTF-16 unless the server negotiated UTF-8, where it is a byte column); columns in results use the same units. Ignored when symbol is given"},
+			"column":   {Type: "integer", Description: "Column number (1-based), in the language server's negotiated position encoding units (UTF-16 unless the server negotiated UTF-8, where it is a byte column); columns in results use the same units, and non-empty results headed \"(columns in utf-8 bytes)\" are in UTF-8 byte units when UTF-8 was negotiated. Ignored when symbol is given"},
 			"symbol":   {Type: "string", Description: "Symbol name to look up (alternative to line/column); for rename/prepare_rename the current name, used to auto-locate and label the preview"},
 			"new_name": {Type: "string", Description: "New symbol name (required for rename/prepare_rename)"},
 			"root":     {Type: "string", Description: "Project root directory (default: current dir)"},
@@ -130,7 +130,9 @@ func (t LSPTool) executeLanguageServer(ctx context.Context, action, path string,
 		// caller's 1-based column is forwarded verbatim (see the column
 		// contract on LSPInput) and the server's Characters are displayed
 		// verbatim. Nothing is spliced from these numbers, so there is no
-		// local conversion to apply.
+		// local conversion to apply — but the formatters label the unit
+		// when the negotiated encoding is UTF-8 (see columnUnitSuffix).
+		enc := client.PositionEncoding()
 		if err := client.DidOpen(ctx, uri, lang, 1, string(text)); err != nil {
 			return err
 		}
@@ -140,19 +142,19 @@ func (t LSPTool) executeLanguageServer(ctx context.Context, action, path string,
 		case "diagnostics":
 			var items []lsp.Diagnostic
 			items, err = client.Diagnostics(ctx, uri)
-			result = formatServerDiagnostics(items)
+			result = formatServerDiagnostics(items, enc)
 		case "definition":
 			var locations []lsp.Location
 			locations, err = client.GotoDefinition(ctx, uri, line-1, column-1)
-			result = formatServerLocations("Definitions", locations)
+			result = formatServerLocations("Definitions", locations, enc)
 		case "references":
 			var locations []lsp.Location
 			locations, err = client.FindReferences(ctx, uri, line-1, column-1)
-			result = formatServerLocations("References", locations)
+			result = formatServerLocations("References", locations, enc)
 		case "symbols":
 			var symbols []lsp.SymbolInformation
 			symbols, err = client.DocumentSymbol(ctx, uri)
-			result = formatServerSymbols(symbols)
+			result = formatServerSymbols(symbols, enc)
 		default:
 			return fmt.Errorf("unsupported language-server action %q", action)
 		}
@@ -164,36 +166,49 @@ func (t LSPTool) executeLanguageServer(ctx context.Context, action, path string,
 	return result, true
 }
 
-func formatServerDiagnostics(items []lsp.Diagnostic) string {
+// columnUnitSuffix labels the unit of displayed columns when the server
+// negotiated UTF-8, where columns are byte offsets that would otherwise be
+// indistinguishable from the common UTF-16 unit columns. Every other
+// encoding (UTF-16 — including the empty/zero spec default — and UTF-32)
+// yields no suffix, keeping that output byte-identical to before. Empty
+// results carry no columns and are never suffixed.
+func columnUnitSuffix(enc lsp.PositionEncoding) string {
+	if lsp.NormalizePositionEncoding(enc) == lsp.PositionEncodingUTF8 {
+		return " (columns in utf-8 bytes)"
+	}
+	return ""
+}
+
+func formatServerDiagnostics(items []lsp.Diagnostic, enc lsp.PositionEncoding) string {
 	if len(items) == 0 {
 		return "No diagnostics found."
 	}
 	var b strings.Builder
-	b.WriteString("## Diagnostics\n\n")
+	fmt.Fprintf(&b, "## Diagnostics%s\n\n", columnUnitSuffix(enc))
 	for _, item := range items {
 		fmt.Fprintf(&b, "- %s:%d:%d [%d] %s\n", item.Source, item.Range.Start.Line+1, item.Range.Start.Character+1, item.Severity, item.Message)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func formatServerLocations(title string, locations []lsp.Location) string {
+func formatServerLocations(title string, locations []lsp.Location, enc lsp.PositionEncoding) string {
 	if len(locations) == 0 {
 		return "No " + strings.ToLower(title) + " found."
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "## %s\n\n", title)
+	fmt.Fprintf(&b, "## %s%s\n\n", title, columnUnitSuffix(enc))
 	for _, location := range locations {
 		fmt.Fprintf(&b, "- %s:%d:%d\n", strings.TrimPrefix(location.URI, "file://"), location.Range.Start.Line+1, location.Range.Start.Character+1)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func formatServerSymbols(symbols []lsp.SymbolInformation) string {
+func formatServerSymbols(symbols []lsp.SymbolInformation, enc lsp.PositionEncoding) string {
 	if len(symbols) == 0 {
 		return "No symbols found."
 	}
 	var b strings.Builder
-	b.WriteString("## Symbols\n\n")
+	fmt.Fprintf(&b, "## Symbols%s\n\n", columnUnitSuffix(enc))
 	for _, symbol := range symbols {
 		fmt.Fprintf(&b, "- %s at %d:%d\n", symbol.Name, symbol.Location.Range.Start.Line+1, symbol.Location.Range.Start.Character+1)
 	}

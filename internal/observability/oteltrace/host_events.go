@@ -193,9 +193,11 @@ func TurnStartedEvent(sessionID, provider, model string, messageCount int) HostE
 }
 
 // TurnEndedEvent builds a turn.end event with token counts (no content).
-func TurnEndedEvent(sessionID string, d time.Duration, promptTokens, completionTokens int, status string) HostEvent {
+// cachedTokens is the provider-reported cache-read count for the turn; zero
+// is omitted on the wire via the field's omitempty tag.
+func TurnEndedEvent(sessionID string, d time.Duration, promptTokens, completionTokens, cachedTokens int, status string) HostEvent {
 	return HostEvent{Kind: HostEventTurnEnd, SessionID: sessionID, DurationMS: d.Milliseconds(),
-		PromptTokens: promptTokens, CompletionTokens: completionTokens, Status: status}
+		PromptTokens: promptTokens, CompletionTokens: completionTokens, CachedTokens: cachedTokens, Status: status}
 }
 
 // ApprovalEvent builds an approval event: decision + tool name only,

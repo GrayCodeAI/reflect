@@ -2,6 +2,7 @@ package oteltrace
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,10 +33,14 @@ func StartToolSpan(ctx context.Context, t *Tracer, toolName, toolID string) (con
 	return ctx, span
 }
 
-// StartSessionSpan creates a span for a full session.
+// StartSessionSpan creates a span for a full session. sessionID is the
+// session's real persist id ("" only before one is assigned); the span's
+// start time is additionally tagged under its own key so the timestamp
+// never masquerades as the id.
 func StartSessionSpan(ctx context.Context, t *Tracer, sessionID string) (context.Context, *Span) {
 	ctx, span := t.StartSpan(ctx, "session")
 	span.SetTag("session.id", sessionID)
+	span.SetTag("session.start_unix_nano", fmt.Sprintf("%d", span.StartTime.UnixNano()))
 	return ctx, span
 }
 
@@ -85,7 +90,7 @@ func emitEndedSpanEvent(span *Span, err error) {
 		EmitHostEvent(ToolEndedEvent(toolName, span.Tags["tool.id"], span.Duration(), status, errorKind))
 	case span.Name == "agent_loop":
 		EmitHostEvent(TurnEndedEvent(span.Tags["session.id"], span.Duration(),
-			atoiTag(span, "prompt_tokens"), atoiTag(span, "completion_tokens"), status))
+			atoiTag(span, "prompt_tokens"), atoiTag(span, "completion_tokens"), atoiTag(span, "cached_tokens"), status))
 	}
 }
 

@@ -152,13 +152,14 @@ func TestOtelCompactionEventEmitted(t *testing.T) {
 
 // TestOtelTurnEventsCarrySessionIDAndTokens: a full streamed turn emits
 // turn.start/turn.end with the session's real persist id, and turn.end
-// carries the usage token counts from the stream.
+// carries the usage token counts from the stream (including cached tokens
+// from CacheReadTokens). The session span is tagged with the same real id.
 func TestOtelTurnEventsCarrySessionIDAndTokens(t *testing.T) {
 	storage.SetTestDirs(t, t.TempDir())
 	client := &resilienceBoundaryClient{streams: [][]types.RelayStreamEvent{
 		{
 			{Type: "content", Content: "Hello."},
-			{Type: "done", StopReason: "end_turn", Usage: &types.RelayUsage{PromptTokens: 11, CompletionTokens: 7}},
+			{Type: "done", StopReason: "end_turn", Usage: &types.RelayUsage{PromptTokens: 11, CompletionTokens: 7, CacheReadTokens: 9}},
 		},
 	}}
 	sess := NewSessionWithClient(client, "test", "test-model", "test system", tool.NewRegistry(orderedReadTool{}), false)
@@ -183,8 +184,33 @@ func TestOtelTurnEventsCarrySessionIDAndTokens(t *testing.T) {
 	}
 	ends := cap.find(oteltrace.HostEventTurnEnd)
 	if len(ends) != 1 || ends[0].SessionID != "sess-turn-1" || ends[0].Status != "ok" ||
-		ends[0].PromptTokens != 11 || ends[0].CompletionTokens != 7 {
-		t.Fatalf("turn.end events = %+v, want one sess-turn-1/ok with 11/7 tokens", ends)
+		ends[0].PromptTokens != 11 || ends[0].CompletionTokens != 7 || ends[0].CachedTokens != 9 {
+		t.Fatalf("turn.end events = %+v, want one sess-turn-1/ok with 11/7 tokens and 9 cached tokens", ends)
+	}
+
+	// The session span must carry the real session id (not a timestamp).
+	if sess.SessionID() != "sess-turn-1" {
+		t.Fatalf("sess.SessionID() = %q, want sess-turn-1", sess.SessionID())
+	}
+	if tr := sess.TracerValue(); tr == nil {
+		t.Fatal("session tracer is nil")
+	} else {
+		var sessionSpan *oteltrace.Span
+		for _, sp := range tr.Spans() {
+			if sp.Name == "session" {
+				sessionSpan = sp
+				break
+			}
+		}
+		if sessionSpan == nil {
+			t.Fatal("no session span recorded by tracer")
+		}
+		if got := sessionSpan.Tags["session.id"]; got != sess.SessionID() {
+			t.Fatalf("session span session.id tag = %q, want SessionID() %q", got, sess.SessionID())
+		}
+		if raw := sessionSpan.Tags["session.start_unix_nano"]; raw == "" {
+			t.Fatal("session span missing session.start_unix_nano tag")
+		}
 	}
 }
 
