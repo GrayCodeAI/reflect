@@ -808,6 +808,18 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			return
 		}
 
+		// P1-11 UsageLimits: record this request's Relay-reported tokens and
+		// absolute spend against the host ceilings. A trip here stops the
+		// run before this step's tool batch executes, carrying the partial
+		// result (assistant text so far) in a typed error. No-op when no
+		// hard UsageLimits are configured.
+		if ub := s.usageBudgetIfSet(); ub != nil {
+			if err := ub.RecordRequest(usageTotalTokens(lastUsage), s.CostValue().TotalUSD(), textContent.String()); err != nil {
+				s.emitUsageLimitExceeded(ch, err)
+				return
+			}
+		}
+
 		// Check for inline tool calls in text (some providers embed tool calls in
 		// text): Moonshot/kimi <|tool_calls_section_begin|> or Hermes/Nous
 		// <tool_call> (Qwen and most OpenAI-compatible local models).
@@ -1222,6 +1234,17 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 					slog.Warn("insight remember failed", "error", err)
 				}
 			}
+		}
+
+		// P1-11 UsageLimits: this step (and its executed tool batch) is now
+		// complete. Record step/tool-call usage WITHOUT acting on the
+		// returned error here — checkGuardConditions at the top of the next
+		// iteration surfaces the typed trip with the partial result, so the
+		// final permitted step completes before the run stops.
+		if ub := s.usageBudgetIfSet(); ub != nil {
+			ub.SetPartial(textContent.String())
+			_ = ub.RecordToolCalls(len(results), textContent.String())
+			_ = ub.RecordStep(textContent.String())
 		}
 	}
 }

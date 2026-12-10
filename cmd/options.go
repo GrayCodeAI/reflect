@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 
@@ -468,6 +469,9 @@ func configureSessionStartup(sess *engine.Session, settings reflectconfig.Settin
 		return err
 	}
 	sess.ApplyUsageSettings(settings.HourlyTokenLimit, settings.DailyTokenLimit, settings.SessionTokenLimit)
+	if err := applyUsageLimitsSettings(sess, settings, budget); err != nil {
+		return err
+	}
 
 	// Teach mode: augment system prompt with explanation instructions
 	if teachMode {
@@ -540,6 +544,44 @@ func configureSessionStartup(sess *engine.Session, settings reflectconfig.Settin
 	}
 
 	return nil
+}
+
+// applyUsageLimitsSettings maps the settings usage_limits section (P1-11)
+// onto the session's engine.UsageLimits. Unset section = unlimited (no
+// behaviour change). max_cost_usd unifies with the legacy max_budget_usd:
+// an explicit section value wins, otherwise max_budget_usd feeds the same
+// engine cap. Exported within cmd so mission worker sessions draw from the
+// same configuration (G17).
+func applyUsageLimitsSettings(sess *engine.Session, settings reflectconfig.Settings, effectiveBudgetUSD float64) error {
+	limits := usageLimitsFromSettings(settings, effectiveBudgetUSD)
+	if limits.IsZero() {
+		return nil
+	}
+	return sess.SetUsageLimits(limits)
+}
+
+// usageLimitsFromSettings builds engine.UsageLimits from settings,
+// applying the max_budget_usd unification for the cost cap:
+// effectiveBudgetUSD is the already-resolved legacy budget (CLI flag
+// winning over settings.max_budget_usd, as in SetMaxBudgetUSD above).
+func usageLimitsFromSettings(settings reflectconfig.Settings, effectiveBudgetUSD float64) engine.UsageLimits {
+	limits := engine.UsageLimits{MaxCostUSD: effectiveBudgetUSD}
+	if u := settings.UsageLimits; u != nil {
+		limits.MaxSteps = u.MaxSteps
+		limits.MaxRequests = u.MaxRequests
+		limits.TokenBudget = u.TokenBudget
+		limits.WallClock = time.Duration(u.WallClockSeconds) * time.Second
+		limits.MaxToolCalls = u.MaxToolCalls
+		if u.MaxCostUSD > 0 {
+			limits.MaxCostUSD = u.MaxCostUSD
+		}
+		limits.MaxTurns = u.MaxTurns
+		limits.ProjectTokenQuota = u.ProjectTokenQuota
+		limits.ProjectCostQuotaUSD = u.ProjectCostQuotaUSD
+		limits.AgentTokenQuota = u.AgentTokenQuota
+		limits.AgentCostQuotaUSD = u.AgentCostQuotaUSD
+	}
+	return limits
 }
 
 func configureSessionHeavy(sess *engine.Session) {

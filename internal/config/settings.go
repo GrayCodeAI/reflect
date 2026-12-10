@@ -43,6 +43,14 @@ type Settings struct {
 	AllowedTools    []string `json:"allowedTools,omitempty"`    // archive-compatible allow rules
 	DisallowedTools []string `json:"disallowedTools,omitempty"` // archive-compatible deny rules
 	MaxBudgetUSD    float64  `json:"max_budget_usd,omitempty"`  // cost cap per session
+	// UsageLimits are the P1-11 host-enforced per-run ceilings (steps,
+	// requests, tokens, wall-clock, tool calls, cost) plus cumulative
+	// per-project/per-agent quotas. Unset/zero fields mean unlimited, so
+	// installs without this section keep today's behaviour exactly. The
+	// engine maps this DTO into engine.UsageLimits (cmd/options.go);
+	// max_cost_usd here unifies with max_budget_usd above (see
+	// UsageLimitsConfig).
+	UsageLimits *UsageLimitsConfig `json:"usage_limits,omitempty"`
 	// Optional local token ceilings. Disabled by default (provider rate limits
 	// own throughput). Set a positive value to opt in; -1 also means disabled.
 	HourlyTokenLimit  int                    `json:"hourly_token_limit,omitempty"`
@@ -168,6 +176,43 @@ func migratePolicySettings(s *Settings) {
 		s.AutonomyExplicit = true
 	}
 	s.PolicySchemaVersion = CurrentPolicySchemaVersion
+}
+
+// UsageLimitsConfig is the settings-file form of the engine's P1-11
+// UsageLimits (internal/engine). All fields are opt-in: zero = unlimited.
+// WallClockSeconds is an integer second count (the engine field is a
+// time.Duration). MaxCostUSD unifies with Settings.MaxBudgetUSD: when this
+// section sets max_cost_usd it is the cap; otherwise the legacy
+// max_budget_usd value feeds the same engine cap (cmd/options.go), so the
+// two names never denote different budgets.
+//
+// Project/agent quota fields are cumulative soft ceilings over persisted
+// per-project/per-agent counters (alerts at 80%/100%, local only); the
+// per-run hard ceilings are the fields above them.
+type UsageLimitsConfig struct {
+	MaxSteps            int     `json:"max_steps,omitempty"`
+	MaxRequests         int     `json:"max_requests,omitempty"`
+	TokenBudget         int     `json:"token_budget,omitempty"`
+	WallClockSeconds    int     `json:"wall_clock_seconds,omitempty"`
+	MaxToolCalls        int     `json:"max_tool_calls,omitempty"`
+	MaxCostUSD          float64 `json:"max_cost_usd,omitempty"`
+	MaxTurns            int     `json:"max_turns,omitempty"` // legacy alias for max_steps
+	ProjectTokenQuota   int     `json:"project_token_quota,omitempty"`
+	ProjectCostQuotaUSD float64 `json:"project_cost_quota_usd,omitempty"`
+	AgentTokenQuota     int     `json:"agent_token_quota,omitempty"`
+	AgentCostQuotaUSD   float64 `json:"agent_cost_quota_usd,omitempty"`
+}
+
+// EffectiveMaxSteps mirrors engine.UsageLimits: max_steps wins, else the
+// legacy max_turns alias.
+func (c *UsageLimitsConfig) EffectiveMaxSteps() int {
+	if c == nil {
+		return 0
+	}
+	if c.MaxSteps > 0 {
+		return c.MaxSteps
+	}
+	return c.MaxTurns
 }
 
 // Auto repo-map defaults: when the repo_map setting is unset (nil), a small
@@ -429,6 +474,10 @@ func projectSafeSettings(project Settings) Settings {
 	// A cloned repo must not be able to opt itself into auto-shipping.
 	project.ShipAutoCommit = nil
 	project.MemoryTool = nil
+	// Usage limits only restrict, but a repo-local file raising them would
+	// loosen the user's global ceilings; keep the section user-global only
+	// (per-project counters still key off the project path at runtime).
+	project.UsageLimits = nil
 	return project
 }
 
@@ -514,6 +563,9 @@ func MergeSettings(base, override Settings) Settings {
 	}
 	if override.SessionTokenLimit != 0 {
 		base.SessionTokenLimit = override.SessionTokenLimit
+	}
+	if override.UsageLimits != nil {
+		base.UsageLimits = mergeUsageLimitsConfig(base.UsageLimits, override.UsageLimits)
 	}
 	if len(override.AutoAllow) > 0 {
 		base.AutoAllow = override.AutoAllow
@@ -634,6 +686,50 @@ func MergeSettings(base, override Settings) Settings {
 	return base
 }
 
+// mergeUsageLimitsConfig overlays override's positive fields onto base
+// (zero fields in override leave base untouched), mirroring MergeSettings.
+func mergeUsageLimitsConfig(base, override *UsageLimitsConfig) *UsageLimitsConfig {
+	if base == nil {
+		cp := *override
+		return &cp
+	}
+	out := *base
+	if override.MaxSteps > 0 {
+		out.MaxSteps = override.MaxSteps
+	}
+	if override.MaxRequests > 0 {
+		out.MaxRequests = override.MaxRequests
+	}
+	if override.TokenBudget > 0 {
+		out.TokenBudget = override.TokenBudget
+	}
+	if override.WallClockSeconds > 0 {
+		out.WallClockSeconds = override.WallClockSeconds
+	}
+	if override.MaxToolCalls > 0 {
+		out.MaxToolCalls = override.MaxToolCalls
+	}
+	if override.MaxCostUSD > 0 {
+		out.MaxCostUSD = override.MaxCostUSD
+	}
+	if override.MaxTurns > 0 {
+		out.MaxTurns = override.MaxTurns
+	}
+	if override.ProjectTokenQuota > 0 {
+		out.ProjectTokenQuota = override.ProjectTokenQuota
+	}
+	if override.ProjectCostQuotaUSD > 0 {
+		out.ProjectCostQuotaUSD = override.ProjectCostQuotaUSD
+	}
+	if override.AgentTokenQuota > 0 {
+		out.AgentTokenQuota = override.AgentTokenQuota
+	}
+	if override.AgentCostQuotaUSD > 0 {
+		out.AgentCostQuotaUSD = override.AgentCostQuotaUSD
+	}
+	return &out
+}
+
 // SaveGlobal saves settings to the global config file.
 func SaveGlobal(s Settings) error {
 	s = stripHostModelSelection(s)
@@ -702,6 +798,15 @@ func SettingValue(s Settings, key string) (string, bool) {
 			return "", true
 		}
 		return strconv.Itoa(s.SessionTokenLimit), true
+	case "usagelimits.maxsteps", "usagelimits.maxrequests", "usagelimits.tokenbudget",
+		"usagelimits.wallclockseconds", "usagelimits.wallclock", "usagelimits.maxtoolcalls",
+		"usagelimits.maxturns", "usagelimits.projecttokenquota", "usagelimits.agenttokenquota":
+		return strconv.Itoa(usageLimitsIntField(s.UsageLimits, normalized)), true
+	case "usagelimits.maxcostusd", "usagelimits.projectcostquotausd", "usagelimits.agentcostquotausd":
+		if v := usageLimitsFloatField(s.UsageLimits, normalized); v != 0 {
+			return strconv.FormatFloat(v, 'f', -1, 64), true
+		}
+		return "", true
 	case "mcpservers":
 		data, _ := json.Marshal(s.MCPServers)
 		return string(data), true
@@ -878,6 +983,20 @@ func SetGlobalSetting(key, value string) error {
 		default:
 			return fmt.Errorf("memory_tool must be true or false")
 		}
+	case "usagelimits.maxsteps", "usagelimits.maxrequests", "usagelimits.tokenbudget",
+		"usagelimits.wallclockseconds", "usagelimits.wallclock", "usagelimits.maxtoolcalls",
+		"usagelimits.maxturns", "usagelimits.projecttokenquota", "usagelimits.agenttokenquota":
+		n, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || n < 0 {
+			return fmt.Errorf("invalid %s: must be a non-negative integer (0 = unlimited)", normalized)
+		}
+		setUsageLimitsIntField(&s, normalized, n)
+	case "usagelimits.maxcostusd", "usagelimits.projectcostquotausd", "usagelimits.agentcostquotausd":
+		amount, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+		if err != nil || amount < 0 {
+			return fmt.Errorf("invalid %s: must be a non-negative number (0 = unlimited)", normalized)
+		}
+		setUsageLimitsFloatField(&s, normalized, amount)
 	case "deploymentrouting":
 		switch strings.ToLower(strings.TrimSpace(value)) {
 		case "1", "true", "yes", "on":
@@ -1015,6 +1134,89 @@ func SetGlobalSetting(key, value string) error {
 		return fmt.Errorf("unsupported setting key %q", key)
 	}
 	return SaveGlobal(s)
+}
+
+// usageLimitsIntField/FloatField and setters back the usage_limits.*
+// setting keys (normalized: underscores stripped, dot retained).
+func usageLimitsIntField(c *UsageLimitsConfig, normalized string) int {
+	if c == nil {
+		return 0
+	}
+	switch normalized {
+	case "usagelimits.maxsteps":
+		return c.MaxSteps
+	case "usagelimits.maxrequests":
+		return c.MaxRequests
+	case "usagelimits.tokenbudget":
+		return c.TokenBudget
+	case "usagelimits.wallclockseconds", "usagelimits.wallclock":
+		return c.WallClockSeconds
+	case "usagelimits.maxtoolcalls":
+		return c.MaxToolCalls
+	case "usagelimits.maxturns":
+		return c.MaxTurns
+	case "usagelimits.projecttokenquota":
+		return c.ProjectTokenQuota
+	case "usagelimits.agenttokenquota":
+		return c.AgentTokenQuota
+	}
+	return 0
+}
+
+func usageLimitsFloatField(c *UsageLimitsConfig, normalized string) float64 {
+	if c == nil {
+		return 0
+	}
+	switch normalized {
+	case "usagelimits.maxcostusd":
+		return c.MaxCostUSD
+	case "usagelimits.projectcostquotausd":
+		return c.ProjectCostQuotaUSD
+	case "usagelimits.agentcostquotausd":
+		return c.AgentCostQuotaUSD
+	}
+	return 0
+}
+
+func ensureUsageLimitsConfig(s *Settings) *UsageLimitsConfig {
+	if s.UsageLimits == nil {
+		s.UsageLimits = &UsageLimitsConfig{}
+	}
+	return s.UsageLimits
+}
+
+func setUsageLimitsIntField(s *Settings, normalized string, n int) {
+	c := ensureUsageLimitsConfig(s)
+	switch normalized {
+	case "usagelimits.maxsteps":
+		c.MaxSteps = n
+	case "usagelimits.maxrequests":
+		c.MaxRequests = n
+	case "usagelimits.tokenbudget":
+		c.TokenBudget = n
+	case "usagelimits.wallclockseconds", "usagelimits.wallclock":
+		c.WallClockSeconds = n
+	case "usagelimits.maxtoolcalls":
+		c.MaxToolCalls = n
+	case "usagelimits.maxturns":
+		c.MaxTurns = n
+	case "usagelimits.projecttokenquota":
+		c.ProjectTokenQuota = n
+	case "usagelimits.agenttokenquota":
+		c.AgentTokenQuota = n
+	}
+}
+
+func setUsageLimitsFloatField(s *Settings, normalized string, amount float64) {
+	c := ensureUsageLimitsConfig(s)
+	switch normalized {
+	case "usagelimits.maxcostusd":
+		c.MaxCostUSD = amount
+	case "usagelimits.projectcostquotausd":
+		c.ProjectCostQuotaUSD = amount
+	case "usagelimits.agentcostquotausd":
+		c.AgentCostQuotaUSD = amount
+	}
 }
 
 func normalizeSettingKey(key string) string {

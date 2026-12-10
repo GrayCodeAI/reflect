@@ -117,6 +117,7 @@ func runMission(_ *cobra.Command, args []string) error {
 			Capacity:           16,
 		}),
 	}
+	applyUsageLimitsToMissionConfig(&cfg, settings)
 
 	m := mission.New(prompt, cfg)
 	// Clean up the mission's temp directory when the command finishes,
@@ -440,6 +441,20 @@ func missionVerdictText(status mission.Status) string {
 		return "Partial"
 	default:
 		return "Completed"
+	}
+}
+
+// applyUsageLimitsToMissionConfig maps usage_limits settings onto a
+// mission Config (P1-11/G17): per-worker steps/tokens are applied to each
+// worker session in newWorkerSession, and wall-clock reuses the existing
+// PerWorkerTimeout context bound. Unset section leaves the zero config.
+func applyUsageLimitsToMissionConfig(cfg *mission.Config, settings reflectconfig.Settings) {
+	if u := settings.UsageLimits; u != nil {
+		cfg.PerWorkerMaxSteps = u.EffectiveMaxSteps()
+		cfg.PerWorkerTokenBudget = u.TokenBudget
+		if u.WallClockSeconds > 0 {
+			cfg.PerWorkerTimeout = time.Duration(u.WallClockSeconds) * time.Second
+		}
 	}
 }
 

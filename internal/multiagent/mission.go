@@ -48,15 +48,21 @@ type Mission struct {
 
 // Config controls mission orchestration behavior.
 type Config struct {
-	MaxWorkers        int           `json:"max_workers"`
-	WorkerModel       string        `json:"worker_model"`
-	ValidatorModel    string        `json:"validator_model"`
-	RepoDir           string        `json:"repo_dir"`
-	BaseBranch        string        `json:"base_branch"`
-	AutonomyLevel     int           `json:"autonomy_level"`
-	SkipValidation    bool          `json:"skip_validation"`
-	PerWorkerTimeout  time.Duration `json:"per_worker_timeout,omitempty"`
-	MaxRetriesPerFeat int           `json:"max_retries_per_feat,omitempty"`
+	MaxWorkers       int           `json:"max_workers"`
+	WorkerModel      string        `json:"worker_model"`
+	ValidatorModel   string        `json:"validator_model"`
+	RepoDir          string        `json:"repo_dir"`
+	BaseBranch       string        `json:"base_branch"`
+	AutonomyLevel    int           `json:"autonomy_level"`
+	SkipValidation   bool          `json:"skip_validation"`
+	PerWorkerTimeout time.Duration `json:"per_worker_timeout,omitempty"`
+	// PerWorkerMaxSteps / PerWorkerTokenBudget (P1-11/G17): per-worker
+	// UsageLimits drawn from the invocation's usage_limits settings by the
+	// cmd layer. Applied to every worker session in newWorkerSession;
+	// 0 = unlimited. Wall-clock per worker remains PerWorkerTimeout.
+	PerWorkerMaxSteps    int `json:"per_worker_max_steps,omitempty"`
+	PerWorkerTokenBudget int `json:"per_worker_token_budget,omitempty"`
+	MaxRetriesPerFeat    int `json:"max_retries_per_feat,omitempty"`
 	// RetryBaseBackoff controls the exponential retry delay between failed worker
 	// attempts. Defaults to 1s when unset (2^attempt * base).
 	RetryBaseBackoff time.Duration `json:"retry_base_backoff,omitempty"`

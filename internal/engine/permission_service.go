@@ -73,6 +73,10 @@ type PermissionService struct {
 	// historical in-process prompt behaviour exactly.
 	pendingStore     *FilePendingApprovalStore
 	pendingSessionID func() string
+	// managedPolicyPath is the trust-root governance policy location
+	// (default governance.ManagedPolicyPath()). Injectable for tests; the
+	// zero/empty value resolves to the platform managed path.
+	managedPolicyPath string
 }
 
 // PermissionView is the immutable presentation view used by status and
@@ -150,25 +154,44 @@ func NewPermissionService(log *logger.Logger) *PermissionService {
 
 // loadManagedGovernance attempts to install the administrator-set POLICY
 // ceiling from the platform trust-root (see governance.ManagedPolicyPath).
-// A missing file is the normal unmanaged case and leaves the engine
-// fail-open; a malformed file is logged loudly so misconfiguration is
-// visible without hard-failing every session.
+// P1-11 fail-closed semantics (enforced in governance.Engine): a missing
+// file is the normal unmanaged case and leaves the documented no-ceiling
+// state; a present-but-unloadable file is logged loudly AND puts the
+// engine into its deny-all fail-closed state until a valid policy loads.
 func (s *PermissionService) loadManagedGovernance() {
 	if s == nil || s.perm == nil || s.perm.Governance == nil {
 		return
 	}
-	path := governance.ManagedPolicyPath()
+	path := s.managedPolicyPath
+	if path == "" {
+		path = governance.ManagedPolicyPath()
+	}
 	if path == "" {
 		return
 	}
 	if err := s.perm.Governance.LoadPolicy(path); err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
-			s.log.Error("governance: failed to load managed policy", map[string]interface{}{
+			s.log.Error("governance: managed policy present but failed to load; failing closed", map[string]interface{}{
 				"path":  path,
 				"error": err.Error(),
 			})
 		}
 	}
+}
+
+// GovernancePolicyLoadFailed reports whether a present-but-unloadable
+// managed policy has put the governance ceiling into its fail-closed
+// deny state (P1-11).
+func (s *PermissionService) GovernancePolicyLoadFailed() (bool, error) {
+	if s == nil {
+		return false, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.perm == nil || s.perm.Governance == nil {
+		return false, nil
+	}
+	return s.perm.Governance.PolicyLoadFailed()
 }
 
 // WithEngine replaces the underlying PermissionEngine. Used by tests
