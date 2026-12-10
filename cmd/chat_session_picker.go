@@ -161,8 +161,13 @@ func formatSessionEntry(e session.Entry, query string, maxWidth int) string {
 	// Time ago.
 	timeAgo := formatTimeAgo(e.UpdatedAt)
 
-	// Build the line: ID + preview + cwd + time-ago
+	// Build the line: ID + preview + cwd + time-ago. Sessions in a Space
+	// group (G43) show "[space]" after the ID; ungrouped sessions render
+	// exactly as before.
 	leftPart := "  " + idStr + "  "
+	if e.Space != "" {
+		leftPart += "[" + e.Space + "] "
+	}
 	rightPart := "  " + cwdStr + "  " + timeAgo + " "
 
 	// Calculate available width for preview.

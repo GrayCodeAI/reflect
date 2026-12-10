@@ -100,7 +100,8 @@ func runAIDirectivePrint(d AIDirective) error {
 
 // formatDirectivePrompt builds a targeted prompt for a single AI directive.
 // AI! directives instruct the agent to act now; AI? directives ask it to answer
-// the embedded question.
+// the embedded question only — like a plan/read-only request, an AI? directive
+// must not edit files.
 func formatDirectivePrompt(d AIDirective) string {
 	var b strings.Builder
 	if d.Mode == "?" {
@@ -108,7 +109,7 @@ func formatDirectivePrompt(d AIDirective) string {
 			"An AI question comment was found at %s:%d.\n\nQuestion: %s\n\n",
 			d.Path, d.Line, d.Instruction,
 		))
-		b.WriteString("Answer the question. If a code change is warranted, make it. ")
+		b.WriteString("Answer the question only: do not edit any files. ")
 	} else {
 		b.WriteString(fmt.Sprintf(
 			"An AI instruction comment was found at %s:%d.\n\nInstruction: %s\n\n",

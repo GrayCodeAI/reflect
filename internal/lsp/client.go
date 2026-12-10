@@ -130,6 +130,7 @@ func NewLSPClient(ctx context.Context, lang string, cfg ServerConfig) (*LSPClien
 				"references":         map[string]interface{}{"dynamicRegistration": false},
 				"documentSymbol":     map[string]interface{}{"dynamicRegistration": false},
 				"rename":             map[string]interface{}{"dynamicRegistration": false, "prepareSupport": true},
+				"formatting":         map[string]interface{}{"dynamicRegistration": false},
 				"publishDiagnostics": map[string]interface{}{"relatedInformation": false},
 			},
 		},

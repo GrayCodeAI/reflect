@@ -36,6 +36,8 @@ func Fork(sessionID string, atIndex int) (*Session, error) {
 
 	forked := &Session{
 		ID:                  newID,
+		ParentSessionID:     sessionID,
+		BranchSummary:       branchSummaryFor("fork", sessionID, fmt.Sprintf("message %d", atIndex), original.Messages[:atIndex+1]),
 		generationChunksDir: original.generationChunksDir,
 		WorkMode:            original.WorkMode,
 		Agent:               original.Agent,
@@ -96,6 +98,8 @@ func ForkAtEvent(sessionID string, seqCutoff uint64) (*Session, error) {
 
 	forked := &Session{
 		ID:                  newID,
+		ParentSessionID:     sessionID,
+		BranchSummary:       branchSummaryFor("fork", sessionID, fmt.Sprintf("event seq %d", seqCutoff), original.Messages[:msgCutoff+1]),
 		generationChunksDir: original.generationChunksDir,
 		WorkMode:            original.WorkMode,
 		Agent:               original.Agent,
@@ -292,7 +296,9 @@ func OpenForkSnapshotAs(original *Session, id string) (*Session, *LockFile, erro
 	child := &Session{
 		ID: id, Model: original.Model, Provider: original.Provider, Agent: original.Agent,
 		WorkMode: original.WorkMode, SpentUSD: original.SpentUSD, CWD: original.CWD, RemoteWorkspace: original.RemoteWorkspace,
-		Name: fmt.Sprintf("fork of %s", original.ID), Messages: original.Messages, Events: original.Events,
+		ParentSessionID: original.ID,
+		BranchSummary:   branchSummaryFor("fork", original.ID, "snapshot", original.Messages),
+		Name:            fmt.Sprintf("fork of %s", original.ID), Messages: original.Messages, Events: original.Events,
 		generationChunksDir: original.generationChunksDir,
 	}
 	if err := saveForkUnderLock(child); err != nil {
@@ -305,6 +311,49 @@ func OpenForkSnapshotAs(original *Session, id string) (*Session, *LockFile, erro
 		return nil, nil, err
 	}
 	return fresh, writer, nil
+}
+
+// branchSummaryFor builds the deterministic one-line summary persisted on
+// a forked/cloned session (G10): kind, parent id, fork point, and the
+// first user message preview. Pure — same inputs, same summary.
+func branchSummaryFor(kind, parentID, at string, messages []Message) string {
+	summary := fmt.Sprintf("%s of %s at %s", kind, parentID, at)
+	if preview := sessionPreview(messages); preview != "" {
+		summary += ": " + preview
+	}
+	return summary
+}
+
+// CloneSession creates an independent copy of a whole session under a new
+// ID (G10 `/clone`). When newID is empty one is generated. The clone
+// records lineage (ParentSessionID + BranchSummary) like a fork at the
+// tip, and the source is never modified.
+func CloneSession(id, newID string) (*Session, error) {
+	original, err := Load(id)
+	if err != nil {
+		return nil, fmt.Errorf("load session for clone: %w", err)
+	}
+	if newID == "" {
+		newID = rand.Text()
+	}
+	if err := ValidateID(newID); err != nil {
+		return nil, err
+	}
+	if newID == id {
+		return nil, fmt.Errorf("clone destination must differ from source %q", id)
+	}
+	child, err := ForkSnapshotAs(original, newID)
+	if err != nil {
+		return nil, fmt.Errorf("clone session: %w", err)
+	}
+	// ForkSnapshotAs stamps snapshot lineage/name for a fork; restamp as a
+	// clone so pickers and /tree can tell the two apart.
+	child.BranchSummary = branchSummaryFor("clone", id, "tip", original.Messages)
+	child.Name = fmt.Sprintf("clone of %s", id)
+	if err := Save(child); err != nil {
+		return nil, fmt.Errorf("save cloned session: %w", err)
+	}
+	return Load(child.ID)
 }
 
 func saveNewFork(child *Session) error {

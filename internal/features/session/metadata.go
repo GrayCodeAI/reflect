@@ -20,6 +20,18 @@ func RenameIn(dir, oldID, newID string) error {
 	return store.RenameInDir(dir, oldID, newID)
 }
 
+// SetSpace assigns (or clears, with "") a session's local Space group
+// label (G43). It loads the durable session, updates the additive Space
+// field, and saves it back through the normal store path.
+func SetSpace(id, space string) error {
+	sess, err := store.Load(id)
+	if err != nil {
+		return err
+	}
+	sess.Space = space
+	return store.Save(sess)
+}
+
 // AddTag appends a label to a session's durable tag file.
 func AddTag(id, label string) error {
 	return AddTagIn(storage.SessionsDir(), id, label)

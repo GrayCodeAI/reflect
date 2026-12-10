@@ -130,5 +130,6 @@ func (FileWriteTool) Execute(ctx context.Context, input json.RawMessage) (string
 		}
 	}
 	lintNote := postWriteLint(ctx, path)
+	lintNote += postWriteLSPFormat(ctx, path)
 	return fmt.Sprintf("Wrote %d bytes to %s%s", len(p.Content), path, lintNote), nil
 }

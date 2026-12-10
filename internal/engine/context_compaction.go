@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/token"
 
@@ -139,10 +141,35 @@ func rawToSessionMessages(raw []types.RelayMessage) []session.Message {
 	return session.FromRuntimeMessages(raw)
 }
 
+// CompactionTombstoneEnabled reports whether compaction events carry
+// tombstone pointers (segment_ids) to the persisted verbatim segment
+// retaining the shadowed originals. REFLECT_COMPACTION_TOMBSTONE=1|true|
+// yes|on enables; unset/other values keep today's byte-identical events.
+func CompactionTombstoneEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("REFLECT_COMPACTION_TOMBSTONE"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+// compactionSegmentIDs returns the tombstone pointer slice for the most
+// recent pass, or nil when tombstones are disabled or no segment was
+// persisted. Nil keeps the emitted facts byte-identical to legacy logs.
+func (s *Session) compactionSegmentIDs() []string {
+	if s == nil || !CompactionTombstoneEnabled() || s.lastCompactionSegment == "" {
+		return nil
+	}
+	return []string{s.lastCompactionSegment}
+}
+
 // recordCompaction emits the durable compaction lifecycle trail: start →
 // prune (message count) → summary (if available) → end, plus the legacy
 // session.compacted event for backward compat. Ported from DSH's
 // compaction.start / compaction.prune / compaction.summary / compaction.end.
+// With REFLECT_COMPACTION_TOMBSTONE=1 the prune/summary/legacy facts also
+// carry segment_ids pointing at the retained verbatim segment (G20).
 func (s *Session) recordCompaction(strategy string, tokensBefore, tokensAfter int, manual bool) {
 	if s == nil || strategy == "" {
 		return
@@ -159,12 +186,28 @@ func (s *Session) recordCompaction(strategy string, tokensBefore, tokensAfter in
 		// recordCompaction is called after the pass completes, so both
 		// markers are appended here as the durable trail of the lifecycle.
 		msgDelta := s.lastCompactionMsgDelta
+		segmentIDs := s.compactionSegmentIDs()
 		if msgDelta > 0 {
-			j.AppendCompactionPrune(strategy, msgDelta)
+			if segmentIDs != nil {
+				j.AppendCompactionPruneFull(eventlog.CompactionPruneFact{
+					Strategy:   strategy,
+					Messages:   msgDelta,
+					SegmentIDs: segmentIDs,
+				})
+			} else {
+				j.AppendCompactionPrune(strategy, msgDelta)
+			}
 		}
 		// Emit compaction.summary if a summary text was recorded during compaction.
 		if s.lastCompactionSummary != "" {
-			j.AppendCompactionSummary(s.lastCompactionSummary)
+			if segmentIDs != nil {
+				j.AppendCompactionSummaryFull(eventlog.CompactionSummaryFact{
+					Summary:    s.lastCompactionSummary,
+					SegmentIDs: segmentIDs,
+				})
+			} else {
+				j.AppendCompactionSummary(s.lastCompactionSummary)
+			}
 		}
 		j.AppendCompactionEnd(eventlog.CompactionEndFact{
 			Strategy:     strategy,
@@ -177,6 +220,7 @@ func (s *Session) recordCompaction(strategy string, tokensBefore, tokensAfter in
 			TokensBefore: tokensBefore,
 			TokensAfter:  tokensAfter,
 			Manual:       manual,
+			SegmentIDs:   segmentIDs,
 		})
 	}
 }

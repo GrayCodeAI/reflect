@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -38,6 +39,28 @@ func (s *Session) AutoCompactIfNeeded(ctx context.Context) bool {
 	}
 	s.smartCompact(ctx)
 	return true
+}
+
+// persistCompactionSegment writes msgs as the next verbatim transcript
+// segment and records its file name for the tombstone pointer
+// (lastCompactionSegment). Best-effort: failures are logged at debug and
+// never block compaction. Shared by every strategy so the dropped range
+// is retained on disk regardless of which path compacted it (G20).
+func (s *Session) persistCompactionSegment(msgs []types.RelayMessage) {
+	if s == nil || len(msgs) == 0 {
+		return
+	}
+	sessionID := s.executionGraphSessionID()
+	if sessionID == "" {
+		return
+	}
+	detail, _ := compact.ParseCompactionDetail(os.Getenv("REFLECT_COMPACTION_SEGMENT_DETAIL"))
+	path, err := compact.WriteCompactionSegment(sessionID, msgs, detail)
+	if err != nil {
+		slog.Debug("compaction segment persistence skipped", "error", err)
+		return
+	}
+	s.lastCompactionSegment = filepath.Base(path)
 }
 
 // smartCompact uses the LLM to generate a summary of the conversation being compacted.
@@ -103,12 +126,7 @@ func (s *Session) smartCompactBody(ctx context.Context) {
 	// Persist the verbatim compacted turns as a retrievable transcript
 	// segment before they leave the live context. Best-effort: a persistence
 	// failure must never block or corrupt compaction itself.
-	if sessionID := s.executionGraphSessionID(); sessionID != "" && len(compactedMsgs) > 0 {
-		detail, _ := compact.ParseCompactionDetail(os.Getenv("REFLECT_COMPACTION_SEGMENT_DETAIL"))
-		if _, err := compact.WriteCompactionSegment(sessionID, compactedMsgs, detail); err != nil {
-			slog.Debug("compaction segment persistence skipped", "error", err)
-		}
-	}
+	s.persistCompactionSegment(compactedMsgs)
 
 	tail := raw[len(raw)-keepEnd:]
 	keep := make([]types.RelayMessage, 0, len(tail)+2)

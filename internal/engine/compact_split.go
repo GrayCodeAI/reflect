@@ -107,6 +107,12 @@ func (s *Session) splitTurnCompact(ctx context.Context) {
 	files := s.Persistence().Files()
 	files.ExtractFromMessages(raw[:splitPoint])
 
+	// Tombstone retention (G20): persist the shadowed range verbatim when
+	// REFLECT_COMPACTION_TOMBSTONE is on, matching the smart path.
+	if CompactionTombstoneEnabled() {
+		s.persistCompactionSegment(raw[:splitPoint])
+	}
+
 	// Phase 1: Summarize everything before the oversized turn
 	phase1Summary := s.generatePartialSummary(ctx, raw[:splitPoint])
 

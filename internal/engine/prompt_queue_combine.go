@@ -78,6 +78,11 @@ func IsCombined(segs []string) bool { return len(segs) >= 2 }
 // interjections, bash results) keeps its own turn. Priority above Normal is
 // never merged — steering must land promptly, not be diluted.
 func combineGateFor(p EnqueuedPrompt) CombineGate {
+	// Typed steer/followUp items keep their own delivery contract (G09):
+	// merging a follow-up into the current turn would deliver it mid-run.
+	if p.Mode == QueueSteer || p.Mode == QueueFollowUp {
+		return CombineGate{Text: strings.TrimSpace(p.Text)}
+	}
 	plain := p.Source == "user" || p.Source == "" ||
 		strings.EqualFold(p.Source, "telegram") || strings.EqualFold(p.Source, "discord") ||
 		strings.EqualFold(p.Source, "slack")

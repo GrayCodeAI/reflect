@@ -102,6 +102,7 @@ func (g *ConversationGraph) Fork(nodeID string) (*ConversationNode, error) {
 		fork.Metadata = make(map[string]string)
 	}
 	fork.Metadata["forked_from"] = nodeID
+	fork.Metadata["branch_summary"] = nodeBranchSummary(source)
 	g.state.Nodes[fork.ID] = fork
 	g.state.HeadID = fork.ID
 	if err := g.persistLocked(); err != nil {

@@ -15,6 +15,7 @@ import (
 	analytics "github.com/GrayCodeAI/reflect/internal/observability"
 	"github.com/GrayCodeAI/reflect/internal/plugin"
 	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/GrayCodeAI/reflect/internal/taskruntime"
 	"github.com/GrayCodeAI/reflect/internal/theme"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
@@ -221,7 +222,8 @@ func init() {
 				}
 			}
 			tasks := store.List()
-			if len(tasks) == 0 {
+			backgroundRows := formatBackgroundTaskRows(taskruntime.Default.List(), time.Now())
+			if len(tasks) == 0 && backgroundRows == "" {
 				m.messages = append(m.messages, displayMsg{role: "system", content: "No tasks."})
 				return m, nil
 			}
@@ -236,6 +238,7 @@ func init() {
 				}
 				b.WriteString(fmt.Sprintf("  %s %s [%s] %s\n", icon, t.ID, status, t.Subject))
 			}
+			b.WriteString(backgroundRows)
 			m.messages = append(m.messages, displayMsg{role: "system", content: b.String()})
 			return m, nil
 		},

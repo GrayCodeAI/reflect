@@ -64,7 +64,14 @@ type Session struct {
 	RemoteWorkspace     *WorkspaceIdentity `json:"remote_workspace,omitempty"`
 	CWD                 string             `json:"cwd,omitempty"`
 	Name                string             `json:"name,omitempty"`
-	Messages            []Message          `json:"messages"`
+	// BranchSummary is a deterministic one-line summary recorded when this
+	// session was forked/cloned from a parent (G10). Additive and
+	// omitempty: sessions written before it existed load with it empty.
+	BranchSummary string `json:"branch_summary,omitempty"`
+	// Space is a local named group label (G43 "Session Spaces"). Additive
+	// and omitempty: empty means ungrouped, preserving prior behaviour.
+	Space    string    `json:"space,omitempty"`
+	Messages []Message `json:"messages"`
 	// Events carries the append-only event spine for version-1 sessions. Version-0
 	// sessions leave it unset and keep the byte-compatible messages-only shape.
 	Events    []eventlog.WireEvent `json:"events,omitempty"`
@@ -206,6 +213,12 @@ func writeJSONLSession(s *Session, dir string, compress bool) error {
 	if s.ParentSessionID != "" {
 		meta["parent_session_id"] = s.ParentSessionID
 		meta["parent_session"] = s.ParentSessionID
+	}
+	if s.BranchSummary != "" {
+		meta["branch_summary"] = s.BranchSummary
+	}
+	if s.Space != "" {
+		meta["space"] = s.Space
 	}
 	if s.DelegationDepth > 0 {
 		meta["delegation_depth"] = s.DelegationDepth
@@ -752,10 +765,18 @@ func readJSONL(r io.Reader, id string, validate bool) (*Session, error) {
 		}
 	}
 	if meta != nil {
+		// Fail loud on a future format_version (G08): the generations and
+		// eventlog paths already refuse foreign versions; the plain JSONL
+		// path must not silently misread a newer file. Missing = v0.
+		if fv, ok := meta["format_version"].(float64); ok && fv > float64(SessionFormatVersion) {
+			return nil, fmt.Errorf("session %s: unsupported format_version %d (this build reads <= %d): %w", id, int(fv), SessionFormatVersion, eventlog.ErrForeignFormatVersion)
+		}
 		s.Model = asString(meta["model"])
 		s.Provider = asString(meta["provider"])
 		s.Agent = asString(meta["agent"])
 		s.CWD = asString(meta["cwd"])
+		s.BranchSummary = asString(meta["branch_summary"])
+		s.Space = asString(meta["space"])
 		if err := s.readWorkspace(meta); err != nil {
 			return nil, err
 		}
@@ -817,6 +838,7 @@ type Entry struct {
 	Deleted         bool
 	ID              string
 	Name            string
+	Space           string
 	Preview         string
 	CWD             string
 	Model           string
@@ -925,6 +947,7 @@ func fileSummary(path string) Entry {
 	if strings.HasSuffix(path, ".json") {
 		if s, err := loadLegacyJSONFile(path); err == nil {
 			summary.Name, summary.Model, summary.CWD = s.Name, s.Model, s.CWD
+			summary.Space = s.Space
 			summary.ParentSessionID = s.ParentSessionID
 			summary.Preview = sessionPreview(s.Messages)
 		}
@@ -944,6 +967,7 @@ func fileSummary(path string) Entry {
 	for i := 0; i < 10 && scanner.Scan(); i++ {
 		var row struct {
 			Name, CWD, Model, Role, Content string
+			Space                           string `json:"space"`
 			ParentSessionID                 string `json:"parent_session_id"`
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &row); err != nil {
@@ -951,6 +975,7 @@ func fileSummary(path string) Entry {
 		}
 		if i == 0 {
 			summary.Name, summary.CWD, summary.Model = row.Name, row.CWD, row.Model
+			summary.Space = row.Space
 			summary.ParentSessionID = row.ParentSessionID
 		}
 		if row.Role == "user" && row.Content != "" {

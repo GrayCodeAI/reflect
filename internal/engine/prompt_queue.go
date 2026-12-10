@@ -3,9 +3,13 @@ package engine
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/engine/streaming"
 )
 
 // PromptPriority defines scheduling urgency for enqueued prompt turns.
@@ -20,6 +24,31 @@ const (
 	PriorityInterjection PromptPriority = 20
 )
 
+// QueueMode is the typed delivery contract for queued prompts (G09),
+// identical to streaming.QueueMode: steer = splice after the current tool
+// batch, follow_up = deliver after the run ends, enqueue = plain next turn.
+// The zero value behaves as enqueue on PromptQueue (legacy meaning).
+type QueueMode = streaming.QueueMode
+
+const (
+	// QueueSteer splices after the current tool batch, mid-run.
+	QueueSteer = streaming.QueueSteer
+	// QueueFollowUp delivers after the current run, as the next turn.
+	QueueFollowUp = streaming.QueueFollowUp
+	// QueueEnqueue is a plain queued next-turn prompt.
+	QueueEnqueue = streaming.QueueEnqueue
+)
+
+// QueueModesEnabled reports whether typed steer/followUp routing is in
+// effect. REFLECT_QUEUE_MODES=0 is the kill switch back to legacy
+// drain-everything behaviour; anything else (unset included) enables it.
+// Legacy zero-mode messages behave identically either way, so enabling is
+// not a behaviour change for pre-mode callers.
+func QueueModesEnabled() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("REFLECT_QUEUE_MODES")))
+	return v != "0" && v != "false" && v != "off" && v != "no"
+}
+
 // EnqueuedPrompt represents a prompt turn waiting in the queue.
 type EnqueuedPrompt struct {
 	ID         string                 `json:"id"`
@@ -27,7 +56,17 @@ type EnqueuedPrompt struct {
 	Priority   PromptPriority         `json:"priority"`
 	Source     string                 `json:"source"`
 	EnqueuedAt time.Time              `json:"enqueued_at"`
+	Mode       QueueMode              `json:"mode,omitempty"`
 	Metadata   map[string]interface{} `json:"metadata,omitempty"`
+}
+
+// EffectiveMode returns the mode this prompt behaves as on PromptQueue:
+// the zero value is a plain enqueue (legacy meaning).
+func (p EnqueuedPrompt) EffectiveMode() QueueMode {
+	if p.Mode == "" {
+		return QueueEnqueue
+	}
+	return p.Mode
 }
 
 // PromptQueue provides a thread-safe priority FIFO queue for multi-source prompts.
@@ -66,6 +105,19 @@ func (pq *PromptQueue) EnqueueText(text string, priority PromptPriority, source 
 	return pq.Enqueue(EnqueuedPrompt{
 		Text:       text,
 		Priority:   priority,
+		Source:     source,
+		EnqueuedAt: time.Now(),
+	})
+}
+
+// EnqueueMode adds a prompt with an explicit typed delivery mode (G09).
+// Steer and follow-up items are also reflected onto the session's
+// SteeringQueue by Session.Steer/Session.FollowUp; direct PromptQueue
+// users get mode-filtered drains here.
+func (pq *PromptQueue) EnqueueMode(mode QueueMode, text, source string) string {
+	return pq.Enqueue(EnqueuedPrompt{
+		Text:       text,
+		Mode:       mode,
 		Source:     source,
 		EnqueuedAt: time.Now(),
 	})
@@ -125,6 +177,59 @@ func (pq *PromptQueue) Drain() []EnqueuedPrompt {
 	copy(res, pq.items)
 	pq.items = pq.items[:0]
 	return res
+}
+
+// DrainMode removes and returns only items whose effective mode is mode,
+// preserving queue order for the rest. A zero mode drains everything
+// (legacy behaviour).
+func (pq *PromptQueue) DrainMode(mode QueueMode) []EnqueuedPrompt {
+	pq.mu.Lock()
+	defer pq.mu.Unlock()
+
+	if mode == "" {
+		res := make([]EnqueuedPrompt, len(pq.items))
+		copy(res, pq.items)
+		pq.items = pq.items[:0]
+		return res
+	}
+	res := make([]EnqueuedPrompt, 0)
+	keep := pq.items[:0]
+	for _, item := range pq.items {
+		if item.EffectiveMode() == mode {
+			res = append(res, item)
+		} else {
+			keep = append(keep, item)
+		}
+	}
+	pq.items = keep
+	return res
+}
+
+// DequeueMode removes and returns the first item (priority order) whose
+// effective mode is mode. Other-mode items stay queued. A zero mode is
+// plain Dequeue.
+func (pq *PromptQueue) DequeueMode(mode QueueMode) (EnqueuedPrompt, bool) {
+	pq.mu.Lock()
+	defer pq.mu.Unlock()
+
+	if pq.paused {
+		return EnqueuedPrompt{}, false
+	}
+	if mode == "" {
+		if len(pq.items) == 0 {
+			return EnqueuedPrompt{}, false
+		}
+		item := pq.items[0]
+		pq.items = pq.items[1:]
+		return item, true
+	}
+	for i, item := range pq.items {
+		if item.EffectiveMode() == mode {
+			pq.items = append(pq.items[:i], pq.items[i+1:]...)
+			return item, true
+		}
+	}
+	return EnqueuedPrompt{}, false
 }
 
 // Pause prevents Dequeue from returning items until Resume is called.

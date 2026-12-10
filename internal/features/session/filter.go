@@ -7,12 +7,30 @@ import (
 	store "github.com/GrayCodeAI/reflect/internal/session"
 )
 
-// FilterEntries ranks saved sessions by ID, name, preview, and working-directory
-// relevance while preserving recency as the tie-breaker.
+// FilterEntries ranks saved sessions by ID, name, Space (G43), preview, and
+// working-directory relevance while preserving recency as the tie-breaker.
+// A query of the form "space:<name>" filters to that exact Space group;
+// plain queries also match Space as a substring/prefix.
 func FilterEntries(entries []store.Entry, query string) []store.Entry {
 	query = strings.ToLower(strings.TrimSpace(query))
 	if query == "" {
 		return append([]store.Entry(nil), entries...)
+	}
+	if strings.HasPrefix(query, "space:") {
+		group := strings.TrimSpace(strings.TrimPrefix(query, "space:"))
+		var out []store.Entry
+		for _, entry := range entries {
+			if group == "" {
+				if entry.Space != "" {
+					out = append(out, entry)
+				}
+				continue
+			}
+			if strings.EqualFold(entry.Space, group) {
+				out = append(out, entry)
+			}
+		}
+		return out
 	}
 	type scored struct {
 		entry store.Entry
@@ -23,6 +41,7 @@ func FilterEntries(entries []store.Entry, query string) []store.Entry {
 	for i, entry := range entries {
 		id := strings.ToLower(entry.ID)
 		name := strings.ToLower(entry.Name)
+		space := strings.ToLower(entry.Space)
 		preview := strings.ToLower(entry.Preview)
 		cwd := strings.ToLower(entry.CWD)
 		score := 0
@@ -33,8 +52,12 @@ func FilterEntries(entries []store.Entry, query string) []store.Entry {
 			score = 800
 		case strings.HasPrefix(name, query):
 			score = 750
+		case space != "" && strings.HasPrefix(space, query):
+			score = 720
 		case strings.Contains(name, query):
 			score = 700
+		case space != "" && strings.Contains(space, query):
+			score = 650
 		case strings.HasPrefix(preview, query):
 			score = 600
 		case strings.Contains(preview, query):
