@@ -26,6 +26,14 @@ import (
 // Print mode and session persistence functions extracted from chat.go
 
 func runPrint(text string) error {
+	return runPrintWithMode(text, "")
+}
+
+// runPrintWithMode is runPrint with an optional forced work mode
+// (e.g. engine.WorkModeReview for watch-mode AI? directives). An
+// empty mode leaves the session's configured/resumed mode untouched,
+// so every existing caller behaves exactly as before.
+func runPrintWithMode(text string, mode engine.WorkMode) error {
 	systemPrompt, err := buildSystemPrompt()
 	if err != nil {
 		return err
@@ -55,6 +63,18 @@ func runPrint(text string) error {
 
 	sessionID, _, err := prepareSession(sess)
 	if err != nil {
+		return err
+	}
+
+	// Apply a forced work mode only now: session configuration sets
+	// Act and prepareSession may restore a resumed session's saved
+	// mode, and both must lose to an explicit caller mode (AI?
+	// read-only). SetWorkMode switches the authoritative execution
+	// restriction (ToolService.workModeRestriction) plus read-only
+	// Bash, so mutating tools are denied at the engine layer, not
+	// merely by prompt text. The mode's system-prompt addon is
+	// re-derived at stream time, so setting it here is enough.
+	if err := applyPrintWorkMode(sess, mode); err != nil {
 		return err
 	}
 
@@ -158,6 +178,16 @@ func runPrint(text string) error {
 		saveRelaySession(sessionID, sess)
 	}
 	return nil
+}
+
+// applyPrintWorkMode forces mode on a print session when mode is
+// non-empty; an empty mode is a no-op so normal (non-watch) print
+// runs keep their configured/resumed work mode.
+func applyPrintWorkMode(sess *engine.Session, mode engine.WorkMode) error {
+	if mode == "" {
+		return nil
+	}
+	return sess.SetWorkMode(mode)
 }
 
 // Anthropic streams input and output usage in separate events. The footer and

@@ -74,7 +74,7 @@ Configure:
   permissions List and manage exact permission rules
   plugin      Manage plugins
   rules       Detect, import, and export AI coding rules between tool formats
-  skills      Manage skills (list, search, install, remove, audit, info, trending)
+  skills      Manage skills (list, search, install, remove, audit, info, trending, quarantine)
   tools       List tools supplied by the selected harness
   toolset     List or resolve composable tool groups
   trust       Manage folder trust for project automation

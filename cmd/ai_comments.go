@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/fsutil"
 )
 
@@ -93,9 +94,22 @@ var aiDispatchFn = runAIDirectivePrint
 
 // runAIDirectivePrint dispatches a single AI directive to the existing print
 // execution path. The prompt is built from the directive so the agent edits the
-// referenced file in place.
+// referenced file in place. AI? directives additionally run in Review
+// work mode: enforcement is the engine's work-mode execution
+// restriction (write/exec tools denied, read-only Bash), not just the
+// answer-only prompt text. AI! keeps the default (Act) behaviour.
 func runAIDirectivePrint(d AIDirective) error {
-	return runPrint(formatDirectivePrompt(d))
+	return runPrintWithMode(formatDirectivePrompt(d), directiveWorkMode(d))
+}
+
+// directiveWorkMode maps a directive to the work mode its print run
+// must use. AI? ("?") is read-only Review; AI! and anything else
+// return "" so the print session keeps its configured mode.
+func directiveWorkMode(d AIDirective) engine.WorkMode {
+	if d.Mode == "?" {
+		return engine.WorkModeReview
+	}
+	return ""
 }
 
 // formatDirectivePrompt builds a targeted prompt for a single AI directive.

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const gatedSkillBody = `---
@@ -138,6 +139,149 @@ func TestPromoteQuarantinedSkill(t *testing.T) {
 	}
 	if _, err := os.Stat(activeSkillPath(t, "tidy-skill")); err != nil {
 		t.Fatalf("promoted skill not active: %v", err)
+	}
+}
+
+func TestListQuarantinedSkills(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+
+	drafts, err := ListQuarantinedSkills()
+	if err != nil || len(drafts) != 0 {
+		t.Fatalf("empty list = %v, %v; want none, nil", drafts, err)
+	}
+
+	// Lint-clean draft quarantined by denial: no blocking reason.
+	if _, err := SaveNewSkillGated("tidy-skill", gatedSkillBody, SkillGateOptions{
+		RequireApproval: true,
+		Approve:         func(SkillApprovalRequest) (bool, error) { return false, nil },
+	}); err == nil {
+		t.Fatal("expected denial")
+	}
+	// Lint-blocked draft: reason must surface the blocking finding.
+	badPath, err := QuarantineSkill("bad-skill", "---\nname: Not Kebab!\n---\nbody without description\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(badPath, staged, staged); err != nil {
+		t.Fatal(err)
+	}
+
+	drafts, err = ListQuarantinedSkills()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(drafts) != 2 {
+		t.Fatalf("drafts = %+v, want 2", drafts)
+	}
+	byName := make(map[string]QuarantinedSkill, len(drafts))
+	for _, d := range drafts {
+		byName[d.Name] = d
+		if !strings.Contains(d.Path, ".quarantine") || d.StagedAt.IsZero() {
+			t.Errorf("draft %+v missing path/staged time", d)
+		}
+	}
+	if got := byName["tidy-skill"]; got.Reason != "" {
+		t.Errorf("lint-clean draft reason = %q, want empty", got.Reason)
+	}
+	got := byName["bad-skill"]
+	if got.Reason == "" || !strings.Contains(got.Reason, "description") {
+		t.Errorf("lint-blocked draft reason = %q, want description finding", got.Reason)
+	}
+	if !got.StagedAt.Equal(staged) {
+		t.Errorf("staged = %v, want %v", got.StagedAt, staged)
+	}
+}
+
+func TestPromoteQuarantinedSkillGated_LintFailRefusesBeforeApproval(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	draftPath, err := QuarantineSkill("bad-skill", "---\nname: Not Kebab!\n---\nbody without description\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	approverCalled := false
+	result, err := PromoteQuarantinedSkillGated("bad-skill", SkillGateOptions{
+		RequireApproval: true,
+		Source:          "test",
+		Approve: func(SkillApprovalRequest) (bool, error) {
+			approverCalled = true
+			return true, nil
+		},
+	})
+	if !errors.Is(err, ErrSkillQuarantined) {
+		t.Fatalf("err = %v, want ErrSkillQuarantined", err)
+	}
+	if approverCalled {
+		t.Fatal("approver must not run for a lint-blocked draft")
+	}
+	if !result.Quarantined || result.Path != draftPath {
+		t.Fatalf("result = %+v, want quarantined draft path %q", result, draftPath)
+	}
+	if _, statErr := os.Stat(draftPath); statErr != nil {
+		t.Fatalf("lint-blocked draft must stay quarantined: %v", statErr)
+	}
+	if _, statErr := os.Stat(activeSkillPath(t, "bad-skill")); !os.IsNotExist(statErr) {
+		t.Fatal("lint-blocked draft must not activate")
+	}
+}
+
+func TestPromoteQuarantinedSkillGated_ApprovalGate(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	if _, err := QuarantineSkill("tidy-skill", gatedSkillBody); err != nil {
+		t.Fatal(err)
+	}
+
+	// No approver with RequireApproval fails closed.
+	if _, err := PromoteQuarantinedSkillGated("tidy-skill", SkillGateOptions{RequireApproval: true, Source: "test"}); !errors.Is(err, ErrSkillApprovalMissing) {
+		t.Fatalf("no-approver err = %v, want ErrSkillApprovalMissing", err)
+	}
+	// Denial leaves the draft and does not activate.
+	if _, err := PromoteQuarantinedSkillGated("tidy-skill", SkillGateOptions{
+		RequireApproval: true,
+		Source:          "test",
+		Approve:         func(SkillApprovalRequest) (bool, error) { return false, nil },
+	}); !errors.Is(err, ErrSkillApprovalDenied) {
+		t.Fatalf("denied err = %v, want ErrSkillApprovalDenied", err)
+	}
+	if _, err := os.Stat(activeSkillPath(t, "tidy-skill")); !os.IsNotExist(err) {
+		t.Fatal("denied draft must not activate")
+	}
+	// Approval promotes and removes the draft.
+	result, err := PromoteQuarantinedSkillGated("tidy-skill", SkillGateOptions{
+		RequireApproval: true,
+		Source:          "test",
+		Approve:         func(SkillApprovalRequest) (bool, error) { return true, nil },
+	})
+	if err != nil {
+		t.Fatalf("promote: %v", err)
+	}
+	if result.Quarantined {
+		t.Fatal("promoted result must not be quarantined")
+	}
+	if _, err := os.Stat(activeSkillPath(t, "tidy-skill")); err != nil {
+		t.Fatalf("promoted skill not active: %v", err)
+	}
+	if drafts, _ := ListQuarantinedSkills(); len(drafts) != 0 {
+		t.Fatalf("drafts after promote = %+v, want none", drafts)
+	}
+}
+
+func TestRemoveQuarantinedSkill(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	if _, err := QuarantineSkill("tidy-skill", gatedSkillBody); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveQuarantinedSkill("tidy-skill"); err != nil {
+		t.Fatal(err)
+	}
+	if drafts, _ := ListQuarantinedSkills(); len(drafts) != 0 {
+		t.Fatalf("drafts after remove = %+v, want none", drafts)
+	}
+	if err := RemoveQuarantinedSkill("tidy-skill"); err == nil {
+		t.Fatal("removing a missing draft must error")
+	}
+	if err := RemoveQuarantinedSkill("!!!"); err == nil {
+		t.Fatal("removing an invalid name must error")
 	}
 }
 
