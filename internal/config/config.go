@@ -287,7 +287,7 @@ func loadCrossAgentInstructionsWithSettingsRecords(cwd string, s Settings) []Cro
 			Content: content,
 		}
 		if len(content) > maxAgentsMDSize {
-			rec.Content = content[:maxAgentsMDSize]
+			rec.Content = truncateToUTF8Boundary(content, maxAgentsMDSize)
 			rec.Truncated = true
 		}
 		rec.Injected = len(rec.Content)

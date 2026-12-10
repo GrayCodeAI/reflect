@@ -153,6 +153,33 @@ Relay returned, and decision latency.
 
 ---
 
+## Secret-Output Guardrail (Opt-In, Off by Default)
+
+Reflect already redacts detected secrets from tool output before it
+reaches the model. The secret-output guardrail is an optional,
+defense-in-depth layer on top of that redaction: when enabled, a tool
+result that still contains a detected secret (a token-shaped string, or
+the value of a secret-named environment variable) aborts the turn with a
+typed guardrail tripwire error instead of being delivered.
+
+It is **off by default** and requires an explicit opt-in:
+
+```bash
+REFLECT_GUARDRAIL_SECRET_OUTPUT=1 reflect
+```
+
+Only the value `1` enables it; unset, empty, or any other value leaves
+behavior unchanged (no guardrail is registered). The master kill switch
+still wins: with `REFLECT_GUARDRAILS=off` the guardrail layer is
+disabled entirely, even if `REFLECT_GUARDRAIL_SECRET_OUTPUT=1` is set.
+
+Enable it only with the false-positive cost in mind: legitimate tool
+output that contains token-shaped strings — reading a `.env` file,
+example credentials in documentation, or test fixtures with fake
+tokens — will abort the turn while the guardrail is on.
+
+---
+
 ## Best Practices
 
 1. **Use narrow patterns** — More specific rules are safer
