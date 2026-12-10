@@ -12,12 +12,14 @@ import "fmt"
 //     needs a `-tags media_engine` build, REFLECT_MEDIA=1, and a published
 //     Relay engine facade; video generation is not wired at all.
 //   - ComputerUse: no production caller wires a backend in release builds.
-//   - CodeMatch: tree-sitter grammars need cgo; release builds are
-//     CGO_ENABLED=0 (see code_match_nocgo.go).
+//   - CodeMatch: full tree-sitter grammars need cgo. Release builds are
+//     CGO_ENABLED=0 and provide Go-only structural search via go/ast
+//     (see code_match_nocgo.go); python/typescript/tsx queries there return
+//     the requires-cgo error below instead of pretending to search.
 const (
 	mediaBackendMissing    = "requires a host-wired media engine (tool.SetMediaEngine); release wiring needs -tags media_engine, REFLECT_MEDIA=1, and a published Relay facade (video generation is not wired)"
 	computerBackendMissing = "requires a host-wired computer backend (tool.SetComputerBackend); no production backend is wired in release builds"
-	codeMatchMissing       = "CodeMatch requires a cgo build (tree-sitter grammars are linked at compile time; release builds use CGO_ENABLED=0)"
+	codeMatchMissing       = "CodeMatch requires a cgo build for python/typescript/tsx tree-sitter grammars (linked at compile time; release builds use CGO_ENABLED=0, where Go structural search via go/ast is available but other languages are not)"
 )
 
 // BackendStatus reports whether one pluggable tool backend is wired and,
@@ -61,7 +63,7 @@ func ComputerBackendStatus() BackendStatus {
 // CodeMatchBackendStatus reports CodeMatch's availability in this build.
 func CodeMatchBackendStatus() BackendStatus {
 	if CodeMatchAvailable() {
-		return BackendStatus{Name: "code match", Wired: true, Detail: "available in this cgo build"}
+		return BackendStatus{Name: "code match", Wired: true, Detail: "available in this build (tree-sitter grammars in cgo builds; Go only via go/ast in pure-Go CGO_ENABLED=0 builds)"}
 	}
 	return BackendStatus{Name: "code match", Wired: false, Detail: "unwired — missing: " + codeMatchMissing}
 }

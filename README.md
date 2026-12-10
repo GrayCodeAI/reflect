@@ -343,7 +343,7 @@ Features adopted from open-source agent projects. All are off by default unless 
 | Tool-catalog shrink | `REFLECT_TOOL_SHRINK=1` | Compress the tool catalog sent on every request |
 | Compaction segments | `REFLECT_COMPACTION_SEGMENT_DETAIL=verbose\|balanced\|minimal\|none` | Persist verbatim compacted turns to disk |
 | Skill curator | `reflect skills curator status/run/pin/unpin/archive` + `REFLECT_SKILL_CURATOR=1` | Auto-archive cold agent-created skills (recoverable) |
-| Structural code match | `CodeMatch` tool | Tree-sitter query search over Go/Python/TS/TSX. **Unavailable in release builds** (they use `CGO_ENABLED=0`, and CodeMatch needs a cgo build); hidden from the default tool catalog when unavailable — see `reflect doctor` |
+| Structural code match | `CodeMatch` tool | Tree-sitter-style query search. cgo builds: Go/Python/TS/TSX grammars. Release builds (`CGO_ENABLED=0`): **Go files only** via a pure-Go `go/ast` subset (function/method/type/call patterns); python/typescript/tsx return a requires-cgo error — see `reflect doctor` and `docs/plans/top20-followup-codematch-go.md` |
 | Composable toolsets | `reflect toolset [name]` + `Toolset` tool | Named tool groups (research, dev, ops, full_stack) |
 | App verification | `AppVerify` tool | Boot-smoke check with readiness polling and evidence artifacts |
 | Media generation | `GenerateMedia` tool | Image/video generation with local persistence. **Unavailable in release builds unless a host wires a backend**: release wiring needs a `-tags media_engine` build, `REFLECT_MEDIA=1`, and a published Relay facade (video is not wired); hidden from the default tool catalog while unwired — see `reflect doctor`. Backend seam: `tool.SetMediaEngine` |

@@ -100,7 +100,7 @@ func codeMatchBackendStatusEntry() backendStatusEntry {
 	if tool.CodeMatchAvailable() {
 		entry.Wired = true
 		entry.Status = "wired"
-		entry.Detail = "available in this cgo build"
+		entry.Detail = "available in this build (cgo: tree-sitter go/python/typescript/tsx grammars; CGO_ENABLED=0: Go only via go/ast)"
 		return entry
 	}
 	entry.Status = "unwired"

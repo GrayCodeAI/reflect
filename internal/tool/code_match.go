@@ -10,11 +10,16 @@ import (
 )
 
 // CodeMatchTool performs structural, AST-level code search using tree-sitter
-// query patterns — the reflect counterpart to cocoindex-code's by-example
-// structural grep. Patterns are tree-sitter query S-expressions over the
-// language grammar, e.g. for Go:
+// -style query patterns — the reflect counterpart to cocoindex-code's
+// by-example structural grep. Patterns are query S-expressions, e.g. for Go:
 //
 //	(function_declaration name: (identifier) @name) @fn
+//
+// In cgo builds the patterns run over tree-sitter grammars for Go, Python,
+// TypeScript and TSX (code_match_cgo.go). In pure-Go (CGO_ENABLED=0) release
+// builds a documented subset of the same query shape runs over go/ast for
+// Go files only (code_match_nocgo.go, code_match_go_query.go); other
+// languages return a requires-cgo error instead of a silent empty result.
 //
 // Captures (@name) surface per match so callers extract identifiers without
 // regex fragility. Unlike Grep (textual), matches are syntax-aware: comments
@@ -37,7 +42,7 @@ func (CodeMatchTool) Description() string {
 	if !CodeMatchAvailable() {
 		return "Unavailable in this build: " + codeMatchMissing + ". Use Grep or CodeSearch for textual/structural search instead; run `reflect doctor` for backend status."
 	}
-	return `Structural code search with tree-sitter query patterns. Matches the AST, not text: comments/strings cannot false-positive. Pattern is a tree-sitter query S-expression; use @captures to extract parts. Examples - Go functions: "(function_declaration name: (identifier) @name) @fn" | Go calls of one function: "(call_expression function: (identifier) @callee) @call" | Python defs: "(function_definition name: (identifier) @name) @fn". Language auto-detects per file; restrict with language=go|python|typescript|tsx.`
+	return `Structural code search with tree-sitter-style query patterns. Matches the AST, not text: comments/strings cannot false-positive. Pattern is a query S-expression; use @captures to extract parts. Examples - Go functions: "(function_declaration name: (identifier) @name) @fn" | Go calls of one function: "(call_expression function: (identifier) @callee) @call" | Python defs (cgo builds): "(function_definition name: (identifier) @name) @fn". cgo builds search go/python/typescript/tsx grammars; pure-Go CGO_ENABLED=0 builds search Go files only via go/ast (function/method/type/call patterns) and return a requires-cgo error for other languages. Language auto-detects per file; restrict with language=go|python|typescript|tsx.`
 }
 
 // Schema returns the typed input schema. Parameters() delegates to it so the
@@ -46,9 +51,9 @@ func (CodeMatchTool) Schema() ToolSchema {
 	return ToolSchema{
 		Type: "object",
 		Properties: map[string]SchemaProperty{
-			"pattern":  {Type: "string", Description: "Tree-sitter query pattern (S-expression). Captures (@name) are returned per match."},
+			"pattern":  {Type: "string", Description: "Tree-sitter-style query pattern (S-expression). Captures (@name) are returned per match. Pure-Go builds support a documented Go subset (function_declaration, method_declaration, type_declaration/type_spec, call_expression, selector_expression, struct_type/interface_type); unsupported nodes/fields error instead of silently returning nothing."},
 			"path":     {Type: "string", Description: "Project directory (default: session working directory)."},
-			"language": {Type: "string", Enum: []interface{}{"go", "python", "typescript", "tsx"}, Description: "Restrict to one language (default: all supported)."},
+			"language": {Type: "string", Enum: []interface{}{"go", "python", "typescript", "tsx"}, Description: "Restrict to one language (default: all supported by this build; pure-Go CGO_ENABLED=0 builds support go only and error for python/typescript/tsx)."},
 			"limit":    {Type: "integer", Minimum: 1, Maximum: 200, Description: "Maximum matches total (default 30)."},
 		},
 		Required: []string{"pattern"},
