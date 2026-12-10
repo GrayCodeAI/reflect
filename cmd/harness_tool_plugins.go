@@ -158,7 +158,13 @@ func nativeToolPlugins() []nativeToolPlugin {
 		{tool: tool.CodeGraphTool{}},
 		{tool: tool.NilAwayTool{}},
 		{tool: tool.ReviveTool{}},
-		{tool: tool.MCPLanguageServerTool{}},
+		// MCPLSP delegates to the LSPTool backend (same manager wiring as
+		// LSPTool above); like LSPTool it is ungated — execution really
+		// happens (language server, else codegraph/linter fallbacks), and
+		// hover fails closed with the missing backend named.
+		{tool: tool.MCPLanguageServerTool{}, start: func(cwd string) tool.Tool {
+			return tool.MCPLanguageServerTool{Manager: lsp.NewManagerFromProject(cwd)}
+		}},
 		{tool: tool.SQLTool{}},
 		{tool: tool.JobsTool{}},
 	}

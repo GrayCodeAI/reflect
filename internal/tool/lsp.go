@@ -70,7 +70,13 @@ func (t LSPTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 	if err != nil {
 		return "", err
 	}
+	return t.run(ctx, p)
+}
 
+// run executes a decoded LSPInput. It is the backend MCPLSP delegates to
+// (see mcp_lsp.go): Execute is decode-only so other tools in this package
+// can map their own wire fields onto LSPInput and share this execution.
+func (t LSPTool) run(ctx context.Context, p LSPInput) (string, error) {
 	root := p.Root
 	if root == "" {
 		root = "."
@@ -96,6 +102,13 @@ func (t LSPTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 		return lspReferences(root, p.Path, p.Line, p.Symbol)
 	case "implementations":
 		return lspImplementations(root, p.Symbol)
+	case "symbols":
+		// Only executeLanguageServer (above) can back symbols, via
+		// DocumentSymbol; reaching here means no configured language
+		// server handled the file. Name that gap instead of falling
+		// through to "unknown LSP action" (symbols is internal to
+		// run — LSPTool's public schema does not advertise it).
+		return "", fmt.Errorf("symbols requires a configured language server for %s; no language server handled this file", p.Path)
 	case "rename", "prepare_rename":
 		// Unreachable (handled above), kept so reordering the dispatch cannot
 		// silently turn a rename into a codegraph lookup.
