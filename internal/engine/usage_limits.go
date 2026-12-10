@@ -1,9 +1,12 @@
 package engine
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -572,6 +575,13 @@ func DefaultQuotaPath() string {
 	return filepath.Join(storage.StateDir(), "usage_quotas.json")
 }
 
+// DefaultQuotaHistoryPath returns the default quota-history file
+// location: the sibling archive of expired quota buckets written next
+// to DefaultQuotaPath.
+func DefaultQuotaHistoryPath() string {
+	return DefaultQuotaPath() + "-history.jsonl"
+}
+
 // NewQuotaStore creates a store over the JSON file at path. A disabled
 // (all-zero) limit set records nothing and writes no file.
 func NewQuotaStore(path string, limits QuotaLimits) *QuotaStore {
@@ -687,10 +697,12 @@ func normalizeCounterLocked(c *quotaCounter, bucketKey string) {
 	}
 }
 
-// quotaHistoryRecord is one expired window bucket archived to the
+// QuotaHistoryRecord is one expired window bucket archived to the
 // sibling history file (<quota path>-history.jsonl) before pruning, so
-// per-window totals survive rotation instead of being discarded.
-type quotaHistoryRecord struct {
+// per-window totals survive rotation instead of being discarded. It is
+// the on-disk JSONL shape written by QuotaStore and read back (read-only)
+// by ReadQuotaHistory.
+type QuotaHistoryRecord struct {
 	Scope       string   `json:"scope"`        // "project" or "agent"
 	Key         string   `json:"key"`          // project path or agent type
 	BucketStart int64    `json:"bucket_start"` // bucket-start Unix nanos (UTC); key of the pruned bucket
@@ -698,6 +710,15 @@ type quotaHistoryRecord struct {
 	CostUSD     float64  `json:"cost_usd"`
 	Requests    int      `json:"requests"`
 	AlertsFired []string `json:"alerts_fired"` // sorted alert keys that fired in the bucket
+}
+
+// quotaHistoryRecord is the pre-export internal name for
+// QuotaHistoryRecord (writer code and existing tests use it).
+type quotaHistoryRecord = QuotaHistoryRecord
+
+// BucketStartTime returns the bucket start as a UTC time.
+func (r QuotaHistoryRecord) BucketStartTime() time.Time {
+	return time.Unix(0, r.BucketStart).UTC()
 }
 
 // quotaHistoryPath returns the sibling history file path, or "" for
@@ -763,8 +784,9 @@ func (q *QuotaStore) pruneExpiredLocked(scope, key string, c *quotaCounter, keep
 }
 
 // appendQuotaHistoryLocked appends one bounded JSONL write (all lines in
-// a single Write call, O_APPEND, never read back) to the history file.
-// The caller handles failure as non-fatal.
+// a single Write call, O_APPEND) to the history file. The history file
+// is read back read-only only via ReadQuotaHistory; the writer never
+// reads it. The caller handles failure as non-fatal.
 func (q *QuotaStore) appendQuotaHistoryLocked(records []quotaHistoryRecord) error {
 	path := q.quotaHistoryPath()
 	if path == "" {
@@ -795,6 +817,128 @@ func (q *QuotaStore) appendQuotaHistoryLocked(records []quotaHistoryRecord) erro
 		return fmt.Errorf("quota history: write: %w", err)
 	}
 	return nil
+}
+
+// Bounds for quota-history readback, mirroring the classifier-audit
+// history bounds: a non-positive limit means the default, oversized
+// requests are capped so a huge history file cannot flood a caller.
+const (
+	DefaultQuotaHistoryLimit = 50
+	MaxQuotaHistoryLimit     = 500
+
+	// maxQuotaHistoryLineBytes caps one JSONL line held in memory;
+	// longer lines are drained and skipped as malformed. Real
+	// records are well under 1 KiB.
+	maxQuotaHistoryLineBytes = 64 * 1024
+)
+
+// boundQuotaHistoryLimit resolves a requested history bound.
+func boundQuotaHistoryLimit(limit int) int {
+	if limit <= 0 {
+		return DefaultQuotaHistoryLimit
+	}
+	if limit > MaxQuotaHistoryLimit {
+		return MaxQuotaHistoryLimit
+	}
+	return limit
+}
+
+// validQuotaHistoryRecord reports whether a parsed line is a record
+// the writer could have archived: a known scope, a non-empty key, a
+// positive bucket start (the cumulative "0" bucket never archives),
+// and non-negative counters. Anything else is malformed and skipped.
+func validQuotaHistoryRecord(rec QuotaHistoryRecord) bool {
+	if rec.Scope != "project" && rec.Scope != "agent" {
+		return false
+	}
+	if rec.Key == "" || rec.BucketStart <= 0 {
+		return false
+	}
+	if rec.Tokens < 0 || rec.Requests < 0 || rec.CostUSD < 0 {
+		return false
+	}
+	return true
+}
+
+// readQuotaHistoryLine reads one line (without its trailing newline)
+// from r. A line longer than maxQuotaHistoryLineBytes is drained and
+// reported oversize so the caller can skip it without losing the
+// following lines. err is io.EOF when the line ended at EOF (the
+// returned line may still hold the final unterminated line's bytes).
+func readQuotaHistoryLine(r *bufio.Reader) (line []byte, oversize bool, err error) {
+	var buf []byte
+	for {
+		frag, rerr := r.ReadSlice('\n')
+		if len(frag) > 0 && !oversize {
+			if len(buf)+len(frag) > maxQuotaHistoryLineBytes {
+				oversize = true
+				buf = nil
+			} else {
+				buf = append(buf, frag...)
+			}
+		}
+		switch {
+		case rerr == nil:
+			return bytes.TrimRight(buf, "\r\n"), oversize, nil
+		case errors.Is(rerr, bufio.ErrBufferFull):
+			continue
+		case errors.Is(rerr, io.EOF):
+			return bytes.TrimRight(buf, "\r\n"), oversize, io.EOF
+		default:
+			return buf, oversize, rerr
+		}
+	}
+}
+
+// ReadQuotaHistory reads the quota-history JSONL file at path and
+// returns the most recent valid records in file (archive) order,
+// bounded by limit (see boundQuotaHistoryLimit for the default/cap).
+// Blank lines, oversize lines, malformed JSON, and structurally
+// invalid records are skipped, never surfaced. A missing file (or an
+// empty path, as for in-memory stores) is empty history, not an
+// error: it returns (nil, nil). Reads never write, rotate, or prune
+// anything. A mid-read failure returns the records parsed so far
+// alongside the error.
+func ReadQuotaHistory(path string, limit int) ([]QuotaHistoryRecord, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, nil
+	}
+	limit = boundQuotaHistoryLimit(limit)
+	f, err := os.Open(path) // #nosec G304 -- path is the host-configured history file (state dir by default), read-only here
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("quota history: read %s: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	var out []QuotaHistoryRecord
+	reader := bufio.NewReaderSize(f, 32*1024)
+	for {
+		line, oversize, rerr := readQuotaHistoryLine(reader)
+		if !oversize && len(bytes.TrimSpace(line)) > 0 {
+			var rec QuotaHistoryRecord
+			if jsonErr := json.Unmarshal(line, &rec); jsonErr == nil && validQuotaHistoryRecord(rec) {
+				if rec.AlertsFired == nil {
+					rec.AlertsFired = []string{}
+				}
+				if len(out) < limit {
+					out = append(out, rec)
+				} else {
+					copy(out, out[1:])
+					out[len(out)-1] = rec
+				}
+			}
+		}
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			return out, fmt.Errorf("quota history: read %s: %w", path, rerr)
+		}
+	}
+	return out, nil
 }
 
 // bucketLocked returns the counter's bucket for bucketKey, creating it

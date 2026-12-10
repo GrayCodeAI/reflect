@@ -261,6 +261,12 @@ type ChatResponse struct {
 	TokensOut  int    `json:"tokens_out"`
 	TurnsTaken int    `json:"turns_taken"`
 	Duration   string `json:"duration"`
+	// DroppedQueuedPrompts and Notice surface the queued-prompt
+	// cap-drop notice (see streamWithQueuedTurns) in response
+	// metadata. Both are omitted when nothing was dropped, so an
+	// under-cap response is unchanged.
+	DroppedQueuedPrompts int    `json:"dropped_queued_prompts,omitempty"`
+	Notice               string `json:"notice,omitempty"`
 }
 
 // Session tracks an active daemon session.
@@ -1094,8 +1100,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 // one /v1/chat request auto-delivers after its primary generation. The cap
 // bounds how long a chat response can be extended by producers queueing
 // prompts during the run; prompts still queued at the cap are dropped with
-// the per-request session (logged) rather than extending the response
-// indefinitely.
+// the per-request session (logged, and notified to the chat client via
+// one "notice" StreamEvent carrying only the dropped count) rather than
+// extending the response indefinitely.
 const maxQueuedTurnsPerRequest = 8
 
 // streamWithQueuedTurns merges successive generations into one event
@@ -1111,9 +1118,13 @@ const maxQueuedTurnsPerRequest = 8
 // context is cancelled, when any run emits an error event, when the
 // per-request cap trips, or in legacy REFLECT_QUEUE_MODES=0 mode (typed
 // lanes off; the producers reject queueing there, and the engine loop's
-// legacy drain-all already handled steering copies mid-run). The live
-// session registration is dropped when the merged channel closes, so a
-// producer racing the response tail gets the same 404 as steer parity.
+// legacy drain-all already handled steering copies mid-run). When the
+// cap trips, one ctx-aware "notice" event (dropped count only, no
+// prompt content) is emitted before returning, so the chat client
+// learns its queued prompts were discarded instead of only seeing a
+// server log line. The live session registration is dropped when the
+// merged channel closes, so a producer racing the response tail gets
+// the same 404 as steer parity.
 func (s *Server) streamWithQueuedTurns(ctx context.Context, sessionID string, sess *engine.Session, first <-chan engine.StreamEvent) <-chan engine.StreamEvent {
 	out := make(chan engine.StreamEvent, 64)
 	go func() {
@@ -1151,14 +1162,32 @@ func (s *Server) streamWithQueuedTurns(ctx context.Context, sessionID string, se
 			if len(batch) == 0 {
 				return
 			}
-			for _, text := range batch {
-				text = strings.TrimSpace(text)
+			for i, rawText := range batch {
+				text := strings.TrimSpace(rawText)
 				if text == "" {
 					continue
 				}
 				if delivered >= maxQueuedTurnsPerRequest {
+					// Count every prompt dropped at the cap: the
+					// non-empty remainder of this drained batch,
+					// plus anything queued in the lanes while the
+					// delivered turns ran (drained here — those
+					// prompts are dropped with the session either
+					// way). Count only; never prompt content.
+					dropped := countNonEmptyQueuedPrompts(batch[i:]) +
+						drainRemainingQueuedPromptCount(sess)
 					slog.Warn("queued-turn cap reached; remaining queued prompts dropped with session",
-						"session_id", sessionID, "delivered", delivered)
+						"session_id", sessionID, "delivered", delivered, "dropped", dropped)
+					if dropped > 0 {
+						select {
+						case out <- engine.StreamEvent{
+							Type:                 "notice",
+							Content:              fmt.Sprintf("queued-prompt cap reached: dropped %d queued prompt(s) (per-request cap %d)", dropped, maxQueuedTurnsPerRequest),
+							DroppedQueuedPrompts: dropped,
+						}:
+						case <-ctx.Done():
+						}
+					}
 					return
 				}
 				if ctx.Err() != nil {
@@ -1187,6 +1216,39 @@ func (s *Server) streamWithQueuedTurns(ctx context.Context, sessionID string, se
 	return out
 }
 
+// countNonEmptyQueuedPrompts counts the prompts a drain would
+// deliver: whitespace-only entries are skipped by the delivery loop,
+// so they never count as dropped.
+func countNonEmptyQueuedPrompts(texts []string) int {
+	n := 0
+	for _, text := range texts {
+		if strings.TrimSpace(text) != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// drainRemainingQueuedPromptCount drains both run-end lanes (the
+// same authoritative follow-up + enqueue drains the delivery loop
+// uses) and returns how many deliverable prompts they held. Used at
+// the queued-turn cap so the drop notice counts prompts queued while
+// the delivered turns ran, not just the current batch remainder.
+func drainRemainingQueuedPromptCount(sess *engine.Session) int {
+	if sess == nil {
+		return 0
+	}
+	n := countNonEmptyQueuedPrompts(sess.DrainFollowUps())
+	if pq := sess.PromptQueue(); pq != nil {
+		for _, p := range pq.DrainMode(engine.QueueEnqueue) {
+			if strings.TrimSpace(p.Text) != "" {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 // streamSSE writes a streaming response as SSE events, observing client
 // disconnect via r.Context().Done() so the handler does not keep pushing
 // events to a dead connection.
@@ -1201,6 +1263,7 @@ func streamSSE(s *Server, w http.ResponseWriter, r *http.Request, events <-chan 
 	rc := http.NewResponseController(w)
 	var totalIn, totalOut, turns int
 	var streamErr string
+	var droppedQueued int
 	var lastBrowserStatus string
 
 	for {
@@ -1234,12 +1297,16 @@ func streamSSE(s *Server, w http.ResponseWriter, r *http.Request, events <-chan 
 					}
 					return
 				}
-				doneData, _ := json.Marshal(map[string]interface{}{
+				donePayload := map[string]interface{}{
 					"session_id":  sessionID,
 					"tokens_in":   totalIn,
 					"tokens_out":  totalOut,
 					"turns_taken": turns,
-				})
+				}
+				if droppedQueued > 0 {
+					donePayload["dropped_queued_prompts"] = droppedQueued
+				}
+				doneData, _ := json.Marshal(donePayload)
 				if writeSSE(w, rc, "event: done\ndata: %s\n\n", doneData) {
 					flushSSE(flusher)
 				}
@@ -1273,6 +1340,20 @@ func streamSSE(s *Server, w http.ResponseWriter, r *http.Request, events <-chan 
 					totalIn += ev.Usage.PromptTokens
 					totalOut += ev.Usage.CompletionTokens
 					turns++
+				}
+			case "notice":
+				// Queued-prompt cap drop: the delivered turns
+				// succeeded, so this is not an error — write one
+				// framed notice event (single-line JSON data) and
+				// let the terminal done frame follow as usual.
+				droppedQueued += ev.DroppedQueuedPrompts
+				payload, mErr := json.Marshal(map[string]any{
+					"dropped_queued_prompts": ev.DroppedQueuedPrompts,
+					"message":                ev.Content,
+				})
+				if mErr != nil || !writeSSE(w, rc, "event: notice\ndata: %s\n\n", payload) {
+					s.abortStreamedSession(sessionID)
+					return
 				}
 			case "error":
 				if streamErr == "" {
@@ -1324,6 +1405,8 @@ func writeJSONResponse(s *Server, w http.ResponseWriter, events <-chan engine.St
 	var response strings.Builder
 	var totalIn, totalOut, turns int
 	var streamErr string
+	var droppedQueued int
+	var notice string
 
 	for ev := range events {
 		switch ev.Type {
@@ -1334,6 +1417,14 @@ func writeJSONResponse(s *Server, w http.ResponseWriter, events <-chan engine.St
 				totalIn += ev.Usage.PromptTokens
 				totalOut += ev.Usage.CompletionTokens
 				turns++
+			}
+		case "notice":
+			// Queued-prompt cap drop: surface in response
+			// metadata below; the delivered response itself
+			// stays a success (never folded into streamErr).
+			droppedQueued += ev.DroppedQueuedPrompts
+			if ev.Content != "" {
+				notice = ev.Content
 			}
 		case "error":
 			if streamErr == "" {
@@ -1359,12 +1450,14 @@ func writeJSONResponse(s *Server, w http.ResponseWriter, events <-chan engine.St
 	}
 
 	writeJSON(w, http.StatusOK, ChatResponse{
-		SessionID:  sessionID,
-		Response:   response.String(),
-		TokensIn:   totalIn,
-		TokensOut:  totalOut,
-		TurnsTaken: turns,
-		Duration:   time.Since(start).Round(time.Millisecond).String(),
+		SessionID:            sessionID,
+		Response:             response.String(),
+		TokensIn:             totalIn,
+		TokensOut:            totalOut,
+		TurnsTaken:           turns,
+		Duration:             time.Since(start).Round(time.Millisecond).String(),
+		DroppedQueuedPrompts: droppedQueued,
+		Notice:               notice,
 	})
 }
 
