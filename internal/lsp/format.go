@@ -87,7 +87,7 @@ func (m *LSPManager) FormatFile(ctx context.Context, filePath string) (bool, err
 		if err != nil {
 			return err
 		}
-		out, err := ApplyTextEdits(content, edits)
+		out, err := ApplyTextEditsWithEncoding(content, edits, client.PositionEncoding())
 		if err != nil {
 			return err
 		}
@@ -114,12 +114,20 @@ func (m *LSPManager) FormatFile(ctx context.Context, filePath string) (bool, err
 	return true, nil
 }
 
-// ApplyTextEdits applies LSP text edits to content. Edits are applied in
-// reverse document order so earlier offsets stay valid. Character offsets
-// are treated as rune indices (exact for ASCII/BMP text); any edit outside
-// the document is rejected rather than partially applied. CRLF content is
+// ApplyTextEdits applies LSP text edits to content, interpreting
+// Character offsets as UTF-16 code units — the LSP spec default and
+// the only encoding this client offers in `initialize` (see
+// OfferedPositionEncodings). Edits are applied in reverse document
+// order so earlier offsets stay valid; any edit outside the document
+// is rejected rather than partially applied. CRLF content is
 // normalised to LF for application and restored afterwards.
 func ApplyTextEdits(content string, edits []TextEdit) (string, error) {
+	return ApplyTextEditsWithEncoding(content, edits, PositionEncodingUTF16)
+}
+
+// ApplyTextEditsWithEncoding is ApplyTextEdits for a specific negotiated
+// position encoding (see ColumnToByteOffset).
+func ApplyTextEditsWithEncoding(content string, edits []TextEdit, enc PositionEncoding) (string, error) {
 	if len(edits) == 0 {
 		return content, nil
 	}
@@ -140,11 +148,11 @@ func ApplyTextEdits(content string, edits []TextEdit) (string, error) {
 	})
 
 	for _, e := range sorted {
-		start, err := positionOffset(lines, e.Range.Start)
+		start, err := positionOffset(lines, e.Range.Start, enc)
 		if err != nil {
 			return "", err
 		}
-		end, err := positionOffset(lines, e.Range.End)
+		end, err := positionOffset(lines, e.Range.End, enc)
 		if err != nil {
 			return "", err
 		}
@@ -174,19 +182,20 @@ func ApplyTextEdits(content string, edits []TextEdit) (string, error) {
 }
 
 // positionOffset converts an LSP position to a byte offset into the
-// LF-joined document. Character is a rune index within the line.
-func positionOffset(lines []string, pos Position) (int, error) {
+// LF-joined document. Character is counted in the negotiated position
+// encoding (UTF-16 by default; astral-plane runes count as two units).
+func positionOffset(lines []string, pos Position, enc PositionEncoding) (int, error) {
 	if pos.Line < 0 || pos.Line >= len(lines) {
 		return 0, fmt.Errorf("lsp: edit line %d out of range (document has %d lines)", pos.Line, len(lines))
 	}
-	lineRunes := []rune(lines[pos.Line])
-	if pos.Character < 0 || pos.Character > len(lineRunes) {
-		return 0, fmt.Errorf("lsp: edit character %d out of range on line %d", pos.Character, pos.Line)
+	colOff, err := ColumnToByteOffset(lines[pos.Line], pos.Character, enc)
+	if err != nil {
+		return 0, fmt.Errorf("lsp: edit character %d out of range on line %d: %w", pos.Character, pos.Line, err)
 	}
 	off := 0
 	for i := 0; i < pos.Line; i++ {
 		off += len(lines[i]) + 1 // +1 for '\n'
 	}
-	off += len(string(lineRunes[:pos.Character]))
+	off += colOff
 	return off, nil
 }

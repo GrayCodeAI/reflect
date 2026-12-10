@@ -86,6 +86,48 @@ type LSPClient struct {
 	pending  map[interface{}]chan json.RawMessage
 	closed   atomic.Bool
 	language string
+	// positionEncoding is the encoding negotiated at initialize time
+	// (UTF-16 unless the server declares an offered encoding). The zero
+	// value is treated as UTF-16 by PositionEncoding.
+	positionEncoding PositionEncoding
+}
+
+// PositionEncoding returns the position encoding negotiated with this
+// server. Clients that never completed negotiation (zero value, or a
+// server that ignored the capability) report the spec default, UTF-16.
+func (c *LSPClient) PositionEncoding() PositionEncoding {
+	if c == nil {
+		return PositionEncodingUTF16
+	}
+	return NormalizePositionEncoding(c.positionEncoding)
+}
+
+// initializeParams builds the `initialize` request params, including
+// the offered position encodings (UTF-16 only; see
+// OfferedPositionEncodings). Extracted so the wire offer is
+// unit-testable without spawning a server.
+func initializeParams() map[string]interface{} {
+	offered := OfferedPositionEncodings()
+	encodings := make([]string, len(offered))
+	for i, enc := range offered {
+		encodings[i] = string(enc)
+	}
+	return map[string]interface{}{
+		"processId": nil,
+		"capabilities": map[string]interface{}{
+			"general": map[string]interface{}{
+				"positionEncodings": encodings,
+			},
+			"textDocument": map[string]interface{}{
+				"definition":         map[string]interface{}{"dynamicRegistration": false},
+				"references":         map[string]interface{}{"dynamicRegistration": false},
+				"documentSymbol":     map[string]interface{}{"dynamicRegistration": false},
+				"rename":             map[string]interface{}{"dynamicRegistration": false, "prepareSupport": true},
+				"formatting":         map[string]interface{}{"dynamicRegistration": false},
+				"publishDiagnostics": map[string]interface{}{"relatedInformation": false},
+			},
+		},
+	}
 }
 
 // NewLSPClient starts a language server subprocess and initializes the LSP protocol.
@@ -122,23 +164,12 @@ func NewLSPClient(ctx context.Context, lang string, cfg ServerConfig) (*LSPClien
 	initCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	_, err = c.call(initCtx, "initialize", map[string]interface{}{
-		"processId": nil,
-		"capabilities": map[string]interface{}{
-			"textDocument": map[string]interface{}{
-				"definition":         map[string]interface{}{"dynamicRegistration": false},
-				"references":         map[string]interface{}{"dynamicRegistration": false},
-				"documentSymbol":     map[string]interface{}{"dynamicRegistration": false},
-				"rename":             map[string]interface{}{"dynamicRegistration": false, "prepareSupport": true},
-				"formatting":         map[string]interface{}{"dynamicRegistration": false},
-				"publishDiagnostics": map[string]interface{}{"relatedInformation": false},
-			},
-		},
-	})
+	initResult, err := c.call(initCtx, "initialize", initializeParams())
 	if err != nil {
 		_ = KillProcessTree(cmd)
 		return nil, fmt.Errorf("lsp: initialize %s: %w", lang, err)
 	}
+	c.positionEncoding = positionEncodingFromInitializeResult(initResult)
 
 	// Send initialized notification
 	_ = c.notify("initialized", map[string]interface{}{})

@@ -109,13 +109,16 @@ func BuildDeferredContextWithDirs(addDirs []string) string {
 	// paths:-scoped instruction file is kept out of the startup prompt
 	// and delivered on demand (HierarchyForPath) when a matching file
 	// is accessed. Unscoped files load exactly as P0-2 merged them.
-	if formatted := FormatInstructions(excludePathScopedInstructions(LoadInstructionFilesFrom(cwd))); formatted != "" {
+	// P1-3 hook: unscoped .reflect/rules/*.md load at startup; scoped rules
+	// load on demand via the Read-tool hierarchy hook. Both come from
+	// LoadInstructionInventory — the same classification the /context
+	// inspector renders — so prompt and inspector cannot drift.
+	inventory := LoadInstructionInventory(cwd)
+	if formatted := FormatInstructions(inventory.Startup); formatted != "" {
 		parts = append(parts, formatted)
 	}
-	// P1-3 hook: unscoped .reflect/rules/*.md load at startup; scoped rules
-	// load on demand via the Read-tool hierarchy hook.
-	if rules := GlobalRules(cwd, HierarchyOptions{}); rules.Text != "" {
-		parts = append(parts, rules.Text)
+	if inventory.GlobalRules.Text != "" {
+		parts = append(parts, inventory.GlobalRules.Text)
 	}
 	parts = append(parts, loadCrossAgentInstructions(cwd)...)
 	for _, dir := range extras {

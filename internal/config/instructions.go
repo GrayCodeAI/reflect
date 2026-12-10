@@ -43,6 +43,12 @@ type LoadedInstruction struct {
 	// unifies the P0-2 loader type with the P1-3 hierarchy type (both
 	// were named LoadedInstruction on their branches).
 	Kind string
+	// Paths holds the `paths:` globs when the file is paths-scoped
+	// (a .reflect/rules file or a scoped instruction file deferred to
+	// on-demand delivery). It is empty for unscoped files. Set by the
+	// hierarchy loader and the instruction inventory (inspector.go);
+	// the primary loader leaves it empty.
+	Paths []string
 }
 
 type instructionLoadOptions struct {
@@ -346,23 +352,34 @@ func FormatInstructionInspector(files []LoadedInstruction) string {
 	}
 	lines := []string{fmt.Sprintf("Loaded instruction files (%d):", len(files))}
 	for _, f := range files {
-		var flags []string
-		if f.User {
-			flags = append(flags, "user")
-		}
-		switch {
-		case f.Dropped:
-			flags = append(flags, "dropped: 32KiB total cap")
-		case f.Truncated:
-			flags = append(flags, "truncated")
-		}
-		line := fmt.Sprintf("- %s (%d bytes)", f.Path, f.Bytes)
-		if len(flags) > 0 {
-			line += " [" + strings.Join(flags, ", ") + "]"
-		}
-		lines = append(lines, line)
+		lines = append(lines, instructionInspectorLine(f.Path, f.Bytes, loadedInstructionFlags(f)))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// loadedInstructionFlags renders the user/truncated/dropped flags for
+// one loaded instruction file, in inspector order.
+func loadedInstructionFlags(f LoadedInstruction) []string {
+	var flags []string
+	if f.User {
+		flags = append(flags, "user")
+	}
+	switch {
+	case f.Dropped:
+		flags = append(flags, "dropped: 32KiB total cap")
+	case f.Truncated:
+		flags = append(flags, "truncated")
+	}
+	return flags
+}
+
+// instructionInspectorLine renders one `- path (n bytes) [flags]` line.
+func instructionInspectorLine(path string, bytes int, flags []string) string {
+	line := fmt.Sprintf("- %s (%d bytes)", path, bytes)
+	if len(flags) > 0 {
+		line += " [" + strings.Join(flags, ", ") + "]"
+	}
+	return line
 }
 
 // mergedLegacyContent renders files for the legacy LoadAgentsMD[From] API:

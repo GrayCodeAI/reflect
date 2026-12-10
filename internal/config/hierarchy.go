@@ -295,7 +295,7 @@ func prepareHierarchyFile(rf ruleFile, root string, opts HierarchyOptions) (Load
 		kind = "rule"
 	}
 	expanded := expandHierarchyImports(content, filepath.Dir(rf.path), root, opts.ApproveExternalImport, 0, map[string]bool{}, &warnings)
-	return LoadedInstruction{Path: rf.path, Kind: kind, Content: expanded}, warnings
+	return LoadedInstruction{Path: rf.path, Kind: kind, Content: expanded, Paths: append([]string(nil), rf.patterns...)}, warnings
 }
 
 // --- frontmatter ----------------------------------------------------------
