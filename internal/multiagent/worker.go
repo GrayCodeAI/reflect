@@ -41,13 +41,49 @@ func (cfg Config) newWorkerSession(ctx context.Context, provider, model, prompt,
 	sess.SetAllowedDirs([]string{workDir})
 	// P1-11/G17: draw the per-worker budget from the mission's UsageLimits
 	// settings (mapped into Config by the cmd layer). No-op when unset.
-	if cfg.PerWorkerMaxSteps > 0 || cfg.PerWorkerTokenBudget > 0 {
-		_ = sess.SetUsageLimits(engine.UsageLimits{
-			MaxSteps:    cfg.PerWorkerMaxSteps,
-			TokenBudget: cfg.PerWorkerTokenBudget,
-		})
+	// The hard axes (steps/tokens) are unchanged; the quota axes join
+	// them so a quota-only config also installs the persisted quota
+	// store on worker sessions. Workers charge quotas to the canonical
+	// project key (see workerUsageAttribution), not this workDir.
+	limits := engine.UsageLimits{
+		MaxSteps:            cfg.PerWorkerMaxSteps,
+		TokenBudget:         cfg.PerWorkerTokenBudget,
+		ProjectTokenQuota:   cfg.PerWorkerProjectTokenQuota,
+		ProjectCostQuotaUSD: cfg.PerWorkerProjectCostQuotaUSD,
+		AgentTokenQuota:     cfg.PerWorkerAgentTokenQuota,
+		AgentCostQuotaUSD:   cfg.PerWorkerAgentCostQuotaUSD,
+		QuotaWindow:         cfg.PerWorkerQuotaWindow,
+		QuotaPath:           cfg.QuotaPath,
+	}
+	if limits.HardEnabled() || limits.QuotaEnabled() {
+		_ = sess.SetUsageLimits(limits)
 	}
 	return sess, nil
+}
+
+// canonicalQuotaProjectKey resolves the mission's canonical per-project
+// quota key: an explicit QuotaProjectKey override wins, otherwise the
+// source repo root (RepoDir) canonicalised. Empty when the config carries
+// neither (configs built outside the cmd mission path), in which case
+// sessions fall back to WorkingDir()-keying as before.
+func (cfg Config) canonicalQuotaProjectKey() string {
+	if key := strings.TrimSpace(cfg.QuotaProjectKey); key != "" {
+		return engine.CanonicalQuotaProjectKey(key)
+	}
+	return engine.CanonicalQuotaProjectKey(cfg.RepoDir)
+}
+
+// workerUsageAttribution builds the usage attribution stamped on a worker
+// or validator session: the canonical project quota key charges the
+// source repo regardless of the ephemeral worktree the session runs in,
+// while WorktreePath travels as secondary ledger metadata only.
+func workerUsageAttribution(cfg Config, subagentID, workDir string) engine.UsageAttribution {
+	return engine.UsageAttribution{
+		SubagentID:      subagentID,
+		MissionID:       cfg.MissionID,
+		QuotaProjectKey: cfg.canonicalQuotaProjectKey(),
+		WorktreePath:    workDir,
+	}
 }
 
 // EngineWorker returns a WorkerFunc that runs an actual engine session
@@ -103,11 +139,9 @@ func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
 			return nil, err
 		}
 		// Attribute this worker's usage-ledger records to the mission and
-		// feature (per-helper cost reporting).
-		sess.SetUsageAttribution(engine.UsageAttribution{
-			SubagentID: "worker:" + feature.ID,
-			MissionID:  cfg.MissionID,
-		})
+		// feature (per-helper cost reporting), charging quotas to the
+		// canonical project key rather than the ephemeral worktree.
+		sess.SetUsageAttribution(workerUsageAttribution(cfg, "worker:"+feature.ID, wtPath))
 
 		// Configure for autonomous operation
 		level := safety.AutonomyLevel(cfg.AutonomyLevel)
@@ -299,11 +333,9 @@ func ReadOnlyValidationWorker(provider, model, systemPrompt string) WorkerFunc {
 			return nil, err
 		}
 		// Attribute the read-only validator's usage-ledger records to the
-		// mission and feature (per-helper cost reporting).
-		sess.SetUsageAttribution(engine.UsageAttribution{
-			SubagentID: "validator:" + feature.ID,
-			MissionID:  cfg.MissionID,
-		})
+		// mission and feature (per-helper cost reporting), charging quotas
+		// to the canonical project key rather than the ephemeral worktree.
+		sess.SetUsageAttribution(workerUsageAttribution(cfg, "validator:"+feature.ID, wtPath))
 
 		level := safety.AutonomyLevel(cfg.AutonomyLevel)
 		if level < safety.AutonomyFull {

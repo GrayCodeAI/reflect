@@ -224,6 +224,56 @@ func (m *chatModel) drainFollowUpsAtRunEnd() {
 	}
 }
 
+// queueFollowUpText is the TUI follow-up producer (G09): it queues content
+// for delivery after the current run via Session.FollowUp, so the existing
+// run-end drain (drainFollowUpsAtRunEnd) delivers it exactly once as the
+// next turn. It never splices mid-run and never steers. Callers own the
+// idle case (no run active → submit as a normal prompt; queueing a
+// follow-up with no run in flight would strand it until a future run ends).
+//
+// REFLECT_QUEUE_MODES=0 (legacy): typed lanes are off and the engine loop
+// drain-alls the steering queue between batches, so Session.FollowUp would
+// splice the text mid-run and strand its PromptQueue copy. Legacy mode
+// therefore enqueues on the deferred messageQueue instead, which the
+// stream-done path still delivers as the next turn exactly once; legacy
+// reports true so the caller can explain the mode in its status line.
+// A nil session takes the same deferred fallback (legacy=false).
+func (m *chatModel) queueFollowUpText(content string) (queued bool, legacy bool) {
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return false, false
+	}
+	if m.session == nil {
+		m.enqueueMessage(content)
+		return true, false
+	}
+	if !engine.QueueModesEnabled() {
+		m.enqueueMessage(content)
+		return true, true
+	}
+	// FollowUp records on the PromptQueue and the steering queue; if a
+	// bare session exposes neither, fall back to the deferred queue
+	// rather than claiming queued while dropping the text.
+	var sq *streaming.SteeringQueue
+	if p := m.session.Persistence(); p != nil {
+		sq = p.Steering()
+	}
+	if m.session.PromptQueue() == nil && sq == nil {
+		m.enqueueMessage(content)
+		return true, false
+	}
+	m.session.FollowUp(content)
+	return true, false
+}
+
+// followUpStatusMessage renders the status line for a queued follow-up.
+func followUpStatusMessage(content string, legacy bool) string {
+	if legacy {
+		return fmt.Sprintf("%s Follow-up queued (legacy queue modes, REFLECT_QUEUE_MODES=0): runs as the next turn after this run, not spliced mid-run: %s", icons.Mail(), content)
+	}
+	return fmt.Sprintf("%s Follow-up queued for after this run: %s", icons.Mail(), content)
+}
+
 // drainPersistedPromptQueue feeds persisted /prompt-queue items into the live
 // steering queue as a run starts. This is the persisted queue's consumer:
 // prompts queued while idle splice into the next generation between tool

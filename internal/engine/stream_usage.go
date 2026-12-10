@@ -115,6 +115,8 @@ func (s *Session) recordStreamUsage(ch chan<- StreamEvent, providerUsage *types.
 			TaskType:     taskType,
 			SubagentID:   attrib.SubagentID,
 			MissionID:    attrib.MissionID,
+			ProjectKey:   attrib.QuotaProjectKey,
+			WorktreePath: attrib.WorktreePath,
 		})
 	}
 
@@ -123,9 +125,16 @@ func (s *Session) recordStreamUsage(ch chan<- StreamEvent, providerUsage *types.
 	// UsageAttribution when present). Threshold crossings alert locally —
 	// stderr (slog) + TUI content event + security-log entry — with no
 	// network delivery by default. No-op unless quotas are configured.
+	// The project key is the attribution's canonical QuotaProjectKey when
+	// set (mission workers: the source repo, not their ephemeral
+	// worktree, so spend accrues to the real project); otherwise the
+	// session WorkingDir() as before.
 	if store := s.quotaStoreIfSet(); store != nil {
 		attrib := s.usageAttribution()
-		projectPath := s.WorkingDir()
+		projectPath := attrib.QuotaProjectKey
+		if projectPath == "" {
+			projectPath = s.WorkingDir()
+		}
 		if alerts, qerr := store.Record(projectPath, attrib.SubagentID, prompt+completion, requestCost); qerr != nil {
 			slog.Warn("usage quota record failed", "error", qerr)
 		} else {

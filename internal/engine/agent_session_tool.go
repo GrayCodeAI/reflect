@@ -219,9 +219,15 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 	}
 	// Attribute the child's usage-ledger records to this helper identity
 	// (per-helper cost reporting); the mission id was inherited in SubSession.
+	// The canonical quota project key propagates too (the spawn site may
+	// move the child into an isolated worktree, where WorkingDir()-keying
+	// would fragment the parent project's quota). WorktreePath is not
+	// propagated: the child's worktree differs from the parent's.
+	parentAttrib := s.usageAttribution()
 	sub.SetUsageAttribution(UsageAttribution{
-		SubagentID: string(norm.SubagentType),
-		MissionID:  s.usageAttribution().MissionID,
+		SubagentID:      string(norm.SubagentType),
+		MissionID:       parentAttrib.MissionID,
+		QuotaProjectKey: parentAttrib.QuotaProjectKey,
 	})
 	sub.PermSvc().SetPermissionFn(s.PermSvc().PermissionFn())
 	// Explore/plan: hard read-only bash allowlist (in addition to tool filter).

@@ -62,7 +62,25 @@ type Config struct {
 	// 0 = unlimited. Wall-clock per worker remains PerWorkerTimeout.
 	PerWorkerMaxSteps    int `json:"per_worker_max_steps,omitempty"`
 	PerWorkerTokenBudget int `json:"per_worker_token_budget,omitempty"`
-	MaxRetriesPerFeat    int `json:"max_retries_per_feat,omitempty"`
+	// Per-worker project/agent quota axes + window (soft ceilings over
+	// persisted counters, mapped by the cmd layer alongside the hard axes
+	// above). Workers charge the canonical QuotaProjectKey — the source
+	// repo (RepoDir), never their ephemeral worktree — so project spend
+	// accrues across features and retries. 0/unset = no quota tracking;
+	// a window alone enables nothing (engine QuotaEnabled gate).
+	PerWorkerProjectTokenQuota   int           `json:"per_worker_project_token_quota,omitempty"`
+	PerWorkerProjectCostQuotaUSD float64       `json:"per_worker_project_cost_quota_usd,omitempty"`
+	PerWorkerAgentTokenQuota     int           `json:"per_worker_agent_token_quota,omitempty"`
+	PerWorkerAgentCostQuotaUSD   float64       `json:"per_worker_agent_cost_quota_usd,omitempty"`
+	PerWorkerQuotaWindow         time.Duration `json:"per_worker_quota_window,omitempty"`
+	// QuotaProjectKey optionally overrides the canonical project quota
+	// key (default: canonicalised RepoDir). Hosts/tests only.
+	QuotaProjectKey string `json:"quota_project_key,omitempty"`
+	// QuotaPath optionally overrides the persisted quota-counter file
+	// for worker sessions (default: engine default). Hosts/tests only;
+	// never loaded from settings files.
+	QuotaPath         string `json:"quota_path,omitempty"`
+	MaxRetriesPerFeat int    `json:"max_retries_per_feat,omitempty"`
 	// RetryBaseBackoff controls the exponential retry delay between failed worker
 	// attempts. Defaults to 1s when unset (2^attempt * base).
 	RetryBaseBackoff time.Duration `json:"retry_base_backoff,omitempty"`

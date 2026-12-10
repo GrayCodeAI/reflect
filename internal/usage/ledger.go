@@ -40,6 +40,13 @@ type Record struct {
 	TaskType   string `json:"task_type,omitempty"`   // engine request classification ("tool", "question", "code")
 	SubagentID string `json:"subagent_id,omitempty"` // spawned helper identity (subagent type, mission worker, validator)
 	MissionID  string `json:"mission_id,omitempty"`  // multi-agent mission run the helper belongs to
+	// ProjectKey is the canonical per-project quota key when the session
+	// carries one (mission workers charge the source repo, not their
+	// ephemeral worktree); empty for WorkingDir()-keyed main sessions.
+	ProjectKey string `json:"project_key,omitempty"`
+	// WorktreePath is the ephemeral worktree the session ran in
+	// (secondary metadata for debugging; never a quota key).
+	WorktreePath string `json:"worktree_path,omitempty"`
 }
 
 // LedgerPath returns the on-disk location of the usage ledger.
