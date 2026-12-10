@@ -270,6 +270,62 @@ func TestOtelTurnEndedCarriesCostUSD(t *testing.T) {
 	}
 }
 
+// TestOtelStreamedToolEventsCarrySessionID: in the production Stream path
+// the agent-loop span is the ctx parent of tool execution, so tool.start
+// and tool.end carry the session's real persist id. A direct ExecuteAll on
+// a background ctx (no parent span) stays unattributed.
+func TestOtelStreamedToolEventsCarrySessionID(t *testing.T) {
+	storage.SetTestDirs(t, t.TempDir())
+	client := &resilienceBoundaryClient{streams: [][]types.RelayStreamEvent{
+		{{Type: "tool_call", ToolCall: &types.ToolCall{ID: "read-9", Name: "Read", Arguments: map[string]interface{}{"id": 9}}}, {Type: "done", StopReason: "tool_use", Usage: &types.RelayUsage{PromptTokens: 20, CompletionTokens: 3}}},
+		{{Type: "content", Content: "Read complete."}, {Type: "done", StopReason: "end_turn", Usage: &types.RelayUsage{PromptTokens: 30, CompletionTokens: 4}}},
+	}}
+	sess := NewSessionWithClient(client, "test", "test-model", "test system", tool.NewRegistry(orderedReadTool{}), false)
+	sess.SetPersistID("sess-tool-stream-1")
+	sess.PermSvc().SetAutonomy(safety.AutonomyYOLO)
+	sess.LifecycleSvc().Limits().SetMaxTurns(3)
+	cap := installCaptureHostEmitter(t)
+
+	sess.AddUser("Inspect the file.")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := sess.Stream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range stream {
+	}
+
+	starts := cap.find(oteltrace.HostEventToolStart)
+	if len(starts) != 1 || starts[0].SessionID != "sess-tool-stream-1" || starts[0].ToolCallID != "read-9" {
+		t.Fatalf("tool.start events = %+v, want one read-9 with session sess-tool-stream-1", starts)
+	}
+	ends := cap.find(oteltrace.HostEventToolEnd)
+	if len(ends) != 1 || ends[0].SessionID != "sess-tool-stream-1" || ends[0].ToolCallID != "read-9" || ends[0].Status != "ok" {
+		t.Fatalf("tool.end events = %+v, want one read-9/ok with session sess-tool-stream-1", ends)
+	}
+	if errs := cap.find(oteltrace.HostEventError); len(errs) != 0 {
+		t.Fatalf("unexpected error events = %+v", errs)
+	}
+
+	// Direct ExecuteAll on a span-less ctx: no parent to copy from, so the
+	// tool events stay unattributed even though the session has an id.
+	cap.mu.Lock()
+	cap.events = nil
+	cap.mu.Unlock()
+	results := sess.Tools().ExecuteAll(context.Background(), []types.ToolCall{{ID: "direct-1", Name: "Read", Arguments: map[string]interface{}{"id": 9}}}, make(chan StreamEvent, 8), 0, "")
+	if len(results) != 1 || results[0].isErr {
+		t.Fatalf("direct call must succeed: %+v", results)
+	}
+	for _, kind := range []string{oteltrace.HostEventToolStart, oteltrace.HostEventToolEnd} {
+		for _, ev := range cap.find(kind) {
+			if ev.SessionID != "" {
+				t.Fatalf("direct %s event session_id = %q, want unattributed", kind, ev.SessionID)
+			}
+		}
+	}
+}
+
 // TestOtelDisabledEmitterLeavesToolResultsUnchanged: with the Noop
 // default emitter, execution results are identical (allow succeeds,
 // deny fails) — emission is fully inert when disabled.

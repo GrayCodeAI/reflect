@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GrayCodeAI/reflect/internal/atif"
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/harness/profile"
 	"github.com/GrayCodeAI/reflect/internal/hooks"
@@ -163,6 +164,142 @@ func TestScriptedTrialKeepsLargeFileInline(t *testing.T) {
 	entries, err := os.ReadDir(ambient)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("trial wrote to caller state: %v, %v", entries, err)
+	}
+}
+
+// splitUsageClient reports one known usage record (123 prompt / 45
+// completion / 30 cache-read) so split threading can be asserted against
+// exact numbers rather than the mock client's defaults.
+type splitUsageClient struct {
+	engine.ChatClient
+}
+
+func (splitUsageClient) StreamChatContinue(ctx context.Context, messages []types.RelayMessage, opts types.ChatOptions, cfg types.ContinuationConfig) (*types.StreamResult, error) {
+	ch := make(chan types.RelayStreamEvent, 3)
+	ch <- types.RelayStreamEvent{Type: "content", Content: "Split usage complete."}
+	ch <- types.RelayStreamEvent{Type: "done", StopReason: "end_turn", Usage: &types.RelayUsage{PromptTokens: 123, CompletionTokens: 45, CacheReadTokens: 30}}
+	close(ch)
+	return &types.StreamResult{Events: ch}, nil
+}
+
+// TestATIFTrialExportCarriesTokenSplits: a scripted trial's ATIF
+// trajectory carries the prompt/completion split in final_metrics
+// (matching the scripted usage, not just the combined total), the
+// combined total stays in agent extra for compatibility, and the export
+// passes ATIF validation. Result/Trial split fields match the snapshot.
+func TestATIFTrialExportCarriesTokenSplits(t *testing.T) {
+	storage.SetTestDirs(t, t.TempDir())
+	client := splitUsageClient{ChatClient: engine.NewMockClientForTest()}
+
+	rt := NewSessionRuntime(client, "test", "split-model", nil, DefaultConfig())
+	result, err := rt.Run(t.Context(), t.TempDir(), "Report your usage splits")
+	if err != nil {
+		t.Fatalf("runtime run: %v", err)
+	}
+	if result.PromptTokens != 123 || result.CompletionTokens != 45 || result.TokensUsed != 168 {
+		t.Fatalf("result splits = prompt %d completion %d total %d, want 123/45/168",
+			result.PromptTokens, result.CompletionTokens, result.TokensUsed)
+	}
+
+	trial, err := RunTrial(t.Context(), client, "test", "split-model", "Report your usage splits", nil, t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("run trial: %v", err)
+	}
+	if trial.PromptTokens != 123 || trial.CompletionTokens != 45 || trial.TokensUsed != 168 {
+		t.Fatalf("trial splits = prompt %d completion %d total %d, want 123/45/168",
+			trial.PromptTokens, trial.CompletionTokens, trial.TokensUsed)
+	}
+	if trial.TrajectoryPath == "" {
+		t.Fatal("trial must record a trajectory path")
+	}
+	data, err := os.ReadFile(trial.TrajectoryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	traj, err := atif.Parse(data)
+	if err != nil {
+		t.Fatalf("trajectory must validate: %v\n%s", err, data)
+	}
+	if err := atif.Validate(traj); err != nil {
+		t.Fatalf("atif.Validate: %v", err)
+	}
+	fm := traj.FinalMetrics
+	if fm == nil || fm.TotalPromptTokens == nil || *fm.TotalPromptTokens != 123 ||
+		fm.TotalCompletionTokens == nil || *fm.TotalCompletionTokens != 45 {
+		t.Fatalf("final_metrics splits = %+v, want 123 prompt / 45 completion", fm)
+	}
+	if got, ok := traj.Agent.Extra["reflect_tokens_used_total"]; !ok || got != float64(168) {
+		t.Fatalf("combined extra reflect_tokens_used_total = %v (present %v), want 168", got, ok)
+	}
+}
+
+// TestATIFTrialTrajectoryCacheSplits: cache-read maps to the ATIF
+// total_cached_tokens field when it is a subset of prompt tokens;
+// cache-write has no ATIF field so it stays in agent extra; a
+// cache-read larger than the prompt total is withheld from the schema
+// field (validator subset rule) and kept explicitly in extra instead.
+func TestATIFTrialTrajectoryCacheSplits(t *testing.T) {
+	transcript, err := json.Marshal([]types.RelayMessage{
+		{Role: "user", Content: "hi"},
+		{Role: "assistant", Content: "hello"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	trial := Trial{Model: "m", PromptTokens: 100, CompletionTokens: 25, CachedTokens: 30, CacheWriteTokens: 12}
+	traj, err := trialTrajectory(transcript, "hi", trial, 125, 0.5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := atif.Validate(traj); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	fm := traj.FinalMetrics
+	if fm.TotalPromptTokens == nil || *fm.TotalPromptTokens != 100 ||
+		fm.TotalCompletionTokens == nil || *fm.TotalCompletionTokens != 25 ||
+		fm.TotalCachedTokens == nil || *fm.TotalCachedTokens != 30 {
+		t.Fatalf("final_metrics = %+v, want 100/25/30 splits", fm)
+	}
+	if fm.TotalCostUSD == nil || *fm.TotalCostUSD != 0.5 {
+		t.Fatalf("final_metrics cost = %v, want 0.5", fm.TotalCostUSD)
+	}
+	if got := traj.Agent.Extra["reflect_tokens_used_total"]; got != 125 {
+		t.Fatalf("combined extra = %v, want 125", got)
+	}
+	if got := traj.Agent.Extra["reflect_cache_write_tokens"]; got != 12 {
+		t.Fatalf("cache-write extra = %v, want 12", got)
+	}
+	if _, ok := traj.Agent.Extra["reflect_cached_tokens"]; ok {
+		t.Fatalf("cache-read must ride the schema field, not extra: %v", traj.Agent.Extra)
+	}
+
+	over := Trial{Model: "m", PromptTokens: 10, CompletionTokens: 5, CachedTokens: 99}
+	traj2, err := trialTrajectory(transcript, "hi", over, 15, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := atif.Validate(traj2); err != nil {
+		t.Fatalf("validate cached>prompt fallback: %v", err)
+	}
+	if traj2.FinalMetrics.TotalCachedTokens != nil {
+		t.Fatalf("cached>prompt must not set the schema field, got %d", *traj2.FinalMetrics.TotalCachedTokens)
+	}
+	if got := traj2.Agent.Extra["reflect_cached_tokens"]; got != 99 {
+		t.Fatalf("cached>prompt extra = %v, want 99", got)
+	}
+
+	zero := Trial{Model: "m"}
+	traj3, err := trialTrajectory(transcript, "hi", zero, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fm3 := traj3.FinalMetrics
+	if fm3.TotalPromptTokens != nil || fm3.TotalCompletionTokens != nil || fm3.TotalCachedTokens != nil {
+		t.Fatalf("zero splits must leave pointers unset, got %+v", fm3)
+	}
+	if len(traj3.Agent.Extra) != 0 {
+		t.Fatalf("zero usage must leave extra empty, got %v", traj3.Agent.Extra)
 	}
 }
 

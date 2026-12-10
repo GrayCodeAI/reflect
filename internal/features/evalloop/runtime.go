@@ -38,9 +38,16 @@ type Result struct {
 	Events []Event `json:"events"`
 	// TokensEstimated identifies runs where one or more turns omitted provider usage.
 	// CostUSD uses the session pricing model. Local scripted runs are free.
-	TokensEstimated bool    `json:"tokens_estimated,omitempty"`
-	TokensUsed      int     `json:"tokens_used"`
-	CostUSD         float64 `json:"cost_usd"`
+	TokensEstimated bool `json:"tokens_estimated,omitempty"`
+	TokensUsed      int  `json:"tokens_used"`
+	// PromptTokens/CompletionTokens are the per-axis splits behind
+	// TokensUsed; CachedTokens is cache-read and CacheWriteTokens is
+	// cache-write, from the same cost snapshot. Zero means unset.
+	PromptTokens     int     `json:"prompt_tokens,omitempty"`
+	CompletionTokens int     `json:"completion_tokens,omitempty"`
+	CachedTokens     int     `json:"cached_tokens,omitempty"`
+	CacheWriteTokens int     `json:"cache_write_tokens,omitempty"`
+	CostUSD          float64 `json:"cost_usd"`
 	// Transcript is the snapshot of the session's raw messages, for offline
 	// replay of a failing run.
 	Transcript []byte `json:"-"`

@@ -25,12 +25,25 @@ func StartAgentLoopSpan(ctx context.Context, t *Tracer, sessionID, provider, mod
 	return ctx, span
 }
 
-// StartToolSpan creates a span for a tool execution.
+// StartToolSpan creates a span for a tool execution. When ctx carries a
+// parent span with a session.id tag (the agent-loop span in the stream
+// path), the id is copied onto the tool span and the tool.start event so
+// tool.start/tool.end/error events are attributable by session_id. Direct
+// ExecuteOne calls on a span-less ctx simply stay unattributed.
 func StartToolSpan(ctx context.Context, t *Tracer, toolName, toolID string) (context.Context, *Span) {
+	sessionID := ""
+	if parent, ok := SpanFromContext(ctx); ok && parent != nil {
+		sessionID = parent.Tags["session.id"]
+	}
 	ctx, span := t.StartSpan(ctx, "tool."+toolName)
 	span.SetTag("tool.name", toolName)
 	span.SetTag("tool.id", toolID)
-	EmitHostEvent(ToolStartedEvent(toolName, toolID, nil))
+	if sessionID != "" {
+		span.SetTag("session.id", sessionID)
+	}
+	ev := ToolStartedEvent(toolName, toolID, nil)
+	ev.SessionID = sessionID
+	EmitHostEvent(ev)
 	return ctx, span
 }
 
@@ -88,7 +101,9 @@ func emitEndedSpanEvent(span *Span, err error) {
 		if toolName == "" {
 			toolName = strings.TrimPrefix(span.Name, "tool.")
 		}
-		EmitHostEvent(ToolEndedEvent(toolName, span.Tags["tool.id"], span.Duration(), status, errorKind))
+		endEv := ToolEndedEvent(toolName, span.Tags["tool.id"], span.Duration(), status, errorKind)
+		endEv.SessionID = span.Tags["session.id"]
+		EmitHostEvent(endEv)
 	case span.Name == "agent_loop":
 		EmitHostEvent(TurnEndedEvent(span.Tags["session.id"], span.Duration(),
 			atoiTag(span, "prompt_tokens"), atoiTag(span, "completion_tokens"), atoiTag(span, "cached_tokens"), atofTag(span, "cost_usd"), status))

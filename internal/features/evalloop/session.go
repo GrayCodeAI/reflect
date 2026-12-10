@@ -147,6 +147,10 @@ func (r *SessionRuntime) Run(ctx context.Context, workDir, prompt string) (Resul
 		result.CostUSD = usage.TotalCostUSD
 	}
 	result.TokensUsed = usage.PromptTokens + usage.CompletionTokens
+	result.PromptTokens = usage.PromptTokens
+	result.CompletionTokens = usage.CompletionTokens
+	result.CachedTokens = usage.CacheReadTokens
+	result.CacheWriteTokens = usage.CacheWriteTokens
 
 	// Only completed turns reach session persistence. Preserve the in-flight
 	// assistant response in the offline artifact when a stream fails midway.
