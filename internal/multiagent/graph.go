@@ -94,7 +94,10 @@ func classifyWave(features []*Feature) (completed []string, failed []string) {
 		switch feat.Status {
 		case FeatureCompleted:
 			completed = append(completed, feat.ID)
-		case FeatureFailed:
+		case FeatureFailed, FeatureBlocked:
+			// Blocked (pre-claim denied) counts as a wave failure:
+			// downstream waves depend on this wave's outputs, so they
+			// must not start until the blocked feature is replanned.
 			failed = append(failed, feat.ID)
 		}
 	}

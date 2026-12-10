@@ -23,9 +23,6 @@ type HUDData struct {
 	// Agents (from the mission watchdog)
 	ActiveAgents []HUDAgent
 
-	// Message bus activity (most recent first)
-	RecentMessages []HUDMessage
-
 	// Memory stats (from the local memory subsystem)
 	MemoryReady    bool
 	MemoryRecalls  int
@@ -38,13 +35,6 @@ type HUDAgent struct {
 	ID     string
 	Task   string
 	Status string
-}
-
-// HUDMessage is a compact message-bus entry for display.
-type HUDMessage struct {
-	From    string
-	Topic   string
-	Content string
 }
 
 var (
@@ -74,8 +64,6 @@ func renderAgentStatusPanel(data HUDData, width int) string {
 	b.WriteString(renderHUDMissionSection(data, inner))
 	b.WriteString("\n")
 	b.WriteString(renderHUDAgentsSection(data, inner))
-	b.WriteString("\n")
-	b.WriteString(renderHUDMessageBusSection(data, inner))
 	b.WriteString("\n")
 	b.WriteString(renderHUDMemorySection(data, inner))
 
@@ -122,23 +110,6 @@ func renderHUDAgentsSection(data HUDData, width int) string {
 	return b.String()
 }
 
-func renderHUDMessageBusSection(data HUDData, width int) string {
-	var b strings.Builder
-	b.WriteString(hudSectionStyle.Render("▸ Message Bus"))
-	b.WriteString("\n")
-	if len(data.RecentMessages) == 0 {
-		b.WriteString(hudDimHUDStyle.Render("  no activity"))
-		b.WriteString("\n")
-		return b.String()
-	}
-	for _, msg := range data.RecentMessages {
-		content := truncateHUD(msg.Content, width-len(msg.From)-len(msg.Topic)-8)
-		b.WriteString(fmt.Sprintf("  %s %s: %s\n",
-			hudLabelStyle.Render("["+msg.From+"]"), msg.Topic, content))
-	}
-	return b.String()
-}
-
 func renderHUDMemorySection(data HUDData, width int) string {
 	var b strings.Builder
 	b.WriteString(hudSectionStyle.Render("▸ Memory"))
@@ -156,7 +127,7 @@ func renderHUDMemorySection(data HUDData, width int) string {
 }
 
 // collectHUDData assembles a HUD snapshot from the chat model's available state.
-// Mission, agent, and message-bus data are populated when a mission is attached
+// Mission and agent data are populated when a mission is attached
 // to the session; otherwise the HUD reports an idle state. Memory stats are read
 // from the session's local memory subsystem when available.
 func (m *chatModel) collectHUDData() HUDData {

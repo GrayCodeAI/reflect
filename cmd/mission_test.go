@@ -19,6 +19,21 @@ func TestParseFeatures_Numbered(t *testing.T) {
 	}
 }
 
+func TestParseFeatures_JSONDeclaredPaths(t *testing.T) {
+	input := `[{"description":"API handlers","expected_behavior":"endpoints work","declared_paths":["internal/api/*.go"]},{"description":"Docs"}]`
+
+	features := parseFeatures(input)
+	if len(features) != 2 {
+		t.Fatalf("expected 2 features, got %d", len(features))
+	}
+	if len(features[0].DeclaredPaths) != 1 || features[0].DeclaredPaths[0] != "internal/api/*.go" {
+		t.Errorf("declared_paths = %v, want [internal/api/*.go]", features[0].DeclaredPaths)
+	}
+	if len(features[1].DeclaredPaths) != 0 {
+		t.Errorf("second feature declared_paths = %v, want none", features[1].DeclaredPaths)
+	}
+}
+
 func TestParseFeatures_Bulleted(t *testing.T) {
 	input := `- Create database schema
 - Build REST endpoints

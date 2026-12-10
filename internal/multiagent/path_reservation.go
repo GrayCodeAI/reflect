@@ -8,6 +8,7 @@ package mission
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -52,6 +53,12 @@ func canonPath(p string) string {
 // DIFFERENT agent, nothing is claimed and the conflicting holders are
 // returned. Re-reserving paths the same agent already holds is a no-op
 // for those paths (idempotent).
+//
+// Paths may be globs (path.Match syntax, slash-separated). A glob
+// conflicts with a concrete path it matches, and two globs conflict
+// conservatively when their static directory prefixes overlap — enough
+// for pre-claim gating, where a safe-side deny sends the worker back
+// for replanning instead of colliding at merge time.
 func (l *PathReservationLedger) Reserve(agentID, featureID string, paths []string) error {
 	if agentID == "" {
 		return fmt.Errorf("multiagent: reserve requires an agent id")
@@ -60,14 +67,32 @@ func (l *PathReservationLedger) Reserve(agentID, featureID string, paths []strin
 	defer l.mu.Unlock()
 
 	// Check conflicts first; claim nothing on any conflict (all-or-nothing).
+	// Iterate held paths sorted so conflict messages are deterministic.
+	heldPaths := make([]string, 0, len(l.byPath))
+	for hp := range l.byPath {
+		heldPaths = append(heldPaths, hp)
+	}
+	sort.Strings(heldPaths)
 	var conflicts []string
 	for _, p := range paths {
 		cp := canonPath(p)
 		if cp == "" {
 			continue
 		}
-		if holder, ok := l.byPath[cp]; ok && holder.AgentID != agentID {
-			conflicts = append(conflicts, fmt.Sprintf("%s (held by %s)", cp, holder.AgentID))
+		for _, heldPath := range heldPaths {
+			holder := l.byPath[heldPath]
+			if holder.AgentID == agentID {
+				continue
+			}
+			if !claimedPathsConflict(cp, heldPath) {
+				continue
+			}
+			if cp == heldPath {
+				conflicts = append(conflicts, fmt.Sprintf("%s (held by %s)", cp, holder.AgentID))
+			} else {
+				conflicts = append(conflicts, fmt.Sprintf("%s overlaps %s (held by %s)", cp, heldPath, holder.AgentID))
+			}
+			break // one conflict per incoming path
 		}
 	}
 	if len(conflicts) > 0 {
@@ -103,13 +128,69 @@ func (l *PathReservationLedger) Release(agentID string) int {
 }
 
 // Holder returns the agent currently holding path ("" when free).
-func (l *PathReservationLedger) Holder(path string) string {
+// A held glob pattern that matches path counts as holding it.
+func (l *PathReservationLedger) Holder(p string) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if r, ok := l.byPath[canonPath(path)]; ok {
+	cp := canonPath(p)
+	if r, ok := l.byPath[cp]; ok {
 		return r.AgentID
 	}
+	heldPaths := make([]string, 0, len(l.byPath))
+	for hp := range l.byPath {
+		heldPaths = append(heldPaths, hp)
+	}
+	sort.Strings(heldPaths)
+	for _, heldPath := range heldPaths {
+		if !isGlobPattern(heldPath) {
+			continue
+		}
+		if ok, err := path.Match(heldPath, cp); err == nil && ok {
+			return l.byPath[heldPath].AgentID
+		}
+	}
 	return ""
+}
+
+func isGlobPattern(p string) bool { return strings.ContainsAny(p, "*?[") }
+
+// globPrefixDir returns the static directory prefix of a glob pattern:
+// everything up to the last "/" before the first glob metacharacter.
+func globPrefixDir(p string) string {
+	i := strings.IndexAny(p, "*?[")
+	if i < 0 {
+		return p
+	}
+	prefix := p[:i]
+	if j := strings.LastIndex(prefix, "/"); j >= 0 {
+		return prefix[:j+1]
+	}
+	return ""
+}
+
+// claimedPathsConflict reports whether claims a and b collide: exact
+// equality, a glob matching the other concrete path, or two globs
+// whose static directory prefixes overlap (conservative — see Reserve).
+func claimedPathsConflict(a, b string) bool {
+	if a == b {
+		return true
+	}
+	aGlob, bGlob := isGlobPattern(a), isGlobPattern(b)
+	if aGlob {
+		if ok, err := path.Match(a, b); err == nil && ok {
+			return true
+		}
+	}
+	if bGlob {
+		if ok, err := path.Match(b, a); err == nil && ok {
+			return true
+		}
+	}
+	if aGlob && bGlob {
+		pa, pb := globPrefixDir(a), globPrefixDir(b)
+		return strings.HasPrefix(pb, pa) || strings.HasPrefix(pa, pb)
+	}
+	return false
 }
 
 // HeldBy lists all paths currently held by agentID, sorted.

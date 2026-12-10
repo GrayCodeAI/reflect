@@ -97,6 +97,42 @@ func TestDetectFileOverlapsNoneAndMultiPair(t *testing.T) {
 	}
 }
 
+func TestReserveGlobConflicts(t *testing.T) {
+	// Glob held first, concrete path inside it conflicts.
+	l := NewPathReservationLedger()
+	if err := l.Reserve("a", "f1", []string{"internal/api/*.go"}); err != nil {
+		t.Fatal(err)
+	}
+	err := l.Reserve("b", "f2", []string{"internal/api/handler.go"})
+	if err == nil || !strings.Contains(err.Error(), "held by a") {
+		t.Fatalf("concrete-inside-glob error = %v, want conflict held by a", err)
+	}
+	if h := l.Holder("internal/api/handler.go"); h != "a" {
+		t.Fatalf("Holder via glob = %q, want a", h)
+	}
+
+	// Concrete held first, glob covering it conflicts.
+	l2 := NewPathReservationLedger()
+	if err := l2.Reserve("a", "f1", []string{"internal/api/handler.go"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l2.Reserve("b", "f2", []string{"internal/api/*.go"}); err == nil {
+		t.Fatal("glob-over-concrete: expected conflict error")
+	}
+
+	// Disjoint globs do not conflict; same agent may re-reserve its glob.
+	l3 := NewPathReservationLedger()
+	if err := l3.Reserve("a", "f1", []string{"internal/a/*.go"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l3.Reserve("b", "f2", []string{"internal/b/*.go"}); err != nil {
+		t.Fatalf("disjoint globs: %v", err)
+	}
+	if err := l3.Reserve("a", "f1", []string{"internal/a/*.go"}); err != nil {
+		t.Fatalf("same-agent re-reserve: %v", err)
+	}
+}
+
 func TestCanonicalPathNormalization(t *testing.T) {
 	l := NewPathReservationLedger()
 	_ = l.Reserve("a", "f", []string{"./internal/x.go"})
