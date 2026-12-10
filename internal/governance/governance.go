@@ -7,6 +7,7 @@ package governance
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -115,30 +116,74 @@ type Engine struct {
 	mu      sync.RWMutex
 	policy  *Layer
 	profile *Layer
+	// loadFailed/loadErr/loadPath record a policy file that EXISTS but
+	// failed to load or parse. While set, Evaluate fails closed (deny)
+	// instead of falling open to "no policy". Absent policy files never
+	// set this state: no file = documented no-ceiling.
+	loadFailed bool
+	loadErr    error
+	loadPath   string
 }
 
-// New returns an empty engine (fail-open until LoadPolicy is called).
+// New returns an empty engine. With no policy file present the engine is
+// fail-open (no ceiling — the documented unmanaged default). If LoadPolicy
+// is called with a path whose file exists but fails to load/parse, the
+// engine instead fails closed and denies every tool until a valid policy
+// is installed via SetPolicy or a successful LoadPolicy.
 func New() *Engine {
 	return &Engine{}
 }
 
 // LoadPolicy loads the admin ceiling. It is a fatal configuration error to
 // ship a malformed policy, so a parse failure returns an error rather than
-// silently falling open.
+// silently falling open:
+//
+//   - file absent (os.ErrNotExist): the error is returned, but the engine
+//     keeps its documented no-ceiling state (absent = no policy ceiling).
+//   - file present but unreadable, malformed, or an unsupported version:
+//     the error is returned AND the engine enters the fail-closed state,
+//     denying every Evaluate call until a valid policy is installed.
 func (e *Engine) LoadPolicy(path string) error {
 	layer, err := loadLayer("policy", path)
 	if err != nil {
+		e.mu.Lock()
+		if errors.Is(err, os.ErrNotExist) {
+			e.loadFailed = false
+			e.loadErr = nil
+			e.loadPath = ""
+		} else {
+			// A policy file exists (or was explicitly configured) but
+			// could not be loaded: fail closed, never fall open.
+			e.loadFailed = true
+			e.loadErr = err
+			e.loadPath = path
+			e.policy = nil
+		}
+		e.mu.Unlock()
 		return err
 	}
 	e.SetPolicy(layer)
 	return nil
 }
 
+// PolicyLoadFailed reports whether a present-but-unloadable policy file has
+// put the engine into its fail-closed deny state, along with the load error.
+func (e *Engine) PolicyLoadFailed() (bool, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.loadFailed, e.loadErr
+}
+
 // SetPolicy installs an in-memory policy ceiling. Exported so embedding
 // hosts and tests can install a policy without touching the filesystem.
+// Installing a policy (even nil, to explicitly clear one) clears any
+// fail-closed load-failure state.
 func (e *Engine) SetPolicy(layer *Layer) {
 	e.mu.Lock()
 	e.policy = layer
+	e.loadFailed = false
+	e.loadErr = nil
+	e.loadPath = ""
 	e.mu.Unlock()
 }
 
@@ -206,6 +251,18 @@ func buildLayer(name string, doc Document) (*Layer, error) {
 func (e *Engine) Evaluate(toolName, summary string) Decision {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
+
+	// Fail-closed: a policy file was present but failed to load/parse.
+	// Deny every tool rather than silently running without the ceiling
+	// the administrator installed.
+	if e.loadFailed {
+		return Decision{
+			Allowed: false,
+			Source:  "policy",
+			Rule:    "policy_load_failed",
+			Reason:  fmt.Sprintf("governance policy present but failed to load (%s): %v", e.loadPath, e.loadErr),
+		}
+	}
 
 	if e.policy == nil {
 		return Decision{Allowed: true, Source: "unconfigured", Reason: "no governance policy loaded"}
@@ -337,6 +394,12 @@ func homePath() string {
 // the governance policy, mirroring the IT-managed rule locations. These are
 // writable only by administrators, which is what makes the ceiling
 // un-disableable from inside the agent.
+//
+// Absence semantics (documented no-ceiling): if no file exists at the
+// managed path, installations are unmanaged and no ceiling applies. If a
+// file exists but fails to load/parse, LoadPolicy puts the engine in the
+// fail-closed deny state (see LoadPolicy/Evaluate) — a present-but-corrupt
+// policy never falls open.
 func defaultManagedPaths() []string {
 	switch runtime.GOOS {
 	case "darwin":

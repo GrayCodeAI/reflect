@@ -121,6 +121,11 @@ type Session struct {
 	// sec is the session's tamper-evident security event log, opened lazily on
 	// the first recorded event (see security_events.go).
 	sec *securityLog
+	// usage is the optional P1-11 per-run UsageLimits budget (nil = no hard
+	// ceilings configured); quota is the optional persisted per-project /
+	// per-agent quota store. Both are installed via SetUsageLimits.
+	usage *UsageBudget
+	quota *QuotaStore
 	// evalStateDir scopes an evaluation session's audit and learning artifacts.
 	evalStateDir string
 	// GLMThinkingEnabled toggles GLM/Z.ai extended reasoning on outgoing requests

@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -115,6 +116,30 @@ func (s *Session) recordStreamUsage(ch chan<- StreamEvent, providerUsage *types.
 			SubagentID:   attrib.SubagentID,
 			MissionID:    attrib.MissionID,
 		})
+	}
+
+	// P1-11 per-project/per-agent quotas: accumulate this request into the
+	// persisted counters (keyed by project path, and by subagent type from
+	// UsageAttribution when present). Threshold crossings alert locally —
+	// stderr (slog) + TUI content event + security-log entry — with no
+	// network delivery by default. No-op unless quotas are configured.
+	if store := s.quotaStoreIfSet(); store != nil {
+		attrib := s.usageAttribution()
+		projectPath := s.WorkingDir()
+		if alerts, qerr := store.Record(projectPath, attrib.SubagentID, prompt+completion, requestCost); qerr != nil {
+			slog.Warn("usage quota record failed", "error", qerr)
+		} else {
+			for _, alert := range alerts {
+				warnQuotaAlert(alert)
+				s.recordUsageAudit("usage_quota_alert", alert.Detail)
+				if ch != nil {
+					ch <- StreamEvent{
+						Type:    "content",
+						Content: fmt.Sprintf("\n%s Usage quota alert: %s\n", icons.Alert(), alert.Detail),
+					}
+				}
+			}
+		}
 	}
 
 	s.recordUsageBudgetObservation(

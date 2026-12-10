@@ -98,6 +98,50 @@ func ValidateSettings(s Settings) ValidationResult {
 		}
 	}
 
+	// P1-11 usage limits: zero = unlimited; negative caps are meaningless
+	// (unlike the -1-disable convention above, engine.UsageLimits.Validate
+	// rejects any negative).
+	if s.UsageLimits != nil {
+		u := s.UsageLimits
+		for _, lim := range []struct {
+			field string
+			value int
+		}{
+			{"usage_limits.max_steps", u.MaxSteps},
+			{"usage_limits.max_requests", u.MaxRequests},
+			{"usage_limits.token_budget", u.TokenBudget},
+			{"usage_limits.wall_clock_seconds", u.WallClockSeconds},
+			{"usage_limits.max_tool_calls", u.MaxToolCalls},
+			{"usage_limits.max_turns", u.MaxTurns},
+			{"usage_limits.project_token_quota", u.ProjectTokenQuota},
+			{"usage_limits.agent_token_quota", u.AgentTokenQuota},
+		} {
+			if lim.value < 0 {
+				errors = append(errors, ValidationError{
+					Field:   lim.field,
+					Message: "must be >= 0 (0 = unlimited)",
+					Value:   fmt.Sprintf("%d", lim.value),
+				})
+			}
+		}
+		for _, lim := range []struct {
+			field string
+			value float64
+		}{
+			{"usage_limits.max_cost_usd", u.MaxCostUSD},
+			{"usage_limits.project_cost_quota_usd", u.ProjectCostQuotaUSD},
+			{"usage_limits.agent_cost_quota_usd", u.AgentCostQuotaUSD},
+		} {
+			if lim.value < 0 {
+				errors = append(errors, ValidationError{
+					Field:   lim.field,
+					Message: "must be >= 0 (0 = unlimited)",
+					Value:   fmt.Sprintf("%f", lim.value),
+				})
+			}
+		}
+	}
+
 	return ValidationResult{
 		Errors: errors,
 		Valid:  len(errors) == 0,

@@ -125,6 +125,12 @@ func (s *Session) SetMaxBudgetUSD(amount float64) error {
 		limits.CostUSD = amount
 		tracker.SetLimits(limits)
 	}
+	// P1-11 unification: the per-session budget cap and the UsageLimits
+	// cost cap are one cap. Sync into the usage budget when configured so
+	// both enforcement points observe the same value.
+	if ub := s.usageBudgetIfSet(); ub != nil {
+		ub.SetCostLimit(amount)
+	}
 	return nil
 }
 

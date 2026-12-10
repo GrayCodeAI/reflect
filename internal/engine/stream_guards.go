@@ -64,6 +64,18 @@ func (s *Session) checkGuardConditions(ctx context.Context, ch chan<- StreamEven
 		return false
 	}
 
+	// P1-11 UsageLimits (hard per-run ceilings): checked per step before a
+	// new LLM call is issued. Covers trips recorded at iteration end
+	// (steps/tool calls) and wall-clock expiry between steps; request/
+	// token/cost trips are surfaced immediately in stream.go. No-op when
+	// no hard UsageLimits are configured.
+	if ub := s.usageBudgetIfSet(); ub != nil {
+		if err := ub.Check(); err != nil {
+			s.emitUsageLimitExceeded(ch, err)
+			return false
+		}
+	}
+
 	return true
 }
 

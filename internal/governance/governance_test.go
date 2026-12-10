@@ -192,6 +192,100 @@ func TestSensitivePathDenyFloor(t *testing.T) {
 	}
 }
 
+// P1-11: a policy file that EXISTS but fails to load must deny
+// (fail-closed), never fall open to "no policy".
+func TestPolicyPresentButCorruptFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "security_policy.json")
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := New()
+	if err := e.LoadPolicy(path); err == nil {
+		t.Fatal("expected load error for corrupt policy")
+	}
+	if failed, err := e.PolicyLoadFailed(); !failed || err == nil {
+		t.Fatalf("PolicyLoadFailed = %v, %v; want true with error", failed, err)
+	}
+	for _, tool := range []string{"Bash", "Write", "WebFetch"} {
+		d := e.Evaluate(tool, "anything")
+		if d.Allowed {
+			t.Fatalf("present-but-corrupt policy must deny %s (fail-closed): %+v", tool, d)
+		}
+		if d.Source != "policy" || d.Rule != "policy_load_failed" {
+			t.Fatalf("decision = %+v, want source=policy rule=policy_load_failed", d)
+		}
+	}
+}
+
+// P1-11: an unsupported version is a present-but-unloadable policy too.
+func TestPolicyUnsupportedVersionFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "security_policy.json")
+	if err := os.WriteFile(path, []byte(`{"version":99,"capabilities":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := New()
+	if err := e.LoadPolicy(path); err == nil {
+		t.Fatal("expected unsupported-version error")
+	}
+	if d := e.Evaluate("Bash", "echo hi"); d.Allowed {
+		t.Fatalf("unsupported-version policy must deny: %+v", d)
+	}
+}
+
+// P1-11: NO policy file is the documented no-ceiling default — tools pass
+// through as unconfigured, preserving today's unmanaged behaviour.
+func TestPolicyAbsentPassThrough(t *testing.T) {
+	e := New()
+	err := e.LoadPolicy(filepath.Join(t.TempDir(), "missing.json"))
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing policy err = %v, want os.ErrNotExist", err)
+	}
+	if failed, _ := e.PolicyLoadFailed(); failed {
+		t.Fatal("absent policy must not enter the fail-closed state")
+	}
+	d := e.Evaluate("Bash", "echo hi")
+	if !d.Allowed || d.Source != "unconfigured" {
+		t.Fatalf("absent policy must pass through unconfigured: %+v", d)
+	}
+	// A fresh engine with no load attempt behaves identically.
+	if d := New().Evaluate("Write", "x"); !d.Allowed {
+		t.Fatalf("fresh engine must remain fail-open with no policy file: %+v", d)
+	}
+}
+
+// P1-11: installing a valid policy clears the fail-closed state.
+func TestValidPolicyClearsFailClosedState(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "security_policy.json")
+	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := New()
+	if err := e.LoadPolicy(path); err == nil {
+		t.Fatal("expected corrupt load error")
+	}
+	if d := e.Evaluate("Bash", "echo hi"); d.Allowed {
+		t.Fatalf("expected deny while corrupt: %+v", d)
+	}
+	if err := os.WriteFile(path, []byte(`{"version":1,"denied_tools":["Browser"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.LoadPolicy(path); err != nil {
+		t.Fatalf("valid reload: %v", err)
+	}
+	if failed, _ := e.PolicyLoadFailed(); failed {
+		t.Fatal("valid policy must clear fail-closed state")
+	}
+	if d := e.Evaluate("Bash", "echo hi"); !d.Allowed {
+		t.Fatalf("valid open policy should allow Bash: %+v", d)
+	}
+	if d := e.Evaluate("Browser", ""); d.Allowed {
+		t.Fatalf("valid policy deny list must still apply: %+v", d)
+	}
+}
+
 func TestManagedPolicyPath(t *testing.T) {
 	if ManagedPolicyPath() == "" {
 		t.Fatal("expected a managed policy path")

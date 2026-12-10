@@ -38,6 +38,14 @@ func (cfg Config) newWorkerSession(ctx context.Context, provider, model, prompt,
 	}
 	sess.Tools().SetWorkingDir(workDir)
 	sess.SetAllowedDirs([]string{workDir})
+	// P1-11/G17: draw the per-worker budget from the mission's UsageLimits
+	// settings (mapped into Config by the cmd layer). No-op when unset.
+	if cfg.PerWorkerMaxSteps > 0 || cfg.PerWorkerTokenBudget > 0 {
+		_ = sess.SetUsageLimits(engine.UsageLimits{
+			MaxSteps:    cfg.PerWorkerMaxSteps,
+			TokenBudget: cfg.PerWorkerTokenBudget,
+		})
+	}
 	return sess, nil
 }
 
