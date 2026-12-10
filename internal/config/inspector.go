@@ -45,6 +45,14 @@ type InstructionInventory struct {
 	// and scoped) in filename order, from the same loadRuleFiles
 	// loader GlobalRules filters.
 	HierarchyRules []RuleFileSummary
+	// CrossAgent lists the cross-agent instruction files (CLAUDE.md,
+	// GEMINI.md, ...) the startup prompt actually injects, from the
+	// same loadCrossAgentInstructionRecords loader the prompt path
+	// consumes via this inventory. Their bytes are NOT part of the
+	// 32 KiB instruction total above (separate prompt-behaviour change;
+	// see docs/plans/top20-improve2-batch-d.md). Truncated records
+	// carry the 10 KiB cap honestly instead of hiding it.
+	CrossAgent []CrossAgentInstruction
 }
 
 // LoadInstructionInventory builds the inventory for cwd using the same
@@ -75,6 +83,7 @@ func LoadInstructionInventory(cwd string) InstructionInventory {
 		PrimaryPath:   primaryAgentsMDPath(cwd),
 		PrimaryScoped: PrimaryAgentsMDPathScoped(cwd),
 		GlobalRules:   GlobalRules(cwd, HierarchyOptions{}),
+		CrossAgent:    loadCrossAgentInstructionRecords(cwd),
 	}
 	// Enrich startup rule sizes for display (GlobalRules leaves Bytes
 	// unset); Text and file selection are untouched.
@@ -126,10 +135,11 @@ func statSize(path string) (int, bool) {
 // FormatInstructionInventory renders an inventory for /context:
 // startup-loaded instruction files (as actually injected), hierarchy
 // rule files (unscoped = startup-loaded, scoped = on-demand with their
-// `paths:` globs), and deferred/scoped instruction files (the scoped
-// primary marked as such).
+// `paths:` globs), cross-agent instruction files (loaded at startup,
+// with any 10 KiB truncation marked), and deferred/scoped instruction
+// files (the scoped primary marked as such).
 func FormatInstructionInventory(inv InstructionInventory) string {
-	if len(inv.Startup) == 0 && len(inv.Deferred) == 0 && len(inv.HierarchyRules) == 0 {
+	if len(inv.Startup) == 0 && len(inv.Deferred) == 0 && len(inv.HierarchyRules) == 0 && len(inv.CrossAgent) == 0 {
 		return "No instruction files loaded."
 	}
 	var sections []string
@@ -150,6 +160,18 @@ func FormatInstructionInventory(inv InstructionInventory) string {
 				flag = "unscoped, startup-loaded"
 			}
 			lines = append(lines, instructionInspectorLine(r.Path, r.Bytes, []string{flag}))
+		}
+		sections = append(sections, strings.Join(lines, "\n"))
+	}
+
+	if len(inv.CrossAgent) > 0 {
+		lines := []string{fmt.Sprintf("Cross-agent instructions (loaded at startup): (%d)", len(inv.CrossAgent))}
+		for _, rec := range inv.CrossAgent {
+			flags := []string{rec.Format, "startup-loaded"}
+			if rec.Truncated {
+				flags = append(flags, fmt.Sprintf("truncated (injected %d bytes)", rec.Injected))
+			}
+			lines = append(lines, instructionInspectorLine(rec.Path, rec.Bytes, flags))
 		}
 		sections = append(sections, strings.Join(lines, "\n"))
 	}

@@ -130,6 +130,118 @@ func TestCodeMatchInvalidPatternFailsBeforeWalk(t *testing.T) {
 	}
 }
 
+// execCodeMatchShared runs a Go query through the tool in whichever build
+// is under test (cgo tree-sitter or pure-Go go/ast) and decodes the payload.
+func execCodeMatchShared(t *testing.T, pattern, root string) (int, string) {
+	t.Helper()
+	patJSON, _ := json.Marshal(pattern)
+	rootJSON, _ := json.Marshal(root)
+	out, err := CodeMatchTool{}.Execute(testCtx(), json.RawMessage(
+		`{"pattern":`+string(patJSON)+`,"path":`+string(rootJSON)+`,"language":"go"}`,
+	))
+	if err != nil {
+		t.Fatalf("Execute(pattern=%q): %v", pattern, err)
+	}
+	var resp struct {
+		Matches int `json:"matches"`
+	}
+	if err := json.Unmarshal([]byte(out), &resp); err != nil {
+		t.Fatalf("decode %q: %v\n%s", pattern, err, out)
+	}
+	return resp.Matches, out
+}
+
+// TestCodeMatchGoNewNodeParity pins the tree-sitter field spellings added
+// for pure-Go parity: the same query must match the same count in cgo
+// builds (real tree-sitter grammar) and CGO_ENABLED=0 builds (go/ast).
+func TestCodeMatchGoNewNodeParity(t *testing.T) {
+	if !codeMatchAvailable {
+		t.Skip("CodeMatch unavailable in this build")
+	}
+	cases := []struct {
+		name    string
+		src     string
+		pattern string
+		want    int
+	}{
+		{
+			name:    "import direct spec",
+			src:     "package demo\n\nimport \"fmt\"\nimport alias \"os\"\n\nvar _ = fmt.Sprint\nvar _ = alias.Args\n",
+			pattern: `(import_declaration (import_spec path: (interpreted_string_literal) @path) @spec) @decl`,
+			want:    2,
+		},
+		{
+			name:    "import grouped spec list",
+			src:     "package demo\n\nimport (\n\t\"fmt\"\n)\n\nvar _ = fmt.Sprint\n",
+			pattern: `(import_declaration (import_spec_list (import_spec path: (interpreted_string_literal) @path) @spec) @list) @decl`,
+			want:    1,
+		},
+		{
+			name:    "assignment statement",
+			src:     "package demo\n\nfunc run() {\n\tx = compute()\n\ty := x + 1\n\t_ = y\n}\n",
+			pattern: `(assignment_statement left: (expression_list (identifier) @left) right: (expression_list (call_expression function: (identifier) @callee) @call)) @stmt`,
+			want:    1,
+		},
+		{
+			name:    "short var declaration with binary",
+			src:     "package demo\n\nfunc run() {\n\tx = compute()\n\ty := x + 1\n\t_ = y\n}\n",
+			pattern: `(short_var_declaration left: (expression_list (identifier) @left) right: (expression_list (binary_expression left: (identifier) @l right: (int_literal) @r) @bin)) @stmt`,
+			want:    1,
+		},
+		{
+			name:    "var spec",
+			src:     "package demo\n\nvar count int = 3\n\nconst Limit = 10\n",
+			pattern: `(var_declaration (var_spec name: (identifier) @name type: (type_identifier) @typ value: (expression_list (int_literal) @val)) @spec) @decl`,
+			want:    1,
+		},
+		{
+			name:    "const spec",
+			src:     "package demo\n\nvar count int = 3\n\nconst Limit = 10\n",
+			pattern: `(const_declaration (const_spec name: (identifier) @name value: (expression_list (int_literal) @val)) @spec) @decl`,
+			want:    1,
+		},
+		{
+			name:    "composite literal keyed element",
+			src:     "package demo\n\ntype Point struct{ X, Y int }\n\nfunc run() {\n\tp := Point{X: 1}\n\ts := []int{7}\n\t_, _ = p, s\n}\n",
+			pattern: `(composite_literal type: (type_identifier) @typ body: (literal_value (keyed_element (literal_element (identifier) @key) (literal_element (int_literal) @val) @elem) @body)) @lit`,
+			want:    1,
+		},
+		{
+			name:    "composite literal element",
+			src:     "package demo\n\ntype Point struct{ X, Y int }\n\nfunc run() {\n\tp := Point{X: 1}\n\ts := []int{7}\n\t_, _ = p, s\n}\n",
+			pattern: `(composite_literal body: (literal_value (literal_element (int_literal) @val) @elem) @body) @lit`,
+			want:    1,
+		},
+		{
+			name:    "func literal",
+			src:     "package demo\n\nfunc run() {\n\tf := func(a int) string { return \"x\" }\n\t_ = f\n}\n",
+			pattern: `(func_literal parameters: (parameter_list (parameter_declaration name: (identifier) @param type: (type_identifier) @ptyp) @decl) @params result: (type_identifier) @res body: (block (return_statement (expression_list (interpreted_string_literal) @s) @ret) @body)) @lit`,
+			want:    1,
+		},
+		{
+			name:    "expression statement call",
+			src:     "package demo\n\nfunc run() {\n\tf(1)\n\tdefer cleanup()\n}\n",
+			pattern: `(expression_statement (call_expression function: (identifier) @callee) @call) @stmt`,
+			want:    1,
+		},
+		{
+			name:    "defer statement call",
+			src:     "package demo\n\nfunc run() {\n\tf(1)\n\tdefer cleanup()\n\tgo worker()\n}\n",
+			pattern: `(defer_statement (call_expression function: (identifier) @callee) @call) @stmt`,
+			want:    1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeMatchTree(t, map[string]string{"demo.go": tc.src})
+			matches, out := execCodeMatchShared(t, tc.pattern, root)
+			if matches != tc.want {
+				t.Fatalf("pattern %q matches = %d, want %d\n%s", tc.pattern, matches, tc.want, out)
+			}
+		})
+	}
+}
+
 func TestCodeMatchUnsupportedLanguage(t *testing.T) {
 	tool := CodeMatchTool{}
 	if _, err := tool.Execute(testCtx(), json.RawMessage(

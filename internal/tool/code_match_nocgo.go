@@ -47,6 +47,86 @@ type captureInstance struct {
 	node ast.Node
 }
 
+// syntheticListNode stands in for a tree-sitter list node go/ast does not
+// have as a node type: expression_list / argument_list (flat []ast.Expr
+// slices), literal_value / literal_element (composite literal elements),
+// and import_spec_list / var_spec_list (grouped declaration specs). It
+// carries the span of the underlying tokens so capture/snippet positions
+// behave like the real node. It must never be handed to ast.Inspect /
+// ast.Walk (unknown node types panic there); childCandidates handles
+// synthetic parents explicitly before the descendant fallback.
+type syntheticListNode struct {
+	kind  string
+	pos   token.Pos
+	end   token.Pos
+	elems []ast.Node
+}
+
+func (n *syntheticListNode) Pos() token.Pos { return n.pos }
+func (n *syntheticListNode) End() token.Pos { return n.end }
+
+func exprListNode(kind string, exprs []ast.Expr) *syntheticListNode {
+	if len(exprs) == 0 {
+		return nil
+	}
+	elems := make([]ast.Node, 0, len(exprs))
+	for _, e := range exprs {
+		elems = append(elems, e)
+	}
+	return &syntheticListNode{kind: kind, pos: exprs[0].Pos(), end: exprs[len(exprs)-1].End(), elems: elems}
+}
+
+// exprFieldTargets are the field targets for a tree-sitter list-valued
+// field backed by a []ast.Expr in go/ast: the synthetic list node first
+// (the tree-sitter spelling, e.g. left: (expression_list ...)), then each
+// element (the direct spelling, e.g. left: (identifier) @x). The matcher
+// tries targets in order and keeps the first that matches.
+func exprFieldTargets(kind string, exprs []ast.Expr) []ast.Node {
+	if len(exprs) == 0 {
+		return nil
+	}
+	out := []ast.Node{exprListNode(kind, exprs)}
+	for _, e := range exprs {
+		out = append(out, e)
+	}
+	return out
+}
+
+func literalValueNode(lit *ast.CompositeLit) *syntheticListNode {
+	elems := make([]ast.Node, 0, len(lit.Elts))
+	for _, e := range lit.Elts {
+		elems = append(elems, e)
+	}
+	return &syntheticListNode{kind: "literal_value", pos: lit.Lbrace, end: lit.Rbrace + 1, elems: elems}
+}
+
+func literalElementNode(expr ast.Expr) *syntheticListNode {
+	return &syntheticListNode{kind: "literal_element", pos: expr.Pos(), end: expr.End(), elems: []ast.Node{expr}}
+}
+
+func specListNode(kind string, specs []ast.Spec, pos, end token.Pos) *syntheticListNode {
+	elems := make([]ast.Node, 0, len(specs))
+	for _, s := range specs {
+		elems = append(elems, s)
+	}
+	return &syntheticListNode{kind: kind, pos: pos, end: end, elems: elems}
+}
+
+// funcResultTargets resolves a grammar `result` field: a parameter_list
+// when results are parenthesized/multiple, the bare type node for a
+// single unnamed result. Both shapes are offered (list first) so either
+// tree-sitter spelling matches.
+func funcResultTargets(results *ast.FieldList) []ast.Node {
+	if results == nil {
+		return nil
+	}
+	out := []ast.Node{results}
+	if len(results.List) == 1 && len(results.List[0].Names) == 0 {
+		out = append(out, results.List[0].Type)
+	}
+	return out
+}
+
 // nodeKindMatches reports whether node is an instance of query node type
 // qtype. identifier/type_identifier/field_identifier all map to *ast.Ident;
 // their distinction is enforced positionally by field resolution, not here.
@@ -64,6 +144,78 @@ func nodeKindMatches(qtype string, node ast.Node) bool {
 	case "type_spec":
 		_, ok := node.(*ast.TypeSpec)
 		return ok
+	case "import_declaration":
+		decl, ok := node.(*ast.GenDecl)
+		return ok && decl.Tok == token.IMPORT
+	case "import_spec":
+		_, ok := node.(*ast.ImportSpec)
+		return ok
+	case "var_declaration":
+		decl, ok := node.(*ast.GenDecl)
+		return ok && decl.Tok == token.VAR
+	case "const_declaration":
+		decl, ok := node.(*ast.GenDecl)
+		return ok && decl.Tok == token.CONST
+	case "var_spec", "const_spec":
+		// Both are *ast.ValueSpec in go/ast; the VAR/CONST distinction is
+		// enforced positionally (candidateNodes / childCandidates by
+		// parent declaration), not here.
+		_, ok := node.(*ast.ValueSpec)
+		return ok
+	case "assignment_statement":
+		st, ok := node.(*ast.AssignStmt)
+		return ok && st.Tok != token.DEFINE
+	case "short_var_declaration":
+		st, ok := node.(*ast.AssignStmt)
+		return ok && st.Tok == token.DEFINE
+	case "composite_literal":
+		_, ok := node.(*ast.CompositeLit)
+		return ok
+	case "keyed_element":
+		_, ok := node.(*ast.KeyValueExpr)
+		return ok
+	case "func_literal":
+		_, ok := node.(*ast.FuncLit)
+		return ok
+	case "expression_statement":
+		_, ok := node.(*ast.ExprStmt)
+		return ok
+	case "binary_expression":
+		_, ok := node.(*ast.BinaryExpr)
+		return ok
+	case "unary_expression":
+		_, ok := node.(*ast.UnaryExpr)
+		return ok
+	case "index_expression":
+		switch node.(type) {
+		case *ast.IndexExpr, *ast.IndexListExpr:
+			return true
+		}
+		return false
+	case "slice_expression":
+		_, ok := node.(*ast.SliceExpr)
+		return ok
+	case "type_assertion_expression":
+		_, ok := node.(*ast.TypeAssertExpr)
+		return ok
+	case "parenthesized_expression":
+		_, ok := node.(*ast.ParenExpr)
+		return ok
+	case "return_statement":
+		_, ok := node.(*ast.ReturnStmt)
+		return ok
+	case "defer_statement":
+		_, ok := node.(*ast.DeferStmt)
+		return ok
+	case "go_statement":
+		_, ok := node.(*ast.GoStmt)
+		return ok
+	case "block":
+		_, ok := node.(*ast.BlockStmt)
+		return ok
+	case "expression_list", "argument_list", "literal_value", "literal_element", "import_spec_list", "var_spec_list":
+		syn, ok := node.(*syntheticListNode)
+		return ok && syn.kind == qtype
 	case "call_expression":
 		_, ok := node.(*ast.CallExpr)
 		return ok
@@ -85,9 +237,27 @@ func nodeKindMatches(qtype string, node ast.Node) bool {
 	case "identifier", "type_identifier", "field_identifier":
 		_, ok := node.(*ast.Ident)
 		return ok
+	case "true", "false", "nil", "iota":
+		id, ok := node.(*ast.Ident)
+		return ok && id.Name == qtype
 	case "string_literal":
 		lit, ok := node.(*ast.BasicLit)
 		return ok && lit.Kind == token.STRING
+	case "interpreted_string_literal":
+		lit, ok := node.(*ast.BasicLit)
+		return ok && lit.Kind == token.STRING && strings.HasPrefix(lit.Value, "\"")
+	case "raw_string_literal":
+		lit, ok := node.(*ast.BasicLit)
+		return ok && lit.Kind == token.STRING && strings.HasPrefix(lit.Value, "`")
+	case "int_literal":
+		lit, ok := node.(*ast.BasicLit)
+		return ok && lit.Kind == token.INT
+	case "float_literal":
+		lit, ok := node.(*ast.BasicLit)
+		return ok && lit.Kind == token.FLOAT
+	case "rune_literal":
+		lit, ok := node.(*ast.BasicLit)
+		return ok && lit.Kind == token.CHAR
 	default:
 		return false
 	}
@@ -185,6 +355,114 @@ func candidateNodes(qtype string, file *ast.File) []ast.Node {
 			return true
 		})
 		return out
+	case "import_declaration", "var_declaration", "const_declaration":
+		ast.Inspect(file, func(n ast.Node) bool {
+			if n != nil && nodeKindMatches(qtype, n) {
+				out = append(out, n)
+			}
+			return true
+		})
+		return out
+	case "import_spec":
+		ast.Inspect(file, func(n ast.Node) bool {
+			if spec, ok := n.(*ast.ImportSpec); ok {
+				out = append(out, spec)
+			}
+			return true
+		})
+		return out
+	case "var_spec", "const_spec":
+		wantTok := token.VAR
+		if qtype == "const_spec" {
+			wantTok = token.CONST
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			decl, ok := n.(*ast.GenDecl)
+			if !ok || decl.Tok != wantTok {
+				return true
+			}
+			for _, spec := range decl.Specs {
+				out = append(out, spec)
+			}
+			return true
+		})
+		return out
+	case "import_spec_list", "var_spec_list":
+		wantTok := token.IMPORT
+		kind := "import_spec_list"
+		if qtype == "var_spec_list" {
+			wantTok = token.VAR
+			kind = "var_spec_list"
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			decl, ok := n.(*ast.GenDecl)
+			if !ok || decl.Tok != wantTok || !decl.Lparen.IsValid() {
+				return true
+			}
+			out = append(out, specListNode(kind, decl.Specs, decl.Lparen, decl.Rparen+1))
+			return true
+		})
+		return out
+	case "expression_list":
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.AssignStmt:
+				if l := exprListNode("expression_list", x.Lhs); l != nil {
+					out = append(out, l)
+				}
+				if r := exprListNode("expression_list", x.Rhs); r != nil {
+					out = append(out, r)
+				}
+			case *ast.ValueSpec:
+				if l := exprListNode("expression_list", x.Values); l != nil {
+					out = append(out, l)
+				}
+			case *ast.ReturnStmt:
+				if l := exprListNode("expression_list", x.Results); l != nil {
+					out = append(out, l)
+				}
+			}
+			return true
+		})
+		return out
+	case "argument_list":
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			if l := exprListNode("argument_list", call.Args); l != nil {
+				l.pos = call.Lparen
+				l.end = call.Rparen + 1
+				out = append(out, l)
+			} else {
+				out = append(out, &syntheticListNode{kind: "argument_list", pos: call.Lparen, end: call.Rparen + 1})
+			}
+			return true
+		})
+		return out
+	case "literal_value":
+		ast.Inspect(file, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.CompositeLit); ok {
+				out = append(out, literalValueNode(lit))
+			}
+			return true
+		})
+		return out
+	case "literal_element":
+		ast.Inspect(file, func(n ast.Node) bool {
+			lit, ok := n.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			for _, e := range lit.Elts {
+				if _, keyed := e.(*ast.KeyValueExpr); !keyed {
+					out = append(out, literalElementNode(e))
+				}
+			}
+			return true
+		})
+		return out
 	default:
 		ast.Inspect(file, func(n ast.Node) bool {
 			if n != nil && nodeKindMatches(qtype, n) {
@@ -218,8 +496,12 @@ func fieldTargets(qtype string, node ast.Node, field string) []ast.Node {
 				return []ast.Node{fn.Type.Params}
 			}
 		case "result":
-			if fn.Type != nil && fn.Type.Results != nil {
-				return []ast.Node{fn.Type.Results}
+			if fn.Type != nil {
+				return funcResultTargets(fn.Type.Results)
+			}
+		case "body":
+			if fn.Body != nil {
+				return []ast.Node{fn.Body}
 			}
 		}
 	case "type_declaration":
@@ -249,10 +531,186 @@ func fieldTargets(qtype string, node ast.Node, field string) []ast.Node {
 		}
 	case "call_expression":
 		call, ok := node.(*ast.CallExpr)
-		if !ok || field != "function" {
+		if !ok {
 			return nil
 		}
-		return []ast.Node{call.Fun}
+		switch field {
+		case "function":
+			return []ast.Node{call.Fun}
+		case "arguments":
+			if len(call.Args) == 0 {
+				return []ast.Node{&syntheticListNode{kind: "argument_list", pos: call.Lparen, end: call.Rparen + 1}}
+			}
+			l := exprListNode("argument_list", call.Args)
+			l.pos = call.Lparen
+			l.end = call.Rparen + 1
+			return []ast.Node{l}
+		}
+		return nil
+	case "import_spec":
+		spec, ok := node.(*ast.ImportSpec)
+		if !ok {
+			return nil
+		}
+		switch field {
+		case "name":
+			if spec.Name != nil {
+				return []ast.Node{spec.Name}
+			}
+		case "path":
+			if spec.Path != nil {
+				return []ast.Node{spec.Path}
+			}
+		}
+		return nil
+	case "var_spec", "const_spec":
+		spec, ok := node.(*ast.ValueSpec)
+		if !ok {
+			return nil
+		}
+		switch field {
+		case "name":
+			out := make([]ast.Node, 0, len(spec.Names))
+			for _, name := range spec.Names {
+				out = append(out, name)
+			}
+			return out
+		case "type":
+			if spec.Type != nil {
+				return []ast.Node{spec.Type}
+			}
+		case "value":
+			return exprFieldTargets("expression_list", spec.Values)
+		}
+		return nil
+	case "assignment_statement", "short_var_declaration":
+		st, ok := node.(*ast.AssignStmt)
+		if !ok {
+			return nil
+		}
+		switch field {
+		case "left":
+			return exprFieldTargets("expression_list", st.Lhs)
+		case "right":
+			return exprFieldTargets("expression_list", st.Rhs)
+		}
+		return nil
+	case "composite_literal":
+		lit, ok := node.(*ast.CompositeLit)
+		if !ok {
+			return nil
+		}
+		switch field {
+		case "type":
+			if lit.Type != nil {
+				return []ast.Node{lit.Type}
+			}
+		case "body":
+			return []ast.Node{literalValueNode(lit)}
+		}
+		return nil
+	case "keyed_element":
+		kv, ok := node.(*ast.KeyValueExpr)
+		if !ok {
+			return nil
+		}
+		switch field {
+		case "key":
+			return []ast.Node{literalElementNode(kv.Key), kv.Key}
+		case "value":
+			return []ast.Node{literalElementNode(kv.Value), kv.Value}
+		}
+		return nil
+	case "func_literal":
+		fn, ok := node.(*ast.FuncLit)
+		if !ok || fn.Type == nil {
+			return nil
+		}
+		switch field {
+		case "parameters":
+			if fn.Type.Params != nil {
+				return []ast.Node{fn.Type.Params}
+			}
+		case "result":
+			return funcResultTargets(fn.Type.Results)
+		case "body":
+			if fn.Body != nil {
+				return []ast.Node{fn.Body}
+			}
+		}
+		return nil
+	case "binary_expression":
+		bin, ok := node.(*ast.BinaryExpr)
+		if !ok {
+			return nil
+		}
+		switch field {
+		case "left":
+			return []ast.Node{bin.X}
+		case "right":
+			return []ast.Node{bin.Y}
+		}
+		return nil
+	case "unary_expression":
+		u, ok := node.(*ast.UnaryExpr)
+		if !ok || field != "operand" {
+			return nil
+		}
+		return []ast.Node{u.X}
+	case "index_expression":
+		switch ix := node.(type) {
+		case *ast.IndexExpr:
+			switch field {
+			case "operand":
+				return []ast.Node{ix.X}
+			case "index":
+				return []ast.Node{ix.Index}
+			}
+		case *ast.IndexListExpr:
+			switch field {
+			case "operand":
+				return []ast.Node{ix.X}
+			case "index":
+				return exprFieldTargets("expression_list", ix.Indices)
+			}
+		}
+		return nil
+	case "slice_expression":
+		sl, ok := node.(*ast.SliceExpr)
+		if !ok {
+			return nil
+		}
+		switch field {
+		case "operand":
+			return []ast.Node{sl.X}
+		case "start":
+			if sl.Low != nil {
+				return []ast.Node{sl.Low}
+			}
+		case "end":
+			if sl.High != nil {
+				return []ast.Node{sl.High}
+			}
+		case "capacity":
+			if sl.Max != nil {
+				return []ast.Node{sl.Max}
+			}
+		}
+		return nil
+	case "type_assertion_expression":
+		ta, ok := node.(*ast.TypeAssertExpr)
+		if !ok {
+			return nil
+		}
+		switch field {
+		case "operand":
+			return []ast.Node{ta.X}
+		case "type":
+			if ta.Type != nil {
+				return []ast.Node{ta.Type}
+			}
+		}
+		return nil
 	case "selector_expression":
 		sel, ok := node.(*ast.SelectorExpr)
 		if !ok {
@@ -291,6 +749,138 @@ func fieldTargets(qtype string, node ast.Node, field string) []ast.Node {
 // (type_spec ...)) and similar nestings working across go/ast's flatter tree.
 func childCandidates(parentType string, node ast.Node, child *queryNode) []ast.Node {
 	switch parentType {
+	case "expression_list", "argument_list", "import_spec_list", "var_spec_list", "literal_element":
+		// Synthetic parents are handled here, before the ast.Inspect
+		// descendant fallback (which cannot walk synthetic nodes).
+		syn, ok := node.(*syntheticListNode)
+		if !ok {
+			return nil
+		}
+		return syn.elems
+	case "literal_value":
+		syn, ok := node.(*syntheticListNode)
+		if !ok {
+			return nil
+		}
+		out := make([]ast.Node, 0, len(syn.elems))
+		for _, e := range syn.elems {
+			if _, keyed := e.(*ast.KeyValueExpr); keyed {
+				out = append(out, e)
+			} else if expr, ok := e.(ast.Expr); ok {
+				out = append(out, literalElementNode(expr))
+			}
+		}
+		return out
+	case "import_declaration":
+		decl, ok := node.(*ast.GenDecl)
+		if !ok {
+			return nil
+		}
+		switch child.Type {
+		case "import_spec":
+			out := make([]ast.Node, 0, len(decl.Specs))
+			for _, spec := range decl.Specs {
+				out = append(out, spec)
+			}
+			return out
+		case "import_spec_list":
+			if decl.Lparen.IsValid() {
+				return []ast.Node{specListNode("import_spec_list", decl.Specs, decl.Lparen, decl.Rparen+1)}
+			}
+			return nil
+		}
+	case "var_declaration":
+		decl, ok := node.(*ast.GenDecl)
+		if !ok {
+			return nil
+		}
+		switch child.Type {
+		case "var_spec":
+			out := make([]ast.Node, 0, len(decl.Specs))
+			for _, spec := range decl.Specs {
+				out = append(out, spec)
+			}
+			return out
+		case "var_spec_list":
+			if decl.Lparen.IsValid() {
+				return []ast.Node{specListNode("var_spec_list", decl.Specs, decl.Lparen, decl.Rparen+1)}
+			}
+			return nil
+		case "const_spec":
+			return nil
+		}
+	case "const_declaration":
+		decl, ok := node.(*ast.GenDecl)
+		if !ok {
+			return nil
+		}
+		switch child.Type {
+		case "const_spec":
+			out := make([]ast.Node, 0, len(decl.Specs))
+			for _, spec := range decl.Specs {
+				out = append(out, spec)
+			}
+			return out
+		case "var_spec":
+			return nil
+		}
+	case "composite_literal":
+		lit, ok := node.(*ast.CompositeLit)
+		if !ok {
+			return nil
+		}
+		if child.Type == "literal_value" {
+			return []ast.Node{literalValueNode(lit)}
+		}
+	case "keyed_element":
+		kv, ok := node.(*ast.KeyValueExpr)
+		if !ok {
+			return nil
+		}
+		// The bundled cgo grammar gives keyed_element unfielded
+		// literal_element children; offer the wrappers first, then the
+		// raw key/value expressions for direct child patterns.
+		return []ast.Node{literalElementNode(kv.Key), kv.Key, literalElementNode(kv.Value), kv.Value}
+	case "expression_statement":
+		st, ok := node.(*ast.ExprStmt)
+		if !ok {
+			return nil
+		}
+		return []ast.Node{st.X}
+	case "parenthesized_expression":
+		paren, ok := node.(*ast.ParenExpr)
+		if !ok {
+			return nil
+		}
+		return []ast.Node{paren.X}
+	case "return_statement":
+		ret, ok := node.(*ast.ReturnStmt)
+		if !ok {
+			return nil
+		}
+		return exprFieldTargets("expression_list", ret.Results)
+	case "defer_statement":
+		st, ok := node.(*ast.DeferStmt)
+		if !ok || st.Call == nil {
+			return nil
+		}
+		return []ast.Node{st.Call}
+	case "go_statement":
+		st, ok := node.(*ast.GoStmt)
+		if !ok || st.Call == nil {
+			return nil
+		}
+		return []ast.Node{st.Call}
+	case "block":
+		blk, ok := node.(*ast.BlockStmt)
+		if !ok {
+			return nil
+		}
+		out := make([]ast.Node, 0, len(blk.List))
+		for _, stmt := range blk.List {
+			out = append(out, stmt)
+		}
+		return out
 	case "type_declaration":
 		decl, ok := node.(*ast.GenDecl)
 		if !ok {
@@ -329,7 +919,11 @@ func childCandidates(parentType string, node ast.Node, child *queryNode) []ast.N
 		}
 		return out
 	}
-	// Descendant fallback (excludes node itself).
+	// Descendant fallback (excludes node itself). Synthetic nodes have no
+	// go/ast descendants to walk; their elements are the candidates.
+	if syn, ok := node.(*syntheticListNode); ok {
+		return syn.elems
+	}
 	var out []ast.Node
 	ast.Inspect(node, func(n ast.Node) bool {
 		if n != nil && n != node {
