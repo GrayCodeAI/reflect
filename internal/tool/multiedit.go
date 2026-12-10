@@ -112,5 +112,6 @@ func (MultiEditTool) Execute(ctx context.Context, input json.RawMessage) (string
 	if err := writeGuardedFile(ctx, p.FilePath, []byte(content), 0o600); err != nil {
 		return "", fmt.Errorf("write file: %w", err)
 	}
-	return fmt.Sprintf("Applied %d/%d edit(s) to %s.", applied, applied+failed, p.FilePath), nil
+	formatNote := postWriteLSPFormat(ctx, p.FilePath)
+	return fmt.Sprintf("Applied %d/%d edit(s) to %s.%s", applied, applied+failed, p.FilePath, formatNote), nil
 }

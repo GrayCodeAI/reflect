@@ -151,6 +151,7 @@ func (FileEditTool) Execute(ctx context.Context, input json.RawMessage) (string,
 		}
 	}
 	lintNote := postWriteLint(ctx, path)
+	lintNote += postWriteLSPFormat(ctx, path)
 	return fmt.Sprintf("Edited %s (replaced 1 occurrence)%s%s", path, fuzzyNote, lintNote), nil
 }
 
