@@ -42,6 +42,15 @@ engine API (`safety.PermissionRequest` → bool callback,
 offered until the engine exposes a remembered-outcome channel; the parallel
 `feat/permission-collapse` work owns tier/rule-store changes and this plan
 deliberately does not touch them. MCP tools remain `Untrusted` + high-risk
+
+> Integration update (#14 into top20-integration, after #1 permission
+> collapse): `allow_always`/`reject_always` ARE now offered and wired
+> trivially — selecting one records a session-scoped exact remembered rule
+> (`PermissionService.RememberSessionExact` for tool+identity) in addition
+> to the bool answer. Later identical calls in the same session are then
+> honored by the engine's remembered-rule store without re-prompting; the
+> rule still sits after governance/never-allow/destructive fail-closed
+> stages and does not persist across sessions.
 in the engine for every approval category (category is recorded metadata,
 never auto-approval).
 

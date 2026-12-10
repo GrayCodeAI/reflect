@@ -148,8 +148,9 @@ func TestConformance_ToolCallKindAndStatus(t *testing.T) {
 }
 
 // request_permission mapping: engine PermissionRequest -> ACP params with
-// allow_once/reject_once options (the current engine API is bool-only), and
-// ACP outcome -> bool, fail-closed on cancel/error.
+// allow_once/allow_always/reject_once/reject_always options (the engine
+// callback is bool-only; *_always records a session-scoped exact remembered
+// rule in permissionFnFor), and ACP outcome -> bool, fail-closed on cancel/error.
 func TestConformance_PermissionMapping(t *testing.T) {
 	params := permissionRequestParams("sess_1", safety.PermissionRequest{
 		PermissionRequest: contracts.PermissionRequest{
@@ -164,8 +165,8 @@ func TestConformance_PermissionMapping(t *testing.T) {
 		t.Fatalf("toolCall = %+v", tc)
 	}
 	opts, _ := params["options"].([]any)
-	if len(opts) != 2 {
-		t.Fatalf("options = %+v, want allow_once + reject_once", params["options"])
+	if len(opts) != 4 {
+		t.Fatalf("options = %+v, want allow_once/allow_always/reject_once/reject_always", params["options"])
 	}
 
 	cases := []struct {
@@ -174,7 +175,9 @@ func TestConformance_PermissionMapping(t *testing.T) {
 		want bool
 	}{
 		{"selected allow", rpcMessage{Result: json.RawMessage(`{"outcome":{"outcome":"selected","optionId":"allow"}}`)}, true},
+		{"selected allow_always", rpcMessage{Result: json.RawMessage(`{"outcome":{"outcome":"selected","optionId":"allow_always"}}`)}, true},
 		{"selected reject", rpcMessage{Result: json.RawMessage(`{"outcome":{"outcome":"selected","optionId":"reject"}}`)}, false},
+		{"selected reject_always", rpcMessage{Result: json.RawMessage(`{"outcome":{"outcome":"selected","optionId":"reject_always"}}`)}, false},
 		{"cancelled", rpcMessage{Result: json.RawMessage(`{"outcome":{"outcome":"cancelled"}}`)}, false},
 		{"rpc error", rpcMessage{Error: &rpcError{Code: -32603, Message: "boom"}}, false},
 		{"empty", rpcMessage{}, false},
@@ -184,5 +187,16 @@ func TestConformance_PermissionMapping(t *testing.T) {
 		if got := permissionAllowed(tc.resp); got != tc.want {
 			t.Errorf("%s: permissionAllowed = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+	// *_always selections must surface the always flag for the
+	// session-scoped exact remembered-rule recording in permissionFnFor.
+	if a, always := permissionOutcome(rpcMessage{Result: json.RawMessage(`{"outcome":{"outcome":"selected","optionId":"allow_always"}}`)}); !a || !always {
+		t.Errorf("allow_always outcome = (%v,%v), want (true,true)", a, always)
+	}
+	if a, always := permissionOutcome(rpcMessage{Result: json.RawMessage(`{"outcome":{"outcome":"selected","optionId":"reject_always"}}`)}); a || !always {
+		t.Errorf("reject_always outcome = (%v,%v), want (false,true)", a, always)
+	}
+	if a, always := permissionOutcome(rpcMessage{Result: json.RawMessage(`{"outcome":{"outcome":"selected","optionId":"allow"}}`)}); !a || always {
+		t.Errorf("allow outcome = (%v,%v), want (true,false)", a, always)
 	}
 }

@@ -12,7 +12,8 @@
 // Scope: the core agent-side methods (initialize, session/new, session/load,
 // session/prompt, session/cancel), streamed session/update notifications, and
 // client-routed tool approvals via session/request_permission mapped onto
-// the permission engine's bool callback (allow once / reject once). File
+// the permission engine's bool callback (allow once / reject once, plus
+// session-scoped exact always outcomes). File
 // reads/writes use reflect's local tools; client fs routing and
 // client-supplied MCP servers (session/new mcpServers) are accepted and
 // ignored — reflect hosts its own tools.
@@ -825,14 +826,24 @@ func toolCallStatus(state engine.ToolState) string {
 // permissionFnFor returns a PermissionFn that asks the ACP client to approve a
 // tool call via session/request_permission, falling back to denial on timeout.
 //
-// Mapping onto the current permission engine API: the engine's callback is
-// bool-only (allow once / deny), so only allow_once/reject_once options are
-// offered — ACP allow_always/reject_always cannot be honored until the
-// engine gains a remembered-rule outcome channel. toolName/identity ride
-// along as reflect extensions next to the spec-shaped toolCall/options.
-func (s *Server) permissionFnFor(sessionID string) func(safety.PermissionRequest) {
+// Mapping onto the permission engine API: the engine's callback is bool-only
+// (allow once / deny this once), so allow_always/reject_always are honored by
+// recording a session-scoped exact remembered rule for this tool+identity
+// (PermissionService.RememberSessionExact, consulted by the engine's single
+// remembered-rule store on later calls) when the client selects them. The
+// scope is deliberately the exact identity for this session only — narrower
+// than a persistent project rule — and the store sits after the governance,
+// never-allow, and destructive fail-closed stages, so allow_always cannot
+// override those. toolName/identity ride along as reflect extensions next to
+// the spec-shaped toolCall/options.
+func (s *Server) permissionFnFor(sessionID string, permsvc *engine.PermissionService) func(safety.PermissionRequest) {
 	return func(req safety.PermissionRequest) {
-		allowed := s.requestPermission(req.Context, permissionRequestParams(sessionID, req))
+		allowed, always := s.requestPermissionOutcome(req.Context, permissionRequestParams(sessionID, req))
+		if always && permsvc != nil {
+			// Best-effort only: a failed remember degrades to allow-once
+			// for this call (the bool below still honors the selection).
+			permsvc.RememberSessionExact(req.ToolName, req.Identity, allowed)
+		}
 		if req.Response != nil {
 			req.Response <- allowed
 		}
@@ -854,7 +865,9 @@ func permissionRequestParams(sessionID string, req safety.PermissionRequest) map
 		},
 		"options": []any{
 			map[string]any{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+			map[string]any{"optionId": "allow_always", "name": "Allow always (this session, exact call)", "kind": "allow_always"},
 			map[string]any{"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+			map[string]any{"optionId": "reject_always", "name": "Reject always (this session, exact call)", "kind": "reject_always"},
 		},
 	}
 }
@@ -870,24 +883,53 @@ type permissionResult struct {
 // selects our "allow" option. Cancelled outcomes, RPC errors, and malformed
 // results all deny (fail closed).
 func permissionAllowed(resp rpcMessage) bool {
+	allowed, _ := permissionOutcome(resp)
+	return allowed
+}
+
+// permissionOutcome parses a session/request_permission response into
+// (allowed, always): allow/allow_always select allowed=true, with always
+// marking the *_always options; reject/reject_always select false (always
+// marks session-scoped exact denial). Anything else fails closed.
+func permissionOutcome(resp rpcMessage) (allowed, always bool) {
 	if resp.Error != nil || resp.Result == nil {
-		return false
+		return false, false
 	}
 	var pr permissionResult
 	if err := json.Unmarshal(resp.Result, &pr); err != nil {
-		return false
+		return false, false
 	}
-	return pr.Outcome.Outcome == "selected" && pr.Outcome.OptionID == "allow"
+	if pr.Outcome.Outcome != "selected" {
+		return false, false
+	}
+	switch pr.Outcome.OptionID {
+	case "allow":
+		return true, false
+	case "allow_always":
+		return true, true
+	case "reject":
+		return false, false
+	case "reject_always":
+		return false, true
+	default:
+		return false, false
+	}
 }
 
 // requestPermission issues a server->client session/request_permission request
 // and blocks for the reply. Returns true only on an explicit "allow" selection.
 func (s *Server) requestPermission(ctx context.Context, params map[string]any) bool {
+	allowed, _ := s.requestPermissionOutcome(ctx, params)
+	return allowed
+}
+
+// requestPermissionOutcome is requestPermission plus the always flag.
+func (s *Server) requestPermissionOutcome(ctx context.Context, params map[string]any) (allowed, always bool) {
 	resp, ok := s.callContext(ctx, "session/request_permission", params, 5*time.Minute)
 	if !ok {
-		return false
+		return false, false
 	}
-	return permissionAllowed(resp)
+	return permissionOutcome(resp)
 }
 
 // call sends a server-initiated JSON-RPC request and waits for the response.

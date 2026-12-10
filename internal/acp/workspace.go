@@ -69,7 +69,7 @@ func (s *Server) buildSession(cwd string) (*engine.Session, error) {
 }
 
 func (s *Server) bindSession(id string, sess *engine.Session, record *session.Session) *acpSession {
-	sess.SetPermissionFn(s.permissionFnFor(id))
+	sess.SetPermissionFn(s.permissionFnFor(id, sess.PermSvc()))
 	ask := func(ctx context.Context, input tool.AskUserInput) (string, error) {
 		resp, ok := s.callContext(ctx, "session/askUser", map[string]any{"sessionId": id, "question": input.Question, "input": input}, 5*time.Minute)
 		var answer struct {
