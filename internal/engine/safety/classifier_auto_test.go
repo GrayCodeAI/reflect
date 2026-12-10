@@ -449,6 +449,138 @@ func TestClassifierAuditLogFormatShowsHashOnlyFields(t *testing.T) {
 	}
 }
 
+// OnClassifierDecision fires once per audited decision beside the ring,
+// and propagates through clone()/Copy() like the other shared services.
+func TestClassifierAuto_OnClassifierDecisionFiresAndClonePropagates(t *testing.T) {
+	fake := &fakeAutoClassifier{verdict: VerdictApprove, modelID: "hook-model"}
+	pe, _ := newClassifierEngine(t, fake, false)
+	var hooked []ClassifierAuditEntry
+	pe.OnClassifierDecision = func(e ClassifierAuditEntry) { hooked = append(hooked, e) }
+
+	d := pe.CheckToolDecision(context.Background(), bashGrep())
+	if d.Outcome != DecisionAllow {
+		t.Fatalf("decision = %v/%v, want allow", d.Outcome, d.Reason)
+	}
+	if len(hooked) != 1 {
+		t.Fatalf("hook entries = %d, want 1: %+v", len(hooked), hooked)
+	}
+	e := hooked[0]
+	if e.Tool != "Bash" || e.Verdict != "approve" || e.ModelID != "hook-model" || e.Reason != ReasonClassifierApproved {
+		t.Fatalf("hook entry = %+v, want approve/hook-model/classifier_approved", e)
+	}
+	if e.Time.IsZero() || e.ArgsHash != ClassifierArgsHash("Bash", bashGrep().Args) {
+		t.Fatalf("hook entry time/hash = %v/%q, want stamped time + args hash", e.Time, e.ArgsHash)
+	}
+	// Ring remains the /autonomy audit surface, with the same entry.
+	if ring := pe.ClassifierAuditRecent(5); len(ring) != 1 || ring[0].ArgsHash != e.ArgsHash {
+		t.Fatalf("ring after hook = %+v, want the same single entry", ring)
+	}
+
+	// Clone propagation: a Copy() must carry the hook (evaluation clones
+	// are how PermissionService.CheckTool runs decisions).
+	fake.verdict = VerdictDeny
+	clone := pe.Copy()
+	if clone.OnClassifierDecision == nil {
+		t.Fatal("clone lost OnClassifierDecision")
+	}
+	d = clone.CheckToolDecision(context.Background(), bashGrep())
+	if d.Outcome != DecisionDeny || d.Reason != ReasonClassifierDenied {
+		t.Fatalf("clone decision = %v/%v, want classifier deny", d.Outcome, d.Reason)
+	}
+	if len(hooked) != 2 || hooked[1].Verdict != "deny" || hooked[1].Reason != ReasonClassifierDenied {
+		t.Fatalf("hook entries after clone = %+v, want approve then deny", hooked)
+	}
+
+	// Preview evaluation never reaches the classifier stage: no hook.
+	hooked = hooked[:0]
+	if d := pe.EvaluateTool(context.Background(), bashGrep()); d.Outcome != DecisionAsk {
+		t.Fatalf("preview = %v/%v, want ask", d.Outcome, d.Reason)
+	}
+	if len(hooked) != 0 {
+		t.Fatalf("preview fired hook %d times, want 0", len(hooked))
+	}
+}
+
+// Unconsulted outcomes (dangerous-blocked without a model call, and the
+// interactive loop-guard fallthrough) are audited too, so the hook fires
+// for them exactly like the ring records them.
+func TestClassifierAuto_OnClassifierDecisionUnconsultedOutcomes(t *testing.T) {
+	fake := &fakeAutoClassifier{verdict: VerdictApprove, modelID: "m"}
+	pe, _ := newClassifierEngine(t, fake, true)
+	var hooked []ClassifierAuditEntry
+	pe.OnClassifierDecision = func(e ClassifierAuditEntry) { hooked = append(hooked, e) }
+
+	blocked := pe.CheckToolDecision(context.Background(), ToolCallInfo{
+		Name: "Bash", Args: map[string]interface{}{"command": "terraform apply -auto-approve -var env=prod"},
+	})
+	if blocked.Outcome != DecisionDeny || blocked.Reason != ReasonClassifierDangerousBlocked {
+		t.Fatalf("dangerous decision = %v/%v, want deny/classifier_dangerous_blocked", blocked.Outcome, blocked.Reason)
+	}
+	if fake.calls.Load() != 0 {
+		t.Fatal("classifier must not be consulted for a blocked dangerous call")
+	}
+	if len(hooked) != 1 || hooked[0].Verdict != "deny" || hooked[0].Reason != ReasonClassifierDangerousBlocked {
+		t.Fatalf("hook after dangerous-block = %+v, want one dangerous_blocked entry", hooked)
+	}
+
+	// Trip the loop guard with denials, then observe the fallthrough:
+	// audited as loop_guard even though the decision surfaces to the
+	// (approving) user prompt instead of denying.
+	fake.verdict = VerdictDeny
+	for i := 0; i < ClassifierLoopGuardLimit; i++ {
+		pe.CheckToolDecision(context.Background(), bashGrep())
+	}
+	if !pe.ClassifierLoopGuardTripped() {
+		t.Fatal("loop guard must trip")
+	}
+	hooked = hooked[:0]
+	d := pe.CheckToolDecision(context.Background(), bashGrep())
+	if d.Outcome != DecisionAllow || d.Reason != ReasonUserPrompt {
+		t.Fatalf("loop-guard fallthrough = %v/%v, want prompt allow", d.Outcome, d.Reason)
+	}
+	if len(hooked) != 1 || hooked[0].Verdict != "loop_guard" || hooked[0].Reason != ReasonClassifierLoopGuard {
+		t.Fatalf("hook after loop-guard fallthrough = %+v, want one loop_guard entry", hooked)
+	}
+}
+
+// Disabled classifier-auto writes nothing: the hook never fires.
+func TestClassifierAuto_OnClassifierDecisionDisabledWritesNothing(t *testing.T) {
+	clearUnattendedEnv(t)
+	fake := &fakeAutoClassifier{verdict: VerdictApprove, modelID: "m"}
+	pe := NewPermissionEngine()
+	pe.Autonomy = AutonomySemi
+	pe.AutoClassifier = fake // wired but ClassifierAuto stays false
+	var hooked []ClassifierAuditEntry
+	pe.OnClassifierDecision = func(e ClassifierAuditEntry) { hooked = append(hooked, e) }
+	pe.PromptFn = func(req PermissionRequest) { req.Response <- false }
+
+	d := pe.CheckToolDecision(context.Background(), bashGrep())
+	if d.Outcome != DecisionDeny || d.Reason != ReasonUserPrompt {
+		t.Fatalf("disabled decision = %v/%v, want prompt deny", d.Outcome, d.Reason)
+	}
+	if len(hooked) != 0 {
+		t.Fatalf("disabled mode fired hook %d times, want 0", len(hooked))
+	}
+	if fake.calls.Load() != 0 {
+		t.Fatal("disabled classifier must never be consulted")
+	}
+}
+
+// A panicking hook must not change the decision (fail-open persistence).
+func TestClassifierAuto_OnClassifierDecisionPanicIsFailOpen(t *testing.T) {
+	fake := &fakeAutoClassifier{verdict: VerdictApprove, modelID: "m"}
+	pe, _ := newClassifierEngine(t, fake, false)
+	pe.OnClassifierDecision = func(ClassifierAuditEntry) { panic("sink exploded") }
+
+	d := pe.CheckToolDecision(context.Background(), bashGrep())
+	if d.Outcome != DecisionAllow || d.Reason != ReasonClassifierApproved {
+		t.Fatalf("decision with panicking hook = %v/%v, want classifier approve", d.Outcome, d.Reason)
+	}
+	if entries := pe.ClassifierAuditRecent(5); len(entries) != 1 {
+		t.Fatalf("ring entries = %+v, want the approve still recorded", entries)
+	}
+}
+
 func TestClassifierAuditLogFormatEmptyAndNil(t *testing.T) {
 	if got := newClassifierAuditLog(4).Format(50); got != "No classifier decisions recorded yet." {
 		t.Fatalf("empty format = %q, want empty-audit message", got)

@@ -73,6 +73,11 @@ type PermissionService struct {
 	// historical in-process prompt behaviour exactly.
 	pendingStore     *FilePendingApprovalStore
 	pendingSessionID func() string
+	// classifierAuditSink, when installed via SetClassifierAuditSink,
+	// receives every classifier-stage audit entry from the engine for
+	// durable persistence (the session security log). Nil (the default
+	// for directly constructed services) keeps decisions ring-only.
+	classifierAuditSink func(safety.ClassifierAuditEntry)
 	// managedPolicyPath is the trust-root governance policy location
 	// (default governance.ManagedPolicyPath()). Injectable for tests; the
 	// zero/empty value resolves to the platform managed path.
@@ -112,29 +117,100 @@ func (s *PermissionService) RuntimeState() PermissionRuntimeState {
 }
 
 // PolicyView returns a point-in-time view of remembered policy for display.
-// Grants are copied; the exact-rule store remains internally synchronized.
+// Grants are sourced from the primary rule store the decision path
+// consults (pe.Rules), so display matches decisions: expired rules are
+// hidden, and persisted exact rules — migrated into Rules as tool "*"
+// exact rules — are shown exactly once, in the ExactRules appendix,
+// not duplicated in Grants. Grants are copied; the exact-rule store
+// remains internally synchronized. A nil Grants slice means "no
+// remembered rules" (presentation falls back to settings rules).
 func (s *PermissionService) PolicyView() PermissionView {
 	if s == nil {
 		return PermissionView{}
 	}
-	s.mu.RLock()
+	// Write lock (not read): MigrateLegacyRules below mutates the
+	// engine's migration bookkeeping for struct-literal engines whose
+	// Rules store is not built yet, mirroring the decision path's lazy
+	// ensurePrimaryRuleStore. It is idempotent after first migration.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	pe := s.perm
 	exact := s.exact
-	if pe != nil && exact == nil {
-		exact = pe.ExactRules
+	if pe != nil {
+		if exact == nil {
+			exact = pe.ExactRules
+		}
+		pe.MigrateLegacyRules()
 	}
-	var grants []permissions.Grant
 	var exactRules []stableid.RuleSnap
-	if pe != nil && pe.UnifiedGrants != nil {
-		grants = pe.UnifiedGrants.All(time.Now())
-	} else if pe != nil && pe.Memory != nil {
-		grants = pe.Memory.Grants()
-	}
 	if exact != nil {
 		exactRules = exact.List()
 	}
-	s.mu.RUnlock()
-	return PermissionView{Grants: grants, ExactRules: exactRules}
+	var raw []permissions.Grant
+	if pe != nil && pe.Rules != nil {
+		raw = pe.Rules.Grants()
+	}
+	return PermissionView{
+		Grants:     policyViewGrants(raw, exactRules, time.Now()),
+		ExactRules: exactRules,
+	}
+}
+
+// policyViewGrants filters a Rules.Grants() snapshot down to the grants
+// display should show: active rules only (Grants already excludes
+// expired rules; rechecked here at the display boundary), deduped by
+// (tool, pattern, exact, allow) like the legacy UnifiedGrants.All view,
+// and without the migrated forms of persisted exact rules, which the
+// ExactRules appendix already lists. Returns nil when nothing remains.
+func policyViewGrants(raw []permissions.Grant, exactRules []stableid.RuleSnap, now time.Time) []permissions.Grant {
+	if len(raw) == 0 {
+		return nil
+	}
+	migratedExact := make(map[string]struct{}, len(exactRules))
+	for _, snap := range exactRules {
+		migratedExact[migratedExactGrantKey(snap)] = struct{}{}
+	}
+	seen := make(map[string]struct{}, len(raw))
+	var out []permissions.Grant
+	for _, g := range raw {
+		if !g.Active(now) {
+			continue
+		}
+		key := grantDisplayKey(g.Tool, g.Pattern, g.Exact, g.Allow)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		if _, dup := migratedExact[key]; dup {
+			continue
+		}
+		out = append(out, g)
+	}
+	return out
+}
+
+func grantDisplayKey(tool, pattern string, exact, allow bool) string {
+	matchKind := "glob"
+	if exact {
+		matchKind = "exact"
+	}
+	allowTag := "deny"
+	if allow {
+		allowTag = "allow"
+	}
+	return tool + "\x00" + pattern + "\x00" + matchKind + "\x00" + allowTag
+}
+
+// migratedExactGrantKey identifies the primary-store grant a persisted
+// stable-id exact rule migrates to (see migratedExactRulesFromStore in
+// safety): tool "*", exact, pattern = canonical identity with the
+// kind prefix up to the first NUL stripped.
+func migratedExactGrantKey(snap stableid.RuleSnap) string {
+	identity := snap.Key.Canonical
+	if i := strings.IndexByte(identity, 0); i >= 0 {
+		identity = identity[i+1:]
+	}
+	return grantDisplayKey("*", identity, true, snap.Decision == stableid.Allow)
 }
 
 // NewPermissionService constructs a PermissionService with a fresh
@@ -214,6 +290,7 @@ func (s *PermissionService) WithEngine(pe *safety.PermissionEngine) *PermissionS
 	if s.pendingStore != nil {
 		s.installPendingApprovalHookLocked()
 	}
+	s.installClassifierAuditSinkLocked()
 	return s
 }
 
