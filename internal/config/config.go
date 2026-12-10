@@ -10,59 +10,23 @@ import (
 	"time"
 )
 
-// LoadAgentsMD reads AGENTS.md from the current directory or parents.
+// LoadAgentsMD reads the merged project instructions (AGENTS.md/ZERO.md
+// hierarchy plus the personal user file) from the current directory or
+// parents. A single loaded file returns its bare content, as before.
 func LoadAgentsMD() string {
 	dir, _ := os.Getwd()
 	return LoadAgentsMDFrom(dir)
 }
 
+// maxAgentsMDSize caps cross-agent instruction files (CLAUDE.md and
+// friends), which are loaded separately from the AGENTS.md hierarchy.
 const maxAgentsMDSize = 10 * 1024 // 10KB
 
-// agentFiles lists project instruction filenames in priority order.
-var agentFiles = []string{
-	"AGENTS.md",
-}
-
-// sharedAgentFiles lists instruction files under a shared resource directory.
-// Tau reads `.agents/` resources; Reflect honors the same layout in addition to
-// the root-level AGENTS.md, so a repo can keep shared agent instructions in
-// `.agents/AGENTS.md`.
-var sharedAgentFiles = []string{
-	filepath.Join(".agents", "AGENTS.md"),
-}
-
-// LoadAgentsMDFrom reads AGENTS.md from start or its parents.
+// LoadAgentsMDFrom reads the merged instructions from start or its parents
+// up to the nearest git root. See LoadInstructionFilesFrom for the full
+// hierarchy, caps, and ordering.
 func LoadAgentsMDFrom(start string) string {
-	dir := start
-	if dir == "" {
-		dir, _ = os.Getwd()
-	}
-	if abs, err := filepath.Abs(dir); err == nil {
-		dir = abs
-	}
-	for {
-		// Root-level instruction files win over shared-resource ones in the
-		// same directory.
-		for _, name := range append(append([]string{}, agentFiles...), sharedAgentFiles...) {
-			path := filepath.Join(dir, name)
-			data, err := os.ReadFile(path) // #nosec G304 -- dir is the working directory or an ancestor of it; name is a fixed constant
-			if err == nil {
-				content := string(data)
-				if len(data) > maxAgentsMDSize {
-					content = content[:maxAgentsMDSize] + "\n\n[WARNING: AGENTS.md truncated to 10KB]"
-				}
-				// Expand `@path` references (bounded by the git root and strict
-				// size/depth budgets) so AGENTS.md can pull in in-repo files.
-				return expandContextReferences(content, dir, gitRoot(dir))
-			}
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	return ""
+	return mergedLegacyContent(LoadInstructionFilesFrom(start))
 }
 
 // LoadAgentDir returns the path to .agent/ if it exists.
@@ -141,13 +105,16 @@ func BuildDeferredContextWithDirs(addDirs []string) string {
 	if git := GitContext(); git != "" {
 		parts = append(parts, git)
 	}
-	if md := LoadAgentsMDFrom(cwd); md != "" {
-		parts = append(parts, "Project instructions (AGENTS.md):\n"+md)
+	if formatted := FormatInstructions(LoadInstructionFilesFrom(cwd)); formatted != "" {
+		parts = append(parts, formatted)
 	}
 	parts = append(parts, loadCrossAgentInstructions(cwd)...)
 	for _, dir := range extras {
-		if md := LoadAgentsMDFrom(dir); md != "" {
-			parts = append(parts, "Additional directory instructions ("+dir+"):\n"+md)
+		// Additional directories contribute only their project files; the
+		// personal user file is already included once above.
+		files := loadInstructionFiles(dir, instructionLoadOptions{skipUser: true})
+		if formatted := FormatInstructions(files); formatted != "" {
+			parts = append(parts, "Additional directory instructions ("+dir+"):\n"+formatted)
 		}
 	}
 	return strings.Join(parts, "\n")
