@@ -46,7 +46,7 @@ func (LSPTool) Schema() ToolSchema {
 	return ToolSchema{
 		Type: "object",
 		Properties: map[string]SchemaProperty{
-			"action":   {Type: "string", Enum: []interface{}{"diagnostics", "definition", "references", "implementations", "prepare_rename", "rename"}, Description: "LSP action"},
+			"action":   {Type: "string", Enum: []interface{}{"diagnostics", "definition", "references", "implementations", "prepare_rename", "rename", "hover"}, Description: "LSP action"},
 			"path":     {Type: "string", Description: "File path"},
 			"line":     {Type: "integer", Description: "Line number (1-based)"},
 			"column":   {Type: "integer", Description: "Column number (1-based), in the language server's negotiated position encoding units (UTF-16 unless the server negotiated UTF-8, where it is a byte column); columns in results use the same units, and non-empty results headed \"(columns in utf-8 bytes)\" are in UTF-8 byte units when UTF-8 was negotiated. Ignored when symbol is given"},
@@ -109,6 +109,13 @@ func (t LSPTool) run(ctx context.Context, p LSPInput) (string, error) {
 		// through to "unknown LSP action" (symbols is internal to
 		// run — LSPTool's public schema does not advertise it).
 		return "", fmt.Errorf("symbols requires a configured language server for %s; no language server handled this file", p.Path)
+	case "hover":
+		// Hover has no codegraph/linter fallback: only
+		// executeLanguageServer (above), via textDocument/hover, can
+		// back it. Reaching here means no configured language server
+		// handled the file — keep the error honest (and distinct from
+		// "unknown LSP action", since hover is a real action).
+		return "", fmt.Errorf("hover requires a configured language server for %s; no language server handled this file", p.Path)
 	case "rename", "prepare_rename":
 		// Unreachable (handled above), kept so reordering the dispatch cannot
 		// silently turn a rename into a codegraph lookup.
@@ -169,6 +176,10 @@ func (t LSPTool) executeLanguageServer(ctx context.Context, action, path string,
 			var symbols []lsp.SymbolInformation
 			symbols, err = client.DocumentSymbol(ctx, uri)
 			result = formatServerSymbols(symbols, enc)
+		case "hover":
+			var hover *lsp.Hover
+			hover, err = client.Hover(ctx, uri, line-1, column-1)
+			result = formatHover(hover)
 		default:
 			return fmt.Errorf("unsupported language-server action %q", action)
 		}
@@ -215,6 +226,17 @@ func formatServerLocations(title string, locations []lsp.Location, enc lsp.Posit
 		fmt.Fprintf(&b, "- %s:%d:%d\n", strings.TrimPrefix(location.URI, "file://"), location.Range.Start.Line+1, location.Range.Start.Character+1)
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// formatHover renders a hover result as its contents text. A nil
+// hover (the server answered with null) or empty contents yields the
+// honest "no hover" line. Hover displays no columns, so — unlike the
+// formatServer* helpers above — there is no encoding unit to label.
+func formatHover(hover *lsp.Hover) string {
+	if hover == nil || strings.TrimSpace(hover.Contents) == "" {
+		return "No hover found."
+	}
+	return hover.Contents
 }
 
 func formatServerSymbols(symbols []lsp.SymbolInformation, enc lsp.PositionEncoding) string {

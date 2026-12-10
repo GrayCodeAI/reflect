@@ -3,7 +3,6 @@ package tool
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 
 	"github.com/GrayCodeAI/reflect/internal/lsp"
@@ -17,16 +16,12 @@ import (
 // Execution delegates to the in-package LSPTool backend (see the mapping in
 // Execute): the language server configured for a file when one exists, else
 // LSPTool's codegraph/linter fallbacks. It never returns advice text in place
-// of a result. The one exception is hover: internal/lsp has no
-// textDocument/hover client method, so hover fails with
-// errMCPLSPHoverUnsupported instead of pretending to answer.
+// of a result. Hover delegates too (textDocument/hover via LSPClient.Hover);
+// with no configured language server it surfaces LSPTool's honest
+// requires-a-configured-server error instead of pretending to answer.
 type MCPLanguageServerTool struct {
 	Manager *lsp.LSPManager
 }
-
-// errMCPLSPHoverUnsupported names the hover gap honestly: there is no hover
-// backend anywhere in the local LSP stack to delegate to.
-var errMCPLSPHoverUnsupported = errors.New("MCPLSP hover is not supported: the local LSP client (internal/lsp) implements no textDocument/hover request — no hover backend is available")
 
 // MCPLanguageServerInput is the typed input for MCPLanguageServerTool.
 type MCPLanguageServerInput struct {
@@ -84,7 +79,9 @@ var mcpLSPLanguageSchema = MCPLanguageServerTool{}.Schema()
 //	                            ignored, the backend keys off the file)
 //	symbols     -> symbols     (file→path; DocumentSymbol via the language
 //	                            server, honest error when none handles the file)
-//	hover       -> errMCPLSPHoverUnsupported (no hover backend exists)
+//	hover       -> hover       (file→path; textDocument/hover contents
+//	                            text via the language server, honest error
+//	                            when none handles the file)
 func (t MCPLanguageServerTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
 	p, err := DecodeInput[MCPLanguageServerInput]("MCPLanguageServer", input)
 	if err != nil {
@@ -92,7 +89,7 @@ func (t MCPLanguageServerTool) Execute(ctx context.Context, input json.RawMessag
 	}
 
 	switch p.Action {
-	case "definition", "references", "rename", "diagnostics", "symbols":
+	case "definition", "references", "rename", "diagnostics", "symbols", "hover":
 		return LSPTool(t).run(ctx, LSPInput{
 			Action:  p.Action,
 			Path:    p.File,
@@ -101,8 +98,6 @@ func (t MCPLanguageServerTool) Execute(ctx context.Context, input json.RawMessag
 			Symbol:  p.Symbol,
 			NewName: p.NewName,
 		})
-	case "hover":
-		return "", errMCPLSPHoverUnsupported
 	default:
 		return "", fmt.Errorf("unknown action: %s", p.Action)
 	}

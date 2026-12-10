@@ -123,6 +123,7 @@ func initializeParams() map[string]interface{} {
 				"references":         map[string]interface{}{"dynamicRegistration": false},
 				"documentSymbol":     map[string]interface{}{"dynamicRegistration": false},
 				"rename":             map[string]interface{}{"dynamicRegistration": false, "prepareSupport": true},
+				"hover":              map[string]interface{}{"dynamicRegistration": false},
 				"formatting":         map[string]interface{}{"dynamicRegistration": false},
 				"publishDiagnostics": map[string]interface{}{"relatedInformation": false},
 			},
@@ -466,6 +467,124 @@ func (c *LSPClient) PrepareRename(ctx context.Context, uri string, line, char in
 		return nil, nil // not renamable
 	}
 	return &r, nil
+}
+
+// MarkupKind values carried by a MarkupContent hover value.
+const (
+	MarkupKindPlaintext = "plaintext"
+	MarkupKindMarkdown  = "markdown"
+)
+
+// Hover is the decoded result of a textDocument/hover request.
+// Contents is the hover text decoded from whichever legal LSP contents
+// shape the server sent (see parseHoverContents); Range is the
+// optional hovered range, carried through untouched.
+type Hover struct {
+	Contents string
+	Range    *Range
+}
+
+// Hover returns hover information for the symbol at a position. line
+// and char are 0-based, char in the negotiated position encoding — the
+// same passthrough contract as GotoDefinition/FindReferences: callers
+// forward columns in negotiated units and no local conversion is
+// applied. A null result (the server has no hover at this position)
+// returns (nil, nil), distinct from an error.
+func (c *LSPClient) Hover(ctx context.Context, uri string, line, char int) (*Hover, error) {
+	result, err := c.call(ctx, "textDocument/hover", map[string]interface{}{
+		"textDocument": map[string]interface{}{"uri": uri},
+		"position":     map[string]interface{}{"line": line, "character": char},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return parseHoverResult(result)
+}
+
+// parseHoverResult decodes a textDocument/hover result. A null or
+// empty result is a nil hover with no error.
+func parseHoverResult(result json.RawMessage) (*Hover, error) {
+	trimmed := strings.TrimSpace(string(result))
+	if trimmed == "" || trimmed == "null" {
+		return nil, nil
+	}
+	var wire struct {
+		Contents json.RawMessage `json:"contents"`
+		Range    *Range          `json:"range,omitempty"`
+	}
+	if err := json.Unmarshal(result, &wire); err != nil {
+		return nil, fmt.Errorf("lsp: parse hover result: %w", err)
+	}
+	text, err := parseHoverContents(wire.Contents)
+	if err != nil {
+		return nil, err
+	}
+	return &Hover{Contents: text, Range: wire.Range}, nil
+}
+
+// parseHoverContents decodes the three legal LSP hover contents shapes:
+//   - MarkupContent {kind, value}: value verbatim (markdown/plaintext);
+//   - MarkedString {language, value}: fenced code block, unless the
+//     value is already fenced (an object carrying only value is
+//     returned verbatim);
+//   - MarkedString string: verbatim; and MarkedString[]: each element
+//     decoded by the rules above, non-empty parts joined with a blank
+//     line.
+//
+// Missing/null contents decode to "". Any other JSON shape is an error
+// so callers surface an honest failure instead of inventing text.
+func parseHoverContents(raw json.RawMessage) (string, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return "", nil
+	}
+	switch trimmed[0] {
+	case '"':
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return "", fmt.Errorf("lsp: hover contents string: %w", err)
+		}
+		return s, nil
+	case '[':
+		var elems []json.RawMessage
+		if err := json.Unmarshal(raw, &elems); err != nil {
+			return "", fmt.Errorf("lsp: hover contents array: %w", err)
+		}
+		parts := make([]string, 0, len(elems))
+		for _, elem := range elems {
+			text, err := parseHoverContents(elem)
+			if err != nil {
+				return "", err
+			}
+			if strings.TrimSpace(text) != "" {
+				parts = append(parts, text)
+			}
+		}
+		return strings.Join(parts, "\n\n"), nil
+	case '{':
+		var obj struct {
+			Kind     string `json:"kind"`
+			Language string `json:"language"`
+			Value    string `json:"value"`
+		}
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return "", fmt.Errorf("lsp: hover contents object: %w", err)
+		}
+		if obj.Language != "" && obj.Kind == "" {
+			// MarkedString object: code in a named language.
+			if strings.TrimSpace(obj.Value) == "" {
+				return "", nil
+			}
+			if strings.HasPrefix(strings.TrimSpace(obj.Value), "```") {
+				return obj.Value, nil
+			}
+			return "```" + obj.Language + "\n" + obj.Value + "\n```", nil
+		}
+		// MarkupContent (kind present) or a bare {value} object.
+		return obj.Value, nil
+	default:
+		return "", fmt.Errorf("lsp: hover contents: unsupported JSON shape starting with %q", trimmed[0])
+	}
 }
 
 // Rename renames a symbol at a position across the workspace.

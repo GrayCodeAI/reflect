@@ -8,43 +8,31 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
-// securityLog is the session's tamper-evident event log. It is opened lazily
-// on the first recorded event so sessions that never deny an action do not
-// touch the filesystem. A nil log means recording is unavailable (log open
-// failed) and events are dropped with a single warning.
+// securityLog is the session's tamper-evident event log handle. The
+// underlying *securitylog.Log is the process-wide shared handle cached
+// in shared_securitylog.go (opened lazily through
+// appendSharedSecurityLog, so sessions that never deny an action do not
+// touch the filesystem); this struct carries only the session's dir
+// ("" = DefaultDir, or the eval trial dir) and the warn-once flag. An
+// append failure drops the event with a single warning.
 type securityLog struct {
 	mu   sync.Mutex
-	log  *securitylog.Log
 	warn bool
 	dir  string
 }
 
-// record opens the log on first use and appends an event.
+// record appends an event through the shared securitylog handle for
+// sl.dir.
 func (sl *securityLog) record(severity securitylog.EventSeverity, eventType, detail, tool, sessionID string) {
 	if sl == nil {
 		return
 	}
 	sl.mu.Lock()
 	defer sl.mu.Unlock()
-	if sl.log == nil {
-		dir := sl.dir
-		if dir == "" {
-			dir = securitylog.DefaultDir()
-		}
-		l, err := securitylog.New(dir)
-		if err != nil {
-			if !sl.warn {
-				sl.warn = true
-				slog.Warn("security event log unavailable; events will be dropped", "error", err)
-			}
-			return
-		}
-		sl.log = l
-	}
-	if _, err := sl.log.Append(severity, eventType, detail, tool, sessionID); err != nil {
+	if _, err := appendSharedSecurityLog(sl.dir, severity, eventType, detail, tool, sessionID); err != nil {
 		if !sl.warn {
 			sl.warn = true
-			slog.Warn("security event append failed; events will be dropped", "error", err)
+			slog.Warn("security event log unavailable; events will be dropped", "error", err)
 		}
 	}
 }

@@ -50,8 +50,10 @@ type FilePendingApprovalStore struct {
 	// ChainDir, when non-empty, enables securitylog chain binding.
 	ChainDir string
 
-	mu    sync.Mutex
-	chain *securitylog.Log
+	mu sync.Mutex
+	// Chain appends go through the process-wide shared securitylog
+	// handle (shared_securitylog.go); the store deliberately holds no
+	// per-store *securitylog.Log, which leaked one fd per store.
 }
 
 // NewFilePendingApprovalStore returns a store rooted at dir (empty =
@@ -151,14 +153,7 @@ func (st *FilePendingApprovalStore) bindChainLocked(sessionID string, rec *safet
 	if st.ChainDir == "" {
 		return nil
 	}
-	if st.chain == nil {
-		l, err := securitylog.New(st.ChainDir)
-		if err != nil {
-			return err
-		}
-		st.chain = l
-	}
-	ev, err := st.chain.Append(securitylog.SeverityInfo, "approval_pending", chainDetail(*rec), rec.ToolName, sessionID)
+	ev, err := appendSharedSecurityLog(st.ChainDir, securitylog.SeverityInfo, "approval_pending", chainDetail(*rec), rec.ToolName, sessionID)
 	if err != nil {
 		return err
 	}
@@ -234,15 +229,8 @@ func (st *FilePendingApprovalStore) RejectAll(sessionID string) (int, error) {
 		return 0, err
 	}
 	if st.ChainDir != "" {
-		if st.chain == nil {
-			if l, lerr := securitylog.New(st.ChainDir); lerr == nil {
-				st.chain = l
-			}
-		}
-		if st.chain != nil {
-			_, _ = st.chain.Append(securitylog.SeverityWarning, "approval_reject_all",
-				fmt.Sprintf("rejected=%d", n), "", sessionID)
-		}
+		_, _ = appendSharedSecurityLog(st.ChainDir, securitylog.SeverityWarning, "approval_reject_all",
+			fmt.Sprintf("rejected=%d", n), "", sessionID)
 	}
 	return n, nil
 }

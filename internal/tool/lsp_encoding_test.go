@@ -38,7 +38,11 @@ func TestFakeLSPServerProcess(t *testing.T) {
 	if declared == string(lsp.PositionEncodingUTF8) {
 		eff = lsp.PositionEncodingUTF8
 	}
-	srv := &fakeEncodingServer{declared: declared, enc: eff}
+	srv := &fakeEncodingServer{
+		declared:   declared,
+		enc:        eff,
+		hoverShape: os.Getenv("REFLECT_FAKE_LSP_HOVER_SHAPE"),
+	}
 	srv.run()
 	os.Exit(0)
 }
@@ -48,6 +52,11 @@ type fakeEncodingServer struct {
 	enc      lsp.PositionEncoding
 	docText  string
 	docURI   string
+	// hoverShape selects the textDocument/hover contents shape the fake
+	// returns: ""/"markup" (MarkupContent), "marked" (MarkedString
+	// object), "plain" (plain string), "array" (MarkedString[]), or
+	// "null" (null result even on a valid position).
+	hoverShape string
 }
 
 func (s *fakeEncodingServer) run() {
@@ -182,6 +191,39 @@ func (s *fakeEncodingServer) handle(method string, params json.RawMessage) (inte
 			})
 		}
 		return symbols, true
+	case "textDocument/hover":
+		pos, ok := parseFakePosition(params)
+		if !ok {
+			return nil, true
+		}
+		rng, found := s.rangeAtPosition(pos)
+		if !found {
+			return nil, true // null result: no hover at this position
+		}
+		switch s.hoverShape {
+		case "marked":
+			return map[string]interface{}{
+				"contents": map[string]interface{}{"language": "go", "value": "func alpha() int"},
+				"range":    rng,
+			}, true
+		case "plain":
+			return map[string]interface{}{"contents": "plain alpha hover"}, true
+		case "array":
+			return map[string]interface{}{
+				"contents": []interface{}{
+					"first part",
+					map[string]interface{}{"language": "go", "value": "func alpha() int"},
+					map[string]interface{}{"kind": "plaintext", "value": "third part"},
+				},
+			}, true
+		case "null":
+			return nil, true
+		default: // "markup" (and unset)
+			return map[string]interface{}{
+				"contents": map[string]interface{}{"kind": "markdown", "value": "**alpha** documentation"},
+				"range":    rng,
+			}, true
+		}
 	case "textDocument/diagnostic":
 		items := []interface{}{}
 		if occ := fakeAlphaRE.FindStringIndex(s.docText); occ != nil {
@@ -256,15 +298,26 @@ func (s *fakeEncodingServer) rangeForBytes(start, end int) lsp.Range {
 // declaring the given encoding ("" declares none).
 func fakeEncodingManager(t *testing.T, declared string) *lsp.LSPManager {
 	t.Helper()
+	return fakeEncodingManagerWithEnv(t, declared, nil)
+}
+
+// fakeEncodingManagerWithEnv is fakeEncodingManager with extra env for
+// the fake server process (e.g. REFLECT_FAKE_LSP_HOVER_SHAPE).
+func fakeEncodingManagerWithEnv(t *testing.T, declared string, extra map[string]string) *lsp.LSPManager {
+	t.Helper()
+	env := map[string]string{
+		"REFLECT_FAKE_LSP_HELPER":   "1",
+		"REFLECT_FAKE_LSP_ENCODING": declared,
+	}
+	for k, v := range extra {
+		env[k] = v
+	}
 	mgr := lsp.NewManager(&lsp.LSPConfig{Servers: map[string]lsp.ServerConfig{
 		"go": {
 			Command:    os.Args[0],
 			Args:       []string{"-test.run=^TestFakeLSPServerProcess$"},
 			Extensions: []string{".go"},
-			Env: map[string]string{
-				"REFLECT_FAKE_LSP_HELPER":   "1",
-				"REFLECT_FAKE_LSP_ENCODING": declared,
-			},
+			Env:        env,
 		},
 	}})
 	t.Cleanup(func() { _ = mgr.Close() })
