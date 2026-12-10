@@ -71,6 +71,11 @@ type PermissionEngine struct {
 	Phase    int
 	Phases   int                     // total number of phases detected from tasks.md
 	PromptFn func(PermissionRequest) // callback to ask user
+	// ApprovalHook, when non-nil, persists pending-approval records around
+	// the prompt (approval-as-data, P1-2) and may honor a previously
+	// approved persisted record without re-prompting after revalidation.
+	// Nil preserves the historical in-process prompt behavior exactly.
+	ApprovalHook ApprovalHookFunc
 	// Governance is the POLICY ∩ PROFILE ceiling. It is evaluated before
 	// every other gate (hooks, spec stage, rules, autonomy, bypass) so no
 	// agent state or user-granted bypass can loosen an administrator-set
@@ -238,6 +243,7 @@ func (pe *PermissionEngine) clone() *PermissionEngine {
 		Classifier:       pe.Classifier,
 		BypassKill:       pe.BypassKill,
 		PromptFn:         pe.PromptFn,
+		ApprovalHook:     pe.ApprovalHook,
 		Metrics:          pe.Metrics,
 		auditLog:         pe.auditLog,
 		specAllowTests:   pe.specAllowTests,
@@ -851,6 +857,20 @@ func (pe *PermissionEngine) promptDecision(ctx context.Context, tc ToolCallInfo)
 }
 
 func (pe *PermissionEngine) promptDecisionWithSummary(ctx context.Context, tc ToolCallInfo, summary string) Decision {
+	// Approval-as-data (P1-2): persist the pending record before prompting
+	// so a crash mid-prompt resumes as a re-prompt, not a lost or silently
+	// granted approval. The hook returns true only when a previously
+	// approved persisted record for this exact tool call revalidates
+	// (args hash + policy version + expiry + integrity + chain); anything
+	// else falls through to the interactive prompt below (fail-closed).
+	var pending *PendingApproval
+	if pe.ApprovalHook != nil {
+		rec := pe.NewPendingApproval(tc, time.Now().UTC())
+		pending = &rec
+		if pe.ApprovalHook(rec) {
+			return Decision{Outcome: DecisionAllow, Reason: ReasonUserPrompt}
+		}
+	}
 	if pe.PromptFn == nil {
 		return Decision{Outcome: DecisionDeny, Reason: ReasonPromptUnavailable, Message: "Permission prompt unavailable."}
 	}
@@ -867,6 +887,13 @@ func (pe *PermissionEngine) promptDecisionWithSummary(ctx context.Context, tc To
 	})
 	select {
 	case allowed := <-resp:
+		if pending != nil && pe.ApprovalHook != nil {
+			status := ApprovalStatusRejected
+			if allowed {
+				status = ApprovalStatusApproved
+			}
+			pe.ApprovalHook(pending.WithStatus(status, time.Now().UTC()))
+		}
 		if !allowed {
 			return Decision{Outcome: DecisionDeny, Reason: ReasonUserPrompt, Message: "Permission denied by user."}
 		}

@@ -21,6 +21,7 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/engine/branching"
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
+	"github.com/GrayCodeAI/reflect/internal/guardrail"
 	"github.com/GrayCodeAI/reflect/internal/hooks"
 	"github.com/GrayCodeAI/reflect/internal/observability/oteltrace"
 	"github.com/GrayCodeAI/reflect/internal/plugin"
@@ -362,6 +363,28 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 				// Apply adaptive system prompt if generated
 				if preResult.SystemPrompt != "" && s.operatorPrompt() == nil {
 					s.Persistence().SetSystem(preResult.SystemPrompt)
+				}
+			}
+		}
+
+		// Guardrail input scope (P1-2): named host middleware over the
+		// user's prompt, once per turn, before any model call. A tripwire
+		// aborts the turn with a typed error event; it is not fed to the
+		// model. Empty chain = zero-cost pass-through.
+		if turnCount == 1 && s.Tools() != nil {
+			if gr := s.Tools().Guardrails(); !gr.Empty() {
+				lastUser := ""
+				for i := len(s.Persistence().RawMessages()) - 1; i >= 0; i-- {
+					if s.Persistence().RawMessages()[i].Role == "user" && len(s.Persistence().RawMessages()[i].ToolResults) == 0 {
+						lastUser = s.Persistence().RawMessages()[i].Content
+						break
+					}
+				}
+				if lastUser != "" {
+					if tripErr := gr.RunInput(ctx, lastUser); tripErr != nil {
+						emit(StreamEvent{Type: "error", Content: tripErr.Error()})
+						return
+					}
 				}
 			}
 		}
@@ -1063,6 +1086,17 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 				}
 			}
 			s.Persistence().AppendUserJournaled(msg)
+		}
+
+		// Guardrail tripwire (tool/output scopes): abort the turn now
+		// that tool results are durably appended (transcript stays
+		// valid). The typed error surfaces to the host; the model gets
+		// no further iteration to route around it.
+		for _, r := range results {
+			if guardrail.IsTripwire(r.err) {
+				emit(StreamEvent{Type: "error", Content: r.err.Error()})
+				return
+			}
 		}
 
 		// --- STEERING: Inject user guidance between tool batches ---

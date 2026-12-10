@@ -231,6 +231,28 @@ func (m chatModel) handlePermissionResponse(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 		m.permReq = nil
 		m.permTimeoutAt = time.Time{}
 		m.messages = append(m.messages, displayMsg{role: "system", content: icons.CheckBold() + " Allowed once"})
+	case "R", "r":
+		// Reject-all-pending (G03 remainder): deny the active prompt and
+		// every queued permission prompt without presenting each one.
+		// Queued tool calls fail closed instead of waiting for a prompt
+		// session that may never come.
+		rejected := 0
+		if resolvePermissionResponse(m.permReq, false) {
+			rejected++
+		}
+		m.permReq = nil
+		m.permTimeoutAt = time.Time{}
+		for i := range m.permQueue {
+			if resolvePermissionResponse(&m.permQueue[i], false) {
+				rejected++
+			}
+		}
+		m.permQueue = nil
+		queued := rejected - 1
+		if queued < 0 {
+			queued = 0
+		}
+		m.messages = append(m.messages, displayMsg{role: "system", content: icons.CloseThick() + fmt.Sprintf(" Rejected all pending permissions (%d queued denied)", queued)})
 	case "n", "N", "esc", "escape":
 		req := m.permReq
 		if !resolvePermissionResponse(req, false) {
@@ -534,6 +556,29 @@ func (m chatModel) handleApprovalResponse(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		response, label = engine.ApprovalApproveForSession, "Approved for this category this session"
 	case "5":
 		response, label = engine.ApprovalApproveForN, "Approved for the next 5 actions"
+	case "R", "r":
+		// Reject-all-pending for high-risk approvals: deny the active
+		// prompt and drain the approval queue fail-closed.
+		rejected := 0
+		if resolveApprovalResponse(m.approvalReq, engine.ApprovalReject) {
+			rejected++
+		}
+		m.approvalReq = nil
+		m.approvalTimeoutAt = time.Time{}
+		for i := range m.approvalQueue {
+			if resolveApprovalResponse(&m.approvalQueue[i], engine.ApprovalReject) {
+				rejected++
+			}
+		}
+		m.approvalQueue = nil
+		queued := rejected - 1
+		if queued < 0 {
+			queued = 0
+		}
+		m.messages = append(m.messages, displayMsg{role: "system", content: icons.CloseThick() + fmt.Sprintf(" Rejected all pending high-risk approvals (%d queued denied)", queued)})
+		m.viewDirty = true
+		m.updateViewportContent()
+		return m.activateNextApprovalRequest()
 	case "n", "N", "esc", "escape":
 	default:
 		return m, nil

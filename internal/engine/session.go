@@ -265,6 +265,14 @@ func newSessionWithServices(host ModelBinding, systemPrompt string, registry *to
 	}
 	s.persist.SetJournal(logSpine)
 	s.perms.SetJournal(s.persist.Journal())
+	// Approval-as-data (P1-2): persist pending approvals in the session
+	// store, chain-bound to the tamper-evident securitylog. The ID
+	// provider reads live, so records are keyed once SetPersistID assigns
+	// the durable ID (resume/restore paths included).
+	s.perms.SetPendingApprovalStore(NewFilePendingApprovalStore(""), s.SessionID)
+	// Guardrails (P1-2) default to an empty pass-through chain on the
+	// tool service; hosts register named input/tool/output middleware via
+	// Session.RegisterGuardrail.
 	s.life.Pipeline().SetJournal(s.persist.Journal())
 	// Wire goal.Change events: the planning GoalTracker emits goal.change
 	// lifecycle events when goals are added/completed/failed (DSH goal.change seam).
@@ -348,6 +356,10 @@ func NewEvaluationSession(chat ChatClient, provider, model, systemPrompt string,
 func (s *Session) isolateEvaluation(workDir, stateDir string, inlineOutputLimit int) {
 	s.evalStateDir = stateDir
 	s.sec = &securityLog{dir: filepath.Join(stateDir, "security")}
+	// Keep approval records + their chain inside the trial state dir.
+	evalStore := NewFilePendingApprovalStore(stateDir)
+	evalStore.ChainDir = filepath.Join(stateDir, "security")
+	s.perms.SetPendingApprovalStore(evalStore, s.SessionID)
 	s.tools.SetWorkingDir(workDir)
 	s.tools.inlineOutputLimit = inlineOutputLimit
 	s.SetAllowedDirs([]string{workDir})

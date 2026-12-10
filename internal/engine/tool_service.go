@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
+	"github.com/GrayCodeAI/reflect/internal/guardrail"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/token"
 
@@ -52,6 +53,9 @@ type ToolService struct {
 	metrics           *metrics.Registry
 	auditLog          *securitylog.Log
 	pipeline          *tool.Pipeline
+	// guardrails is the named input/tool/output middleware layer (P1-2).
+	// Materialized lazily from the environment; empty = pass-through.
+	guardrails *guardrail.Chain
 
 	// semanticMu guards semanticIdx, the lazily-built local code-search index.
 	semanticMu  sync.Mutex
@@ -141,7 +145,7 @@ type toolExecutionDeps struct {
 
 // NewToolService constructs a ToolService with the given registry.
 func NewToolService(registry *tool.Registry) *ToolService {
-	return &ToolService{registry: registry}
+	return &ToolService{registry: registry, guardrails: guardrail.NewChainFromEnv()}
 }
 
 // Pipeline returns the tool interception pipeline (waterfall over the pre/post stages).
@@ -155,6 +159,33 @@ func (s *ToolService) Pipeline() *tool.Pipeline {
 		s.pipeline = tool.NewPipeline()
 	}
 	return s.pipeline
+}
+
+// Guardrails returns the guardrail middleware chain (input/tool/output
+// scopes, P1-2). It is materialized on first access from the environment
+// (REFLECT_GUARDRAILS=off disables it); with nothing registered every
+// check is a pass-through. Tool-scope checks run in ExecuteOne for every
+// tool class including MCP — there is no bypass path.
+func (s *ToolService) Guardrails() *guardrail.Chain {
+	if s == nil {
+		return guardrail.NewChain()
+	}
+	if s.guardrails == nil {
+		s.guardrails = guardrail.NewChainFromEnv()
+	}
+	return s.guardrails
+}
+
+// SetGuardrails replaces the guardrail chain (tests/composition roots).
+func (s *ToolService) SetGuardrails(c *guardrail.Chain) {
+	s.executionConfigMu.Lock()
+	defer s.executionConfigMu.Unlock()
+	s.guardrails = c
+}
+
+// RegisterGuardrail adds one named guardrail to the session chain.
+func (s *ToolService) RegisterGuardrail(g guardrail.Guardrail) {
+	s.Guardrails().Register(g)
 }
 
 // SetPipeline replaces the tool interception pipeline. New code should prefer
@@ -463,6 +494,27 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 	if external, ok := candidate.(tool.UntrustedTool); ok && external.Untrusted() {
 		s.deps.permissions.MarkToolUntrusted(tc.Name)
 	}
+	// Guardrail tool scope (P1-2): named host middleware runs before the
+	// permission prompt and before execution for every tool class —
+	// built-in, plugin, and MCP alike (candidate lookup above already
+	// marked external tools untrusted; membership grants no bypass). A
+	// trip aborts with a typed TripwireError preserved in result.err so
+	// the turn loop can abort the turn instead of feeding it to the model.
+	if gr := s.Guardrails(); !gr.Empty() {
+		if tripErr := gr.RunTool(ctx, tc.Name, tc.ID, tc.Arguments); tripErr != nil {
+			if span != nil {
+				span.SetTag("guardrail_trip", "true")
+				span.Finish()
+			}
+			result.output = tripErr.Error()
+			result.isErr = true
+			result.err = tripErr
+			result.span = nil
+			result.state = ToolStateFailed
+			result.reason = ToolReasonPermission
+			return result
+		}
+	}
 	if reason := s.workModeRestriction(tc.Name); reason != "" {
 		return finishDenied("denied", reason)
 	}
@@ -656,6 +708,22 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 	// outer budget was still live) keeps the generic error vocabulary.
 	timedOut := errors.Is(execErr, context.DeadlineExceeded) && toolCtx.Err() == context.DeadlineExceeded
 	cancel()
+	// The execution was attempted: a persisted approval for this call (if
+	// any) is consumed here so it cannot be replayed on resume for a call
+	// that already ran. Denied/short-circuited calls never reach this
+	// point and keep their record for resume revalidation.
+	if s.deps.permissions != nil {
+		s.deps.permissions.ConsumePendingApproval(tc.ID)
+	}
+	// Guardrail output scope (P1-2): inspect the raw result before it is
+	// post-processed, persisted, or shown to the model. A trip replaces
+	// the output with the typed trip error and fails the call; the turn
+	// loop aborts the turn on TripwireError.
+	if gr := s.Guardrails(); !gr.Empty() {
+		if tripErr := gr.RunOutput(ctx, tc.Name, tc.ID, output, execErr != nil); tripErr != nil {
+			output, execErr = tripErr.Error(), tripErr
+		}
+	}
 	result.output, result.err, result.isErr, result.span = output, execErr, execErr != nil, span
 	result.state = ToolStateCompleted
 	result.reason = ToolReasonCompleted

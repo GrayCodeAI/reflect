@@ -66,6 +66,13 @@ type PermissionService struct {
 	// before the native permission engine. A nil chain preserves the
 	// historical behaviour exactly (no-op).
 	extChain *ext.Chain
+	// pendingStore/pendingSessionID implement approval-as-data (P1-2):
+	// when configured, permission prompts persist serializable records in
+	// the session store and validated approvals survive restart. Nil
+	// (the default for directly constructed services) preserves the
+	// historical in-process prompt behaviour exactly.
+	pendingStore     *FilePendingApprovalStore
+	pendingSessionID func() string
 }
 
 // PermissionView is the immutable presentation view used by status and
@@ -179,6 +186,9 @@ func (s *PermissionService) WithEngine(pe *safety.PermissionEngine) *PermissionS
 		pe.ExactRules = s.exact
 	}
 	s.perm = pe
+	if s.pendingStore != nil {
+		s.installPendingApprovalHookLocked()
+	}
 	return s
 }
 
