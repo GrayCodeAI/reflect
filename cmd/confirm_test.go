@@ -39,6 +39,7 @@ func TestDestructiveCommandsExposeExplicitConfirmation(t *testing.T) {
 	commands := []*cobra.Command{
 		credentialsRemoveCmd,
 		skillsRemoveCmd,
+		skillsQuarantineRemoveCmd,
 		checkpointDeleteCmd,
 		tasteResetCmd,
 		trustRemoveCmd,
