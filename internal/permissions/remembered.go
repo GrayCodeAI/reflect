@@ -57,14 +57,71 @@ func NewRememberedRules() *RememberedRules {
 	return &RememberedRules{}
 }
 
-// Add appends a rule.
+// RememberedRuleFromGrant converts a legacy Grant onto the unified rule
+// shape. Exact grants carry their literal identity in Pattern; it is copied
+// into Identity so Check can match the complete canonical identity.
+func RememberedRuleFromGrant(g Grant, scope RuleScope) RememberedRule {
+	rule := RememberedRule{
+		Tool:    g.Tool,
+		Pattern: g.Pattern,
+		Exact:   g.Exact,
+		Allow:   g.Allow,
+		Source:  g.Source,
+		Scope:   scope,
+		Label:   g.Label,
+	}
+	if g.Exact {
+		rule.Identity = g.Pattern
+	}
+	if g.Expires != nil {
+		rule.Expires = *g.Expires
+	}
+	return rule
+}
+
+// sameRuleTuple reports whether two rules are the same decision rule for
+// dedup/removal purposes (provenance label and scope are not significant).
+func sameRuleTuple(a, b RememberedRule) bool {
+	return a.Tool == b.Tool && a.Identity == b.Identity && a.Pattern == b.Pattern &&
+		a.Exact == b.Exact && a.Allow == b.Allow && a.Source == b.Source &&
+		a.Expires.Equal(b.Expires)
+}
+
+// Add appends a rule unless an identical rule is already present. Dedup
+// makes read-once migration of the legacy stores (PermissionMemory,
+// UnifiedGrants, persisted exact rules) idempotent: re-running a migration
+// or sync never grows the primary store with duplicates.
 func (r *RememberedRules) Add(rule RememberedRule) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for _, existing := range r.rules {
+		if sameRuleTuple(existing, rule) {
+			return
+		}
+	}
 	r.rules = append(r.rules, rule)
+}
+
+// RemoveRule deletes every rule identical (as a decision tuple) to rule.
+// It is the removal counterpart of Add for mirrored session rules and for
+// reconciling persisted exact rules that were revoked.
+func (r *RememberedRules) RemoveRule(rule RememberedRule) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := r.rules[:0]
+	for _, existing := range r.rules {
+		if sameRuleTuple(existing, rule) {
+			continue
+		}
+		out = append(out, existing)
+	}
+	r.rules = out
 }
 
 // Remove deletes rules matching tool+identity.
@@ -168,9 +225,13 @@ func (r *RememberedRules) Grants() []Grant {
 	defer r.mu.RUnlock()
 	out := make([]Grant, 0, len(r.rules))
 	for _, g := range r.rules {
+		pattern := g.Pattern
+		if g.Exact && pattern == "" {
+			pattern = g.Identity
+		}
 		out = append(out, Grant{
 			Tool:    g.Tool,
-			Pattern: g.Pattern,
+			Pattern: pattern,
 			Exact:   g.Exact,
 			Allow:   g.Allow,
 			Source:  g.Source,

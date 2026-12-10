@@ -10,7 +10,7 @@ tool-level guards described below.
 
 ```bash
 # Set the autonomy tier (how much Reflect may do without asking)
-/autonomy tier builder
+/autonomy tier semi-auto
 
 # Allow or deny specific tool rules
 /autonomy allow Bash(git:*)
@@ -24,13 +24,24 @@ tool-level guards described below.
 
 ## Autonomy Tiers
 
-| Tier | Behavior |
+There are three modes. `Ctrl+L` cycles through them in this order, and the
+picker (`/autonomy` with no arguments) and the status bar show the same
+three names.
+
+| Mode | Behavior |
 |------|----------|
-| `Always Ask` | Prompts for permission on every tool call |
-| `Scout` | Reads auto-approve; edits and commands ask first |
-| `Builder` | Reads and file changes auto-approve; commands ask first |
-| `Operator` | Reads, edits, and normal commands auto-run; risky actions ask first |
-| `Autonomous` | Minimal prompts; only highest-risk actions stop |
+| `Manual` | Prompts for permission on every tool call |
+| `Semi-auto` | Safe reads, safe file changes, and read-only-shaped commands auto-approve; risky actions ask first |
+| `YOLO` | Minimal prompts; only the highest-risk actions stop. Never-allow rules and destructive commands are still blocked |
+
+`Semi-auto` is the default for new installs everywhere (session startup,
+permission-center reset, and permission inspection use the same default).
+
+The retired names (`Always Ask`, `Scout`, `Builder`, `Operator`,
+`Autonomous`, and the persisted values `basic`/`full`) still load and
+migrate onto the three modes — `Scout`/`Always Ask` become `Manual`,
+`Builder`/`Operator` become `Semi-auto`, and `Autonomous` becomes `YOLO`.
+Migration never loosens a saved choice.
 
 Bare `/autonomy` opens a picker. See [Permissions and Safety](22-permissions-and-safety.md)
 for the full model.

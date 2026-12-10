@@ -18,16 +18,10 @@ type autonomyPickerEntry struct {
 	Description string
 }
 
-// allAutonomyTiers lists every tier in strictness order (most to least
-// cautious), for the picker only. This is intentionally separate from
-// autonomyTiers (the Ctrl+L cycle), which deliberately excludes
-// Supervised so repeated key-presses can't land you in max-friction mode by
-// accident — the picker is a deliberate selection, so Supervised is fine here.
-var allAutonomyTiers = []safety.AutonomyLevel{
-	safety.AutonomySupervised,
-	safety.AutonomySemi,
-	safety.AutonomyYOLO,
-}
+// allAutonomyTiers lists every mode in strictness order (most to least
+// cautious): exactly the three canonical modes, the same list the Ctrl+L
+// cycle and the status bar show (safety.AllAutonomyLevels).
+var allAutonomyTiers = safety.AllAutonomyLevels()
 
 // AutonomyPicker is a Ctrl+L-adjacent quick-select overlay for choosing a
 // trust tier directly, modeled on CommandPalette's interaction pattern

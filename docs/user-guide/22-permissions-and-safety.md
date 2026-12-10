@@ -6,31 +6,46 @@ Reflect can read files, edit code, and run shell commands. The permission system
 
 ## Permission Pipeline
 
-When the model requests a tool:
+When the model requests a tool, the permission engine evaluates in this
+order (the hard floor — governance, never-allow, and destructive commands —
+survives every mode, including `YOLO`):
 
 1. **Dry-run** — Denies every tool call
-2. **PreToolUse hooks** — Can deny before other checks
-3. **Spec-stage gate** — Restricts tools until implementation is approved
-4. **Explicit remembered rules** — Deny/allow decisions are checked before autonomy
-5. **Autonomy policy** — Determines whether an otherwise-unruled call prompts
-6. **High-risk approval gate** — Optional second confirmation for network/destructive actions
+2. **Governance ceiling** — Administrator policy deny always wins
+3. **Never-allow** — Your personal hard ceiling; nothing overrides it
+4. **PreToolUse hooks** — Can deny before autonomy
+5. **Spec workflow guard** — Restricts tools until implementation is approved
+6. **Destructive-command hard floor** — Always denied
+7. **Explicit remembered rules** — One primary rule store (deny wins over allow since the P0-1 collapse); checked before autonomy
+8. **Autonomy mode + classifiers** — Determines whether an otherwise-unruled call prompts
+9. **User prompt / high-risk approval gate** — Optional second confirmation for network/destructive actions
+
+Legacy session rules and persisted exact rules are migrated into the one
+primary rule store read-once and then frozen as separate decision inputs;
+session-rule writes keep flowing into that store.
 
 ---
 
 ## Autonomy Tiers
 
-| Tier | Behavior |
+There are three modes (the `Ctrl+L` cycle, the tier picker, and the status
+bar all show exactly these):
+
+| Mode | Behavior |
 |------|----------|
-| `always_ask` | Prompt for every tool |
-| `scout` | Classify and approve safe tools |
-| `builder` | Broader tool access |
-| `operator` | Full tool access (trusted) |
-| `autonomous` | No normal prompts; hooks, explicit rules, spec gates, and high-risk approval still apply |
+| `manual` | Prompt for every tool call |
+| `semi-auto` | Safe reads/writes and read-only-shaped commands auto-approve; risky actions ask first. **The default for new installs** |
+| `yolo` | No normal prompts; governance, never-allow, hooks, explicit rules, spec gates, destructive-command blocking, and high-risk approval still apply |
+
+Retired names still work as aliases and migrate onto these modes:
+`always_ask`/`scout`/`basic` → `manual`, `builder`/`operator`/`full` →
+`semi-auto`, `autonomous` → `yolo`. Persisted legacy tier numbers migrate
+the same way on load (Basic→Manual, Full→Semi-auto), never loosening.
 
 Set with:
 
 ```
-/autonomy tier builder
+/autonomy tier semi-auto
 ```
 
 ---

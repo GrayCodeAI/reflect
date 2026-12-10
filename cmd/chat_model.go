@@ -313,8 +313,6 @@ type chatModel struct {
 	displayInTok                 float64
 	displayOutTok                float64
 	lastCtrlC                    time.Time
-	supervisedPending            bool      // Ctrl+L guard: waiting for confirmation to land on Supervised
-	supervisedPendingAt          time.Time // when the pending confirmation was set
 	history                      chatfeature.History
 	lastCommand                  string // most recent slash command (for context-aware tips)
 	autoScroll                   bool   // whether viewport is pinned to bottom

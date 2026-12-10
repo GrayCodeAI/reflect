@@ -46,7 +46,7 @@ func TestAutonomyPicker_HasThreeTiers(t *testing.T) {
 		t.Fatalf("expected 3 tiers, got %d", len(ap.entries))
 	}
 	wantOrder := []safety.AutonomyLevel{
-		safety.AutonomySupervised, safety.AutonomySemi, safety.AutonomyYOLO,
+		safety.AutonomyManual, safety.AutonomySemiAuto, safety.AutonomyYOLO,
 	}
 	for i, level := range wantOrder {
 		if ap.entries[i].Level != level {
@@ -69,22 +69,22 @@ func TestAutonomyPicker_OpenPreselectsCurrentTier(t *testing.T) {
 
 func TestAutonomyPicker_EnterSelectsAndCloses(t *testing.T) {
 	ap := NewAutonomyPicker(80)
-	ap.Open(safety.AutonomySupervised)
+	ap.Open(safety.AutonomyManual)
 
 	chosen, handled := ap.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	if !handled || chosen != nil {
 		t.Fatalf("KeyDown should navigate, not select: chosen=%v handled=%v", chosen, handled)
 	}
-	if ap.Selected().Level != safety.AutonomySemi {
-		t.Fatalf("expected selection to move to AutonomySemi, got %v", ap.Selected().Level)
+	if ap.Selected().Level != safety.AutonomySemiAuto {
+		t.Fatalf("expected selection to move to AutonomySemiAuto, got %v", ap.Selected().Level)
 	}
 
 	chosen, handled = ap.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !handled {
 		t.Fatal("expected Enter to be handled")
 	}
-	if chosen == nil || chosen.Level != safety.AutonomySemi {
-		t.Fatalf("expected chosen AutonomySemi, got %v", chosen)
+	if chosen == nil || chosen.Level != safety.AutonomySemiAuto {
+		t.Fatalf("expected chosen AutonomySemiAuto, got %v", chosen)
 	}
 	if ap.IsOpen() {
 		t.Error("expected picker to close after Enter")
@@ -93,7 +93,7 @@ func TestAutonomyPicker_EnterSelectsAndCloses(t *testing.T) {
 
 func TestAutonomyPicker_EscClosesWithoutSelecting(t *testing.T) {
 	ap := NewAutonomyPicker(80)
-	ap.Open(safety.AutonomySemi)
+	ap.Open(safety.AutonomySemiAuto)
 
 	chosen, handled := ap.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	if !handled || chosen != nil {
@@ -106,12 +106,12 @@ func TestAutonomyPicker_EscClosesWithoutSelecting(t *testing.T) {
 
 func TestAutonomyPicker_FilterByName(t *testing.T) {
 	ap := NewAutonomyPicker(80)
-	ap.Open(safety.AutonomySemi)
+	ap.Open(safety.AutonomySemiAuto)
 
-	for _, r := range "builder" {
+	for _, r := range "semi" {
 		ap.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
-	if len(ap.filtered) != 1 || ap.filtered[0].Level != safety.AutonomySemi {
-		t.Fatalf("expected filter 'builder' to match only Builder tier, got %+v", ap.filtered)
+	if len(ap.filtered) != 1 || ap.filtered[0].Level != safety.AutonomySemiAuto {
+		t.Fatalf("expected filter 'semi' to match only Semi-auto tier, got %+v", ap.filtered)
 	}
 }

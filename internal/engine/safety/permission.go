@@ -27,6 +27,13 @@ type PermissionRequest struct {
 }
 
 // PermissionMemory stores always-allow and always-deny rules.
+//
+// It is a legacy (frozen) store after P0-1: the permission engine migrates
+// its grants once into the primary RememberedRules store and then consults
+// only that store. PermissionMemory remains the writable session facade —
+// every mutation also mirrors into the attached primary store (see
+// AttachMirror) so existing callers that write session rules here keep
+// working without the engine consulting this store directly.
 type PermissionMemory struct {
 	mu         sync.RWMutex
 	allowRules []string // patterns like "bash:go test*", "file_write:*.go"
@@ -34,6 +41,39 @@ type PermissionMemory struct {
 	allowAll   map[string]bool // tool names that are always allowed
 	allowExact map[string]bool // literal tool+identity grants
 	denyExact  map[string]bool // literal tool+identity denials
+	// mirror, when set, receives every mutation as a RememberedRule. It is
+	// guarded by mu.
+	mirror *permissions.RememberedRules
+}
+
+// AttachMirror points this memory at the primary rule store so subsequent
+// mutations write through to it. The engine attaches its Rules store at
+// construction and on every migration/sync boundary.
+func (pm *PermissionMemory) AttachMirror(r *permissions.RememberedRules) {
+	if pm == nil {
+		return
+	}
+	pm.mu.Lock()
+	pm.mirror = r
+	pm.mu.Unlock()
+}
+
+// mirrorAddLocked mirrors one grant into the primary store. Callers must
+// hold pm.mu (write lock).
+func (pm *PermissionMemory) mirrorAddLocked(g permissions.Grant) {
+	if pm.mirror == nil {
+		return
+	}
+	pm.mirror.Add(permissions.RememberedRuleFromGrant(g, permissions.ScopeSession))
+}
+
+// mirrorRemoveLocked removes one previously mirrored grant. Callers must
+// hold pm.mu (write lock).
+func (pm *PermissionMemory) mirrorRemoveLocked(g permissions.Grant) {
+	if pm.mirror == nil {
+		return
+	}
+	pm.mirror.RemoveRule(permissions.RememberedRuleFromGrant(g, permissions.ScopeSession))
 }
 
 // RuleSnapshot is an immutable copy of remembered permission rules.
@@ -111,7 +151,12 @@ func (pm *PermissionMemory) ensureMapsLocked() {
 func (pm *PermissionMemory) Grants() []permissions.Grant {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
+	return pm.grantsLocked()
+}
 
+// grantsLocked builds the grant slice; callers must hold pm.mu (read or
+// write lock).
+func (pm *PermissionMemory) grantsLocked() []permissions.Grant {
 	var out []permissions.Grant
 	for tool := range pm.allowAll {
 		out = append(out, permissions.Grant{
@@ -172,14 +217,21 @@ func (pm *PermissionMemory) Grants() []permissions.Grant {
 }
 
 // Reset clears all allow/deny memory so the active rule set can be rebuilt.
+// Rules previously mirrored into the primary store are removed from it;
+// migrated persisted exact rules (which did not originate here) are left
+// untouched.
 func (pm *PermissionMemory) Reset() {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
+	previous := pm.grantsLocked()
 	pm.allowRules = nil
 	pm.denyRules = nil
 	pm.allowAll = make(map[string]bool)
 	pm.allowExact = make(map[string]bool)
 	pm.denyExact = make(map[string]bool)
+	for _, g := range previous {
+		pm.mirrorRemoveLocked(g)
+	}
 }
 
 // AlwaysAllow marks a tool as always allowed.
@@ -187,14 +239,19 @@ func (pm *PermissionMemory) AlwaysAllow(toolName string) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	pm.ensureMapsLocked()
-	pm.allowAll[canonicalToolName(toolName)] = true
+	canon := canonicalToolName(toolName)
+	pm.allowAll[canon] = true
+	pm.mirrorAddLocked(permissions.Grant{Tool: canon, Pattern: "*", Allow: true, Source: permissions.SourceUserAllow, Label: "from settings"})
 }
 
 // AlwaysAllowPattern adds a pattern rule (e.g. "bash:go *").
 func (pm *PermissionMemory) AlwaysAllowPattern(pattern string) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
-	pm.allowRules = append(pm.allowRules, normalizeRuleSpec(pattern))
+	spec := normalizeRuleSpec(pattern)
+	pm.allowRules = append(pm.allowRules, spec)
+	tool, pat := parseRuleSpec(spec)
+	pm.mirrorAddLocked(permissions.Grant{Tool: tool, Pattern: pat, Allow: true, Source: permissions.SourceUserAllow, Label: "from settings"})
 }
 
 // AlwaysAllowExact remembers one literal tool action for the session. Glob
@@ -204,20 +261,26 @@ func (pm *PermissionMemory) AlwaysAllowExact(toolName, identity string) {
 	defer pm.mu.Unlock()
 	pm.ensureMapsLocked()
 	pm.allowExact[exactRuleKey(toolName, identity)] = true
+	pm.mirrorAddLocked(permissions.Grant{Tool: canonicalToolName(toolName), Pattern: identity, Exact: true, Allow: true, Source: permissions.SourceUserAllow, Label: "from settings"})
 }
 
 // AlwaysDeny marks a tool as always denied.
 func (pm *PermissionMemory) AlwaysDeny(toolName string) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
-	pm.denyRules = append(pm.denyRules, canonicalToolName(toolName)+":*")
+	canon := canonicalToolName(toolName)
+	pm.denyRules = append(pm.denyRules, canon+":*")
+	pm.mirrorAddLocked(permissions.Grant{Tool: canon, Pattern: "*", Allow: false, Source: permissions.SourceUserDeny, Label: "from settings"})
 }
 
 // AlwaysDenyPattern adds a deny pattern rule.
 func (pm *PermissionMemory) AlwaysDenyPattern(pattern string) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
-	pm.denyRules = append(pm.denyRules, normalizeRuleSpec(pattern))
+	spec := normalizeRuleSpec(pattern)
+	pm.denyRules = append(pm.denyRules, spec)
+	tool, pat := parseRuleSpec(spec)
+	pm.mirrorAddLocked(permissions.Grant{Tool: tool, Pattern: pat, Allow: false, Source: permissions.SourceUserDeny, Label: "from settings"})
 }
 
 // AlwaysDenyExact remembers one literal tool action for the session.
@@ -226,6 +289,7 @@ func (pm *PermissionMemory) AlwaysDenyExact(toolName, identity string) {
 	defer pm.mu.Unlock()
 	pm.ensureMapsLocked()
 	pm.denyExact[exactRuleKey(toolName, identity)] = true
+	pm.mirrorAddLocked(permissions.Grant{Tool: canonicalToolName(toolName), Pattern: identity, Exact: true, Allow: false, Source: permissions.SourceUserDeny, Label: "from settings"})
 }
 
 // AllowSpec applies an archive-style permission rule, e.g. "Bash(git:*)".

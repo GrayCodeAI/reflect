@@ -660,32 +660,11 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.updateViewportContent()
 					return m, nil
 				case "ctrl+l":
-					// Expire a stale Supervised-confirmation prompt.
-					if m.supervisedPending && time.Since(m.supervisedPendingAt) > 1500*time.Millisecond {
-						m.supervisedPending = false
-					}
+					// Cycle through exactly the three canonical modes
+					// (Manual → Semi-auto → YOLO), the same modes the
+					// picker and status bar show.
 					current := m.session.PermSvc().RuntimeState().Autonomy
-					// Guard landing on Supervised: when the cycle would reach it
-					// (current is YOLO), require a second Ctrl+L within 1.5s. This
-					// prevents accidental max-friction while keeping it one deliberate
-					// gesture away.
-					if isSupervisedPending(current) && !m.supervisedPending {
-						m.supervisedPending = true
-						m.supervisedPendingAt = time.Now()
-						m.viewDirty = true
-						m.updateViewportContent()
-						return m, nil
-					}
-					var nextTier safety.AutonomyLevel
-					if m.supervisedPending && isSupervisedPending(current) {
-						nextTier = nextAutonomyTierIncludingSupervised(current)
-					} else {
-						nextTier = nextAutonomyTier(current)
-					}
-					if current == 0 || autonomyTierIndex(current) < 0 {
-						nextTier = DefaultAutonomy
-					}
-					m.supervisedPending = false
+					nextTier := nextAutonomyTier(current)
 					m.session.PermSvc().SetAutonomy(nextTier)
 					m.settings.AutonomyExplicit = true
 					m.invalidateConnStatus()

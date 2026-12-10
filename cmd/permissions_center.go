@@ -13,36 +13,26 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine"
 )
 
+// normalizePermissionTier resolves a user-supplied tier name onto one of
+// the three canonical modes. Retired names (always-ask, scout, builder,
+// operator, autonomous, …) are accepted as deprecated aliases and migrate
+// onto their collapsed mode (always-ask/scout→Manual, builder/
+// operator→Semi-auto, autonomous→YOLO).
 func normalizePermissionTier(raw string) (safety.AutonomyLevel, string, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "always_ask", "always-ask", "supervised", "ask":
-		return safety.AutonomySupervised, "Always Ask", true
-	case "scout", "basic", "read":
-		return safety.AutonomyBasic, "Scout", true
-	case "builder", "semi", "edit":
-		return safety.AutonomySemi, "Builder", true
-	case "operator", "full", "run":
-		return safety.AutonomyFull, "Operator", true
-	case "autonomous", "yolo", "auto":
-		return safety.AutonomyYOLO, "Autonomous", true
+	case "manual", "always_ask", "always-ask", "supervised", "ask", "scout", "basic", "read":
+		return safety.AutonomyManual, "Manual", true
+	case "semi-auto", "semi_auto", "semiauto", "semi", "builder", "edit", "operator", "full", "run":
+		return safety.AutonomySemiAuto, "Semi-auto", true
+	case "yolo", "autonomous", "auto", "unattended":
+		return safety.AutonomyYOLO, "YOLO", true
 	default:
 		return 0, "", false
 	}
 }
 
 func permissionTierSettingValue(level safety.AutonomyLevel) int {
-	switch level {
-	case safety.AutonomyBasic:
-		return 1
-	case safety.AutonomySemi:
-		return 2
-	case safety.AutonomyFull:
-		return 3
-	case safety.AutonomyYOLO:
-		return 4
-	default:
-		return 0
-	}
+	return int(safety.NormalizeAutonomyLevel(level))
 }
 
 func effectivePermissionTier(sess *engine.Session) safety.AutonomyLevel {

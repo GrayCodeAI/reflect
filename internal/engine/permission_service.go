@@ -178,6 +178,8 @@ func (s *PermissionService) WithEngine(pe *safety.PermissionEngine) *PermissionS
 	if s.exact != nil {
 		pe.ExactRules = s.exact
 	}
+	pe.Autonomy = safety.NormalizeAutonomyLevel(pe.Autonomy)
+	pe.MigrateLegacyRules()
 	s.perm = pe
 	return s
 }
@@ -343,7 +345,7 @@ func (s *PermissionService) ApplyPolicySnapshot(snapshot safety.PolicySnapshot) 
 	if s.perm == nil {
 		return
 	}
-	s.perm.Autonomy = snapshot.Autonomy
+	s.perm.Autonomy = safety.NormalizeAutonomyLevel(snapshot.Autonomy)
 	s.perm.AutonomyExplicit = snapshot.AutonomyExplicit
 	s.perm.Stage = snapshot.Stage
 	s.perm.DryRun = snapshot.DryRun
@@ -363,16 +365,11 @@ func (s *PermissionService) ApplyPolicySnapshot(snapshot safety.PolicySnapshot) 
 	if s.perm.UnifiedGrants != nil {
 		s.perm.UnifiedGrants = permissions.NewUnifiedGrants(s.perm.Memory)
 	}
-	// Sync the unified rule store from the (possibly new) memory snapshot.
-	if s.perm.Rules != nil {
-		s.perm.Rules = permissions.NewRememberedRules()
-		for _, g := range s.perm.Memory.Grants() {
-			s.perm.Rules.Add(permissions.RememberedRule{
-				Tool: g.Tool, Pattern: g.Pattern, Exact: g.Exact, Allow: g.Allow,
-				Source: g.Source, Scope: permissions.ScopeSession, Label: g.Label,
-			})
-		}
-	}
+	// Fresh primary store migrated from the snapshot's legacy stores
+	// (session memory + persisted exact rules).
+	s.perm.Rules = permissions.NewRememberedRules()
+	s.perm.ResetRuleMigration()
+	s.perm.MigrateLegacyRules()
 	s.allowedDirs = append([]string(nil), snapshot.AllowedDirs...)
 }
 
@@ -421,6 +418,7 @@ func (s *PermissionService) SetExactRuleStore(store *permissions.StableRuleStore
 	s.exact = store
 	if s.perm != nil {
 		s.perm.ExactRules = store
+		s.perm.MigrateLegacyRules()
 	}
 	s.mu.Unlock()
 }
@@ -438,7 +436,13 @@ func (s *PermissionService) RememberExact(kind stableid.Kind, canonical, display
 	if s.exact == nil {
 		return 0, false
 	}
-	return s.exact.Remember(kind, canonical, displayIdent, decision)
+	id, ok := s.exact.Remember(kind, canonical, displayIdent, decision)
+	if ok && s.perm != nil {
+		// Reconcile the new persisted rule into the primary store, the
+		// only store the decision path consults.
+		s.perm.MigrateLegacyRules()
+	}
+	return id, ok
 }
 
 // RevokeExact removes the exact rule with the given stable id. false when no
@@ -452,7 +456,13 @@ func (s *PermissionService) RevokeExact(id uint64) bool {
 	if s.exact == nil {
 		return false
 	}
-	return s.exact.Revoke(id)
+	if !s.exact.Revoke(id) {
+		return false
+	}
+	if s.perm != nil {
+		s.perm.MigrateLegacyRules()
+	}
+	return true
 }
 
 // ListExact returns the configured exact rules ordered by stable id.
@@ -538,7 +548,7 @@ func (s *PermissionService) checkApprovalGate(ctx context.Context, toolName stri
 	recovery := s.recovery
 	askUserFn := s.askUserFn
 	journal := s.journal
-	autonomy := safety.AutonomySupervised
+	autonomy := safety.AutonomyManual
 	if s.perm != nil {
 		autonomy = s.perm.Autonomy
 	}
@@ -728,6 +738,7 @@ func (s *PermissionService) setAutonomy(level safety.AutonomyLevel, allowExtraGr
 	if s.perm == nil {
 		return
 	}
+	level = safety.NormalizeAutonomyLevel(level)
 	s.perm.Autonomy = level
 	s.perm.AutonomyExplicit = true
 	s.perm.Revision++
@@ -1026,21 +1037,15 @@ func (s *PermissionService) SetMemory(m *safety.PermissionMemory) {
 		return
 	}
 	s.perm.Memory = m
-	// Memory is the canonical session-rule source. Rebuild the derived grant
-	// view at the same mutation point so policy display/evaluation cannot keep
-	// consulting a replaced store.
+	// Rebuild the derived grant view at the same mutation point, then
+	// re-migrate the new memory into a fresh primary store so evaluation
+	// cannot keep consulting a replaced store.
 	if s.perm.UnifiedGrants != nil {
 		s.perm.UnifiedGrants = permissions.NewUnifiedGrants(m)
 	}
-	if s.perm.Rules != nil {
-		s.perm.Rules = permissions.NewRememberedRules()
-		for _, g := range m.Grants() {
-			s.perm.Rules.Add(permissions.RememberedRule{
-				Tool: g.Tool, Pattern: g.Pattern, Exact: g.Exact, Allow: g.Allow,
-				Source: g.Source, Scope: permissions.ScopeSession, Label: g.Label,
-			})
-		}
-	}
+	s.perm.Rules = permissions.NewRememberedRules()
+	s.perm.ResetRuleMigration()
+	s.perm.MigrateLegacyRules()
 	s.perm.Revision++
 }
 
@@ -1138,6 +1143,10 @@ func (s *PermissionService) ReplaceSessionRules(allowSpecs, denySpecs []string) 
 	if s.perm.UnifiedGrants == nil {
 		s.perm.UnifiedGrants = permissions.NewUnifiedGrants(mem)
 	}
+	// Attach the write-through mirror before mutating so Reset/specs flow
+	// into the primary store; durable exact rules already migrated there
+	// are preserved across the session-rule replacement.
+	s.perm.MigrateLegacyRules()
 	mem.Reset()
 	for _, spec := range allowSpecs {
 		mem.AllowSpec(spec)
@@ -1145,16 +1154,7 @@ func (s *PermissionService) ReplaceSessionRules(allowSpecs, denySpecs []string) 
 	for _, spec := range denySpecs {
 		mem.DenySpec(spec)
 	}
-	// Sync unified rule store from the (possibly new) memory contents.
-	if s.perm.Rules != nil {
-		s.perm.Rules = permissions.NewRememberedRules()
-		for _, g := range mem.Grants() {
-			s.perm.Rules.Add(permissions.RememberedRule{
-				Tool: g.Tool, Pattern: g.Pattern, Exact: g.Exact, Allow: g.Allow,
-				Source: g.Source, Scope: permissions.ScopeSession, Label: g.Label,
-			})
-		}
-	}
+	s.perm.MigrateLegacyRules()
 	s.perm.Revision++
 	return true
 }
@@ -1172,6 +1172,9 @@ func (s *PermissionService) mutateSessionMemory(mutate func(*safety.PermissionMe
 	if s.perm == nil || s.perm.Memory == nil {
 		return false
 	}
+	// Ensure the write-through mirror is attached before mutating Memory,
+	// so the change lands in the primary store the engine consults.
+	s.perm.MigrateLegacyRules()
 	mutate(s.perm.Memory)
 	s.perm.Revision++
 	return true

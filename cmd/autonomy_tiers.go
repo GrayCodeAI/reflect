@@ -9,111 +9,77 @@ import (
 	lipgloss "charm.land/lipgloss/v2"
 )
 
-// Five host-execution autonomy tiers (Scout → Builder → Operator → Autonomous → Always Ask).
-// Supervised ("Always Ask") is included in the Ctrl+L cycle but requires a
-// deliberate double-press to land on (see chat_update.go ctrl+l handling) so
-// repeated key-presses can't accidentally drop the user into max-friction mode.
-var autonomyTiers = []safety.AutonomyLevel{
-	safety.AutonomySemi,
-	safety.AutonomyYOLO,
-	safety.AutonomySupervised,
-}
+// autonomyTiers is the Ctrl+L cycle: exactly the three canonical modes
+// (Manual → Semi-auto → YOLO), in the same order shown by the tier picker
+// and the status bar (see safety.AllAutonomyLevels). There is no hidden
+// fourth stop and no double-press guard: landing on Manual only ever asks
+// more, never less.
+var autonomyTiers = safety.AllAutonomyLevels()
 
-// autonomyTierNames removed — names resolved by autonomyTierName switch.
-
-// DefaultAutonomy is the default host-execution permission tier.
-// Operator (Full): auto-run commands, prompt only for risky actions —
-// matches Claude Code's default auto mode.
-const DefaultAutonomy = safety.AutonomyFull
+// DefaultAutonomy is the default host-execution permission mode for new
+// installs. It aliases the single exported default in the safety package
+// so session startup, the permissions-center reset, and permission
+// inspection all use the same tier.
+const DefaultAutonomy = safety.DefaultAutonomyLevel
 
 // yoloConfirmToken is the exact string a user must type (case-insensitive) to
-// confirm entry into YOLO ("Autonomous") unattended mode via the picker.
+// confirm entry into YOLO unattended mode via the picker.
 const yoloConfirmToken = "continue"
 
 func autonomyTierName(level safety.AutonomyLevel) string {
-	switch level {
-	case safety.AutonomySupervised:
-		return "Always Ask"
-	case safety.AutonomyBasic:
-		return "Scout"
-	case safety.AutonomySemi:
-		return "Builder"
-	case safety.AutonomyFull:
-		return "Operator"
+	switch safety.NormalizeAutonomyLevel(level) {
+	case safety.AutonomySemiAuto:
+		return "Semi-auto"
 	case safety.AutonomyYOLO:
-		return "Autonomous"
+		return "YOLO"
+	default:
+		return "Manual"
 	}
-	return "Builder"
 }
 
 func autonomyTierIndex(level safety.AutonomyLevel) int {
+	level = safety.NormalizeAutonomyLevel(level)
 	for i, l := range autonomyTiers {
 		if l == level {
 			return i
 		}
 	}
-	return 1 // default Builder
-}
-
-// nextAutonomyTier returns the next tier in the Ctrl+L cycle. It skips
-// Supervised ("Always Ask") — repeated Ctrl+L wraps YOLO → Basic. Use
-// nextAutonomyTierIncludingSupervised when the user explicitly confirms they
-// want the cautious tier.
-func nextAutonomyTier(level safety.AutonomyLevel) safety.AutonomyLevel {
-	idx := autonomyTierIndex(level)
-	for {
-		idx = (idx + 1) % len(autonomyTiers)
-		if autonomyTiers[idx] != safety.AutonomySupervised {
-			return autonomyTiers[idx]
+	// Fall back to the default mode's slot (Semi-auto).
+	for i, l := range autonomyTiers {
+		if l == DefaultAutonomy {
+			return i
 		}
 	}
+	return 0
 }
 
-// nextAutonomyTierIncludingSupervised returns the next tier with Supervised
-// included in the cycle (used after the user confirms via double-press).
-func nextAutonomyTierIncludingSupervised(level safety.AutonomyLevel) safety.AutonomyLevel {
-	return autonomyTiers[(autonomyTierIndex(level)+1)%len(autonomyTiers)]
-}
-
-// isSupervisedPending reports whether the next regular cycle step would land
-// on Supervised (i.e. the current tier is YOLO). The UI uses this to prompt
-// for confirmation.
-func isSupervisedPending(level safety.AutonomyLevel) bool {
-	return level == safety.AutonomyYOLO
+// nextAutonomyTier returns the next mode in the Ctrl+L cycle through
+// exactly the three canonical modes.
+func nextAutonomyTier(level safety.AutonomyLevel) safety.AutonomyLevel {
+	idx := autonomyTierIndex(level)
+	return autonomyTiers[(idx+1)%len(autonomyTiers)]
 }
 
 // autonomyTierDescription is short copy shown when the user changes tier (ctrl+L).
 func autonomyTierDescription(level safety.AutonomyLevel) string {
-	switch level {
-	case safety.AutonomySupervised:
-		return "Prompts for permission on every tool call"
-	case safety.AutonomyBasic:
-		return "Explore only — edits and commands ask first"
-	case safety.AutonomySemi:
-		return "File changes auto-approve — commands ask first"
-	case safety.AutonomyFull:
-		return "Commands auto-run — risky actions ask first"
+	switch safety.NormalizeAutonomyLevel(level) {
+	case safety.AutonomySemiAuto:
+		return "Safe file changes and read-only commands auto-approve — risky actions ask first"
 	case safety.AutonomyYOLO:
-		return "Minimal prompts — only the highest-risk actions stop"
+		return "Minimal prompts — only the highest-risk actions stop (never-allow and destructive commands still blocked)"
 	default:
-		return "File changes auto-approve — commands ask first"
+		return "Prompts for permission on every tool call"
 	}
 }
 
 func autonomyTierColor(level safety.AutonomyLevel) color.Color {
-	switch level {
-	case safety.AutonomySupervised:
-		return textDisabled
-	case safety.AutonomyBasic:
-		return tierInspect
-	case safety.AutonomySemi:
+	switch safety.NormalizeAutonomyLevel(level) {
+	case safety.AutonomySemiAuto:
 		return tierEdit
-	case safety.AutonomyFull:
-		return tierRun
 	case safety.AutonomyYOLO:
 		return tierTrust
 	default:
-		return tierEdit
+		return textDisabled
 	}
 }
 
@@ -129,17 +95,25 @@ func formatAutonomyTierMessage(level safety.AutonomyLevel) string {
 	return fmt.Sprintf("Autonomy %s — %s", renderAutonomyTierLabel(level), autonomyTierDescription(level))
 }
 
+// autonomyFromSettings converts a persisted autonomy integer onto a
+// canonical mode. Legacy values migrate here too (1→Manual, 3→Semi-auto),
+// so settings that bypass LoadSettings' migration (direct literals,
+// overrides) still resolve correctly. The zero value doubles as both
+// Manual and the historical "unset" sentinel: callers that must
+// distinguish unset from explicit Manual check AutonomyExplicit first
+// (see resolveAutonomyFromSettings).
 func autonomyFromSettings(n int) safety.AutonomyLevel {
-	switch n {
-	case 1:
-		return safety.AutonomyBasic
-	case 2:
-		return safety.AutonomySemi
-	case 3:
-		return safety.AutonomyFull
-	case 4:
-		return safety.AutonomyYOLO
-	default:
-		return 0
+	return safety.MigrateLegacyAutonomyValue(n)
+}
+
+// resolveAutonomyFromSettings is the single settings→mode resolution used
+// by session startup and permission inspection: an explicit choice always
+// wins (including explicit Manual), a persisted non-zero value migrates
+// onto the canonical modes, and otherwise the one default
+// (DefaultAutonomyLevel, Semi-auto) applies.
+func resolveAutonomyFromSettings(autonomy int, explicit bool) safety.AutonomyLevel {
+	if explicit || autonomy != 0 {
+		return safety.MigrateLegacyAutonomyValue(autonomy)
 	}
+	return DefaultAutonomy
 }
