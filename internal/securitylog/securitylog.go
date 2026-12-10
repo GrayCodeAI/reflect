@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/filelock"
 	"github.com/GrayCodeAI/reflect/internal/installtxn"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/gofrs/flock"
@@ -274,11 +275,16 @@ func Verify(dir string) (int, error) {
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
 		return 0, nil
 	}
-	lock := flock.New(filepath.Join(dir, lockFileName))
-	if err := lock.Lock(); err != nil {
+	// Fresh-handle blocking lock via internal/filelock (MkdirAll is a
+	// no-op here: dir was just statted). The Log handle's field-held lock
+	// in New/Append deliberately stays on flock directly — it reuses one
+	// handle across the Log lifetime, which the helper's
+	// fresh-handle-per-acquisition shape does not model.
+	unlock, err := filelock.Lock(filepath.Join(dir, lockFileName))
+	if err != nil {
 		return 0, fmt.Errorf("securitylog: lock verification: %w", err)
 	}
-	defer func() { _ = lock.Unlock() }()
+	defer unlock()
 	return verifyUnlocked(dir)
 }
 

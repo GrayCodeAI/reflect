@@ -10,10 +10,9 @@ import (
 
 // Checkpoint is a restorable point in the live conversation, derived
 // from RawMessages ([]types.RelayMessage) — the shape the engine
-// session actually holds. This is the RawMessages-native counterpart
-// of internal/session.ListCheckpoints, which operates on the durable
-// store shape (session.Session.Messages) and cannot be used on the
-// live engine session without bypassing its persistence service.
+// session actually holds. (An older counterpart operated on the durable
+// store shape, session.Session.Messages; it was deleted as orphaned in
+// improve7 batch D — this RawMessages-native family is the live one.)
 //
 // Ordinal is the user-facing id printed by FormatCheckpointList and
 // accepted by /rewind <ordinal> (it equals the checkpoint's position
@@ -26,12 +25,12 @@ type Checkpoint struct {
 	Preview string `json:"preview"`
 }
 
-// ListCheckpoints extracts rewind-safe boundaries from raw messages,
-// mirroring internal/session/rewind.go: user messages without tool
-// results and assistant text responses without tool use. Tool-result
-// user turns and assistant tool-call turns are not checkpoints: a
-// truncation through the checkpoint (inclusive) therefore never
-// splits a tool-call/result pair in a well-formed history.
+// ListCheckpoints extracts rewind-safe boundaries from raw messages:
+// user messages without tool results and assistant text responses
+// without tool use. Tool-result user turns and assistant tool-call
+// turns are not checkpoints: a truncation through the checkpoint
+// (inclusive) therefore never splits a tool-call/result pair in a
+// well-formed history.
 func ListCheckpoints(messages []types.RelayMessage) []Checkpoint {
 	var checkpoints []Checkpoint
 	for i, msg := range messages {
@@ -76,9 +75,9 @@ func ParseCheckpointArg(arg string, checkpoints []Checkpoint) (Checkpoint, error
 }
 
 // TruncateToCheckpoint returns the conversation truncated through the
-// checkpoint (inclusive, like internal/session.RewindTo) plus the
-// number of raw messages removed. After the cut, any trailing
-// dangling fragment — an assistant tool-use with no following result,
+// checkpoint (inclusive) plus the number of raw messages removed.
+// After the cut, any trailing dangling fragment — an assistant
+// tool-use with no following result,
 // or tool results with no preceding call, possible only in an already
 // malformed history since ListCheckpoints never selects such points —
 // is dropped, so the result never ends mid tool pair.
@@ -184,8 +183,7 @@ func DisplayCountForMessages(messages []types.RelayMessage) int {
 }
 
 // FormatCheckpointList renders checkpoints for /rewind selection,
-// mirroring internal/session.FormatCheckpointList's shape and adding
-// the raw message index each ordinal truncates through.
+// adding the raw message index each ordinal truncates through.
 func FormatCheckpointList(checkpoints []Checkpoint) string {
 	if len(checkpoints) == 0 {
 		return "No checkpoints available."

@@ -14,7 +14,6 @@ package skillcurator
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,7 +22,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gofrs/flock"
+	"github.com/GrayCodeAI/reflect/internal/filelock"
 )
 
 // Status is a skill's lifecycle state.
@@ -158,37 +157,32 @@ func (c *Curator) stateLockPath() string {
 
 // lockState acquires the advisory state lock. The caller must hold c.mu
 // (lock ordering is instance mutex -> flock, everywhere, and load/save
-// acquire neither). A fresh flock handle is used per acquisition because
-// flock locks are per open-file-description: distinct handles — other
+// acquire neither). Acquisition goes through internal/filelock, which
+// uses a fresh flock handle per acquisition: distinct handles — other
 // instances, other processes — genuinely contend, whereas one shared
 // handle would not exclude same-process callers on the same fd.
 //
 // timeout <= 0 blocks indefinitely; timeout > 0 bounds the wait and
-// reports locked=false (err=nil) when the bound expires.
+// reports locked=false (err=nil) when the bound expires. The timeout and
+// retry-delay constants stay here at the caller.
 func (c *Curator) lockState(timeout time.Duration) (unlock func(), locked bool, err error) {
-	if err := os.MkdirAll(filepath.Dir(c.cfg.StateFile), 0o750); err != nil {
-		return nil, false, fmt.Errorf("skillcurator: create state dir: %w", err)
-	}
-	f := flock.New(c.stateLockPath())
 	if timeout <= 0 {
-		if err := f.Lock(); err != nil {
+		unlock, err := filelock.Lock(c.stateLockPath())
+		if err != nil {
 			return nil, false, fmt.Errorf("skillcurator: lock state: %w", err)
 		}
-		return func() { _ = f.Unlock() }, true, nil
+		return unlock, true, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	ok, err := f.TryLockContext(ctx, recordUseLockRetryDelay)
+	unlock, locked, err = filelock.TryLockContext(ctx, c.stateLockPath(), recordUseLockRetryDelay)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, false, nil
-		}
 		return nil, false, fmt.Errorf("skillcurator: lock state: %w", err)
 	}
-	if !ok {
+	if !locked {
 		return nil, false, nil
 	}
-	return func() { _ = f.Unlock() }, true, nil
+	return unlock, true, nil
 }
 
 // lockStateBlocking acquires the state lock without a bound (CLI and

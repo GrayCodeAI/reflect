@@ -3,6 +3,7 @@ package session
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestDiff_Identical(t *testing.T) {
@@ -101,5 +102,41 @@ func TestDiff_ModelDifference(t *testing.T) {
 	result := Diff(a, b)
 	if !strings.Contains(result, "Model: gpt-4o -> claude-3") {
 		t.Fatalf("expected model difference, got:\n%s", result)
+	}
+}
+
+// truncatePreview tests moved here from the deleted rewind_test.go
+// (improve7 batch D): the helper now lives in diff.go, its remaining
+// production caller.
+
+func TestTruncatePreview(t *testing.T) {
+	long := "This is a very long message that should be truncated because it exceeds the maximum length we allow for preview display."
+	result := truncatePreview(long, 30)
+	if len(result) > 30 {
+		t.Errorf("should be truncated to 30 chars, got %d", len(result))
+	}
+	if result[len(result)-3:] != "..." {
+		t.Error("should end with ...")
+	}
+
+	short := "short"
+	if truncatePreview(short, 30) != short {
+		t.Error("short strings should not be modified")
+	}
+}
+
+// TestTruncatePreview_Multibyte guards against splitting a multi-byte rune at
+// the truncation boundary (previously the cut was done on a byte offset).
+func TestTruncatePreview_Multibyte(t *testing.T) {
+	in := "日本語日本語日本語日本語日本語日本語"
+	out := truncatePreview(in, 10)
+	if !utf8.ValidString(out) {
+		t.Fatalf("truncatePreview produced invalid UTF-8: %q", out)
+	}
+	if !strings.HasSuffix(out, "...") {
+		t.Errorf("expected ellipsis suffix, got %q", out)
+	}
+	if got := utf8.RuneCountInString(out); got != 10 {
+		t.Errorf("expected 10 runes, got %d (%q)", got, out)
 	}
 }

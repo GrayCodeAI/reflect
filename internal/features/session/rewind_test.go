@@ -22,9 +22,8 @@ func rewindFixture() []types.RelayMessage {
 	}
 }
 
-// Boundaries match internal/session.ListCheckpoints: user-without-
-// tool-results and assistant-without-tool-use; the tool turn pair
-// contributes no checkpoint.
+// Boundaries: user-without-tool-results and assistant-without-tool-use;
+// the tool turn pair contributes no checkpoint.
 func TestListCheckpointsFromRawMessages(t *testing.T) {
 	cps := ListCheckpoints(rewindFixture())
 	wantRoles := []string{"user", "assistant", "user", "assistant", "user", "assistant"}

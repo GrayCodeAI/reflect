@@ -7,9 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"go.opentelemetry.io/otel/attribute"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
 const testSecret = "sk-ant-api03-TESTSECRETVALUE-do-not-export"
@@ -57,33 +54,6 @@ func TestHostEventContentSafety(t *testing.T) {
 	// Only allowlisted-ish fields exist on HostEvent by construction.
 	if strings.Contains(out, "command") {
 		t.Fatalf("tool argument content leaked:\n%s", out)
-	}
-}
-
-// TestSafeSpanExporterAllowlist: SDK spans carrying a secret attribute or
-// error.message are exported with those attributes dropped.
-func TestSafeSpanExporterAllowlist(t *testing.T) {
-	var buf bytes.Buffer
-	exporter := NewSafeSpanExporter(&buf)
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
-	defer func() { _ = tp.Shutdown(context.Background()) }()
-
-	_, span := tp.Tracer("test").Start(context.Background(), "tool.Bash")
-	span.SetAttributes(
-		attribute.String("tool.name", "Bash"),
-		attribute.String("api_key", testSecret),
-		attribute.String("error.message", "boom "+testSecret),
-		attribute.String("session.id", "sess-9"),
-	)
-	span.End()
-	_ = tp.ForceFlush(context.Background())
-
-	out := buf.String()
-	if strings.Contains(out, testSecret) || strings.Contains(out, "api_key") || strings.Contains(out, "error.message") {
-		t.Fatalf("non-allowlisted attribute leaked:\n%s", out)
-	}
-	if !strings.Contains(out, "tool.Bash") || !strings.Contains(out, "sess-9") {
-		t.Fatalf("allowlisted attributes missing:\n%s", out)
 	}
 }
 

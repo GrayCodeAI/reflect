@@ -80,3 +80,25 @@ func Diff(a, b *Session) string {
 
 	return out.String()
 }
+
+// truncatePreview replaces newlines with spaces and truncates to maxLen
+// runes (plus a trailing "..." when truncated), never splitting a
+// multi-byte character. It lived in rewind.go until the orphaned rewind
+// family was deleted (improve7 batch D); Diff is its remaining caller.
+func truncatePreview(s string, maxLen int) string {
+	clean := strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' {
+			return ' '
+		}
+		return r
+	}, s)
+	runes := []rune(clean)
+	if len(runes) <= maxLen {
+		return clean
+	}
+	keep := maxLen - 3
+	if keep < 0 {
+		keep = 0
+	}
+	return string(runes[:keep]) + "..."
+}
