@@ -392,7 +392,12 @@ func validatePersistedApproval(store *FilePendingApprovalStore, saved, current s
 	return safety.ApprovalHonor, ""
 }
 
-// PendingApprovals lists the persisted records for this session.
+// PendingApprovals lists the persisted records for this session. It is
+// read-only: listing never mutates the store (no expiry pruning, no stale
+// cleanup — that happens on the honor/re-prompt paths). The TUI
+// /approvals command is the production caller. With no store configured
+// (or no session id assigned yet) it returns (nil, nil), matching the
+// historical no-store prompt behavior, so callers render an empty state.
 func (s *PermissionService) PendingApprovals() ([]safety.PendingApproval, error) {
 	if s == nil {
 		return nil, nil
@@ -411,7 +416,10 @@ func (s *PermissionService) PendingApprovals() ([]safety.PendingApproval, error)
 }
 
 // RejectAllPendingApprovals cancels every persisted pending approval for
-// this session (the TUI reject-all-pending action) and returns the count.
+// this session and returns the count removed. The TUI /approvals
+// reject-all command is the production caller. This is distinct from the
+// permission-prompt card's [R] key, which only drains the in-memory
+// prompt queues and never touches this persisted store.
 func (s *PermissionService) RejectAllPendingApprovals() (int, error) {
 	if s == nil {
 		return 0, nil
@@ -427,6 +435,137 @@ func (s *PermissionService) RejectAllPendingApprovals() (int, error) {
 		return 0, nil
 	}
 	return store.RejectAll(sid)
+}
+
+// ApprovePendingApproval records the host user's explicit approval for a
+// persisted record that is still marked pending (e.g. the session was
+// interrupted while the prompt was up). The TUI /approvals approve command
+// is the production caller.
+//
+// Revalidation happens before the decision is recorded, mirroring the
+// honor-time checks: schema/record-hash/chain integrity, expiry, and the
+// current policy version. A record failing any check is deleted and
+// refused with the same reason strings RevalidatePendingApproval uses —
+// fail-closed, so a replay re-prompts instead of honoring a stale or
+// tampered record (and an integrity failure is surfaced, never silently
+// approved). A still-valid pending record is re-saved as approved
+// (sealed and chain-bound by the store; expiry is unchanged, so approval
+// never extends lifetime). An already-approved still-valid record is
+// returned unchanged.
+//
+// When args is non-nil the recorded approval is additionally verified
+// through ResumePendingApproval: args that no longer match the recorded
+// hash refuse the approval and delete the record, exactly like the
+// pre-prompt hook's stale-record handling. When args is nil the raw args
+// are unknown here (only their hash is stored), so decision recording
+// stops after the checks above and honoring remains deferred to replay:
+// ResumePendingApproval / the pre-prompt hook revalidate the exact args
+// hash + policy at that point. Approving never executes the tool call.
+func (s *PermissionService) ApprovePendingApproval(toolCallID string, args map[string]interface{}) (safety.PendingApproval, string, error) {
+	toolCallID = strings.TrimSpace(toolCallID)
+	if toolCallID == "" {
+		return safety.PendingApproval{}, "", fmt.Errorf("tool call id required")
+	}
+	if s == nil {
+		return safety.PendingApproval{}, "", fmt.Errorf("permission service unavailable")
+	}
+	s.mu.RLock()
+	store := s.pendingStore
+	perm := s.perm
+	s.mu.RUnlock()
+	if store == nil {
+		return safety.PendingApproval{}, "", fmt.Errorf("pending approval store not configured")
+	}
+	sid := s.pendingSessionIDValue()
+	if sid == "" {
+		return safety.PendingApproval{}, "", fmt.Errorf("no session id assigned")
+	}
+	rec, found, err := store.Load(sid, toolCallID)
+	if err != nil {
+		return safety.PendingApproval{}, "", err
+	}
+	if !found {
+		return safety.PendingApproval{}, "", fmt.Errorf("no persisted pending approval for tool call %q", toolCallID)
+	}
+	// refuse deletes the stale/untrustworthy record (so it can never be
+	// honored later) and reports the refusal reason.
+	refuse := func(reason string) (safety.PendingApproval, string, error) {
+		if _, derr := store.Delete(sid, toolCallID); derr != nil {
+			slog.Warn("pending approval: stale record delete failed", "tool", rec.ToolName, "error", derr)
+		}
+		return rec, reason, nil
+	}
+	if rec.SchemaVersion != safety.PendingApprovalSchemaVersion {
+		return refuse(fmt.Sprintf("unsupported pending-approval schema %d", rec.SchemaVersion))
+	}
+	if !rec.VerifyRecordHash() {
+		return refuse("pending-approval record hash mismatch (tampered record)")
+	}
+	if !store.VerifyChain(rec) {
+		return refuse("securitylog chain binding mismatch")
+	}
+	now := time.Now().UTC()
+	if rec.ExpiresAt != nil && now.After(*rec.ExpiresAt) {
+		return refuse("pending approval expired")
+	}
+	policyVersion := ""
+	if perm != nil {
+		policyVersion = perm.PolicyVersion()
+	}
+	if policyVersion != "" && rec.PolicyVersion != policyVersion {
+		return refuse("policy version changed since approval")
+	}
+	switch rec.Status {
+	case safety.ApprovalStatusApproved:
+		// Already approved and still valid; nothing to record.
+	case safety.ApprovalStatusPending:
+		approved := rec.WithStatus(safety.ApprovalStatusApproved, now)
+		if err := store.Save(sid, approved); err != nil {
+			return safety.PendingApproval{}, "", err
+		}
+		if stored, ok, lerr := store.Load(sid, toolCallID); lerr == nil && ok {
+			rec = stored
+		} else {
+			rec = approved
+		}
+	default:
+		return refuse(fmt.Sprintf("pending approval not approved (status=%s)", rec.Status))
+	}
+	if args != nil {
+		honored, resumed, reason := s.ResumePendingApproval(toolCallID, args)
+		if !honored {
+			return refuse(reason)
+		}
+		return resumed, "", nil
+	}
+	return rec, "", nil
+}
+
+// RejectPendingApproval deletes the persisted record for one tool call
+// (the TUI /approvals reject command). A replayed call then re-prompts:
+// deleting is the same handling the prompt hook applies to a rejected
+// decision. Reports whether a record existed. With no store configured
+// (or no session id assigned yet) it returns (false, nil), matching
+// RejectAllPendingApprovals.
+func (s *PermissionService) RejectPendingApproval(toolCallID string) (bool, error) {
+	toolCallID = strings.TrimSpace(toolCallID)
+	if toolCallID == "" {
+		return false, fmt.Errorf("tool call id required")
+	}
+	if s == nil {
+		return false, nil
+	}
+	s.mu.RLock()
+	store := s.pendingStore
+	s.mu.RUnlock()
+	if store == nil {
+		return false, nil
+	}
+	sid := s.pendingSessionIDValue()
+	if sid == "" {
+		return false, nil
+	}
+	return store.Delete(sid, toolCallID)
 }
 
 // ConsumePendingApproval deletes the persisted record for a tool call

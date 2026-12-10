@@ -285,3 +285,182 @@ func TestPendingApprovalNoStorePreservesBehavior(t *testing.T) {
 		t.Fatalf("no-store records = %v err=%v", recs, err)
 	}
 }
+
+// seedPendingApproval persists one record (in the given status) directly
+// through a store over the harness dirs, simulating a prompt whose
+// decision never landed (e.g. crash while the prompt was up).
+func (h *pendingApprovalHarness) seedPendingApproval(t *testing.T, id, status string, created time.Time) {
+	t.Helper()
+	store := NewFilePendingApprovalStore(h.dir)
+	store.ChainDir = h.chainDir
+	pe := safety.NewPermissionEngine()
+	rec := pe.NewPendingApproval(bashCall(id, "git status"), created)
+	if status == string(safety.ApprovalStatusApproved) {
+		rec = rec.WithStatus(safety.ApprovalStatusApproved, created)
+	}
+	if err := store.Save(h.sid, rec); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Approving a still-pending persisted record (the /approvals approve flow)
+// records the decision; honoring at replay still goes through
+// ResumePendingApproval, which honors the exact args and re-prompts on
+// tampered args.
+func TestApprovePendingApprovalPendingThenResumeRevalidatesArgs(t *testing.T) {
+	h := newPendingApprovalHarness(t)
+	h.seedPendingApproval(t, "call-1", string(safety.ApprovalStatusPending), time.Now().UTC())
+
+	svc := h.service(t, nil)
+	rec, reason, err := svc.ApprovePendingApproval("call-1", nil)
+	if err != nil || reason != "" {
+		t.Fatalf("approve pending = reason %q err %v", reason, err)
+	}
+	if rec.Status != safety.ApprovalStatusApproved {
+		t.Fatalf("approved record status = %s, want approved", rec.Status)
+	}
+	if honored, _, reason := svc.ResumePendingApproval("call-1", map[string]interface{}{"command": "git status"}); !honored {
+		t.Fatalf("exact-args resume not honored after approve (%s)", reason)
+	}
+	if honored, _, reason := svc.ResumePendingApproval("call-1", map[string]interface{}{"command": "git diff"}); honored || !strings.Contains(reason, "tool args changed") {
+		t.Fatalf("tampered-args resume honored=%v reason=%q, want re-prompt", honored, reason)
+	}
+}
+
+// When the caller presents args, approve verifies them through the
+// ResumePendingApproval path: tampered args refuse and delete the record.
+func TestApprovePendingApprovalTamperedArgsRefusesAndDeletes(t *testing.T) {
+	h := newPendingApprovalHarness(t)
+	h.seedPendingApproval(t, "call-1", string(safety.ApprovalStatusPending), time.Now().UTC())
+
+	svc := h.service(t, nil)
+	_, reason, err := svc.ApprovePendingApproval("call-1", map[string]interface{}{"command": "git diff"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reason, "tool args changed since approval") {
+		t.Fatalf("tampered-args approve reason = %q", reason)
+	}
+	recs, err := svc.PendingApprovals()
+	if err != nil || len(recs) != 0 {
+		t.Fatalf("records after tampered-args approve = %v err=%v, want deleted", recs, err)
+	}
+}
+
+// An expired pending record cannot be approved late; it is deleted so a
+// replay re-prompts with a fresh record.
+func TestApprovePendingApprovalExpiredRefusesAndDeletes(t *testing.T) {
+	h := newPendingApprovalHarness(t)
+	h.seedPendingApproval(t, "call-1", string(safety.ApprovalStatusPending), time.Now().Add(-time.Hour))
+
+	svc := h.service(t, nil)
+	_, reason, err := svc.ApprovePendingApproval("call-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reason != "pending approval expired" {
+		t.Fatalf("expired approve reason = %q", reason)
+	}
+	recs, err := svc.PendingApprovals()
+	if err != nil || len(recs) != 0 {
+		t.Fatalf("records after expired approve = %v err=%v, want deleted", recs, err)
+	}
+}
+
+// A policy change since the record was minted refuses approval (the
+// decision is revalidated against the current policy, not recorded blind).
+func TestApprovePendingApprovalPolicyMismatchRefuses(t *testing.T) {
+	h := newPendingApprovalHarness(t)
+	h.seedPendingApproval(t, "call-1", string(safety.ApprovalStatusPending), time.Now().UTC())
+
+	svc := h.service(t, nil)
+	svc.SetNeverAllow([]string{"Bash(rm -rf *)"}) // changes policy fingerprint
+	_, reason, err := svc.ApprovePendingApproval("call-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reason, "policy version changed") {
+		t.Fatalf("policy-mismatch approve reason = %q", reason)
+	}
+	recs, err := svc.PendingApprovals()
+	if err != nil || len(recs) != 0 {
+		t.Fatalf("records after policy-mismatch approve = %v err=%v, want deleted", recs, err)
+	}
+}
+
+// A tampered stored record must never be approved: integrity failure
+// deletes it and surfaces the mismatch.
+func TestApprovePendingApprovalTamperedRecordRefusesAndDeletes(t *testing.T) {
+	h := newPendingApprovalHarness(t)
+	h.seedPendingApproval(t, "call-1", string(safety.ApprovalStatusPending), time.Now().UTC())
+
+	path := filepath.Join(h.dir, h.sid+PendingApprovalFileNameSuffix)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := strings.Replace(string(data), `"tool_name":"Bash"`, `"tool_name":"BashX"`, 1)
+	if tampered == string(data) {
+		t.Fatalf("test setup: replacement did not change file:\n%s", data)
+	}
+	if err := os.WriteFile(path, []byte(tampered), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := h.service(t, nil)
+	_, reason, err := svc.ApprovePendingApproval("call-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reason, "record hash mismatch") {
+		t.Fatalf("tampered-record approve reason = %q", reason)
+	}
+	recs, err := svc.PendingApprovals()
+	if err != nil || len(recs) != 0 {
+		t.Fatalf("records after tampered approve = %v err=%v, want deleted", recs, err)
+	}
+}
+
+// Approving an already-approved still-valid record is an idempotent
+// success (no re-seal, no lifetime extension).
+func TestApprovePendingApprovalAlreadyApprovedIsNoop(t *testing.T) {
+	h := newPendingApprovalHarness(t)
+	h.seedPendingApproval(t, "call-1", string(safety.ApprovalStatusApproved), time.Now().UTC())
+
+	svc := h.service(t, nil)
+	rec, reason, err := svc.ApprovePendingApproval("call-1", nil)
+	if err != nil || reason != "" {
+		t.Fatalf("approve already-approved = reason %q err %v", reason, err)
+	}
+	if rec.Status != safety.ApprovalStatusApproved {
+		t.Fatalf("status = %s, want approved", rec.Status)
+	}
+	if honored, _, reason := svc.ResumePendingApproval("call-1", map[string]interface{}{"command": "git status"}); !honored {
+		t.Fatalf("resume after noop approve not honored (%s)", reason)
+	}
+}
+
+func TestRejectPendingApprovalSingleRecord(t *testing.T) {
+	h := newPendingApprovalHarness(t)
+	h.seedPendingApproval(t, "call-1", string(safety.ApprovalStatusPending), time.Now().UTC())
+	h.seedPendingApproval(t, "call-2", string(safety.ApprovalStatusApproved), time.Now().UTC())
+
+	svc := h.service(t, nil)
+	removed, err := svc.RejectPendingApproval("call-1")
+	if err != nil || !removed {
+		t.Fatalf("reject call-1 = removed %v err %v", removed, err)
+	}
+	recs, err := svc.PendingApprovals()
+	if err != nil || len(recs) != 1 || recs[0].ToolCallID != "call-2" {
+		t.Fatalf("records after single reject = %v err=%v, want only call-2", recs, err)
+	}
+	if removed, err := svc.RejectPendingApproval("call-1"); err != nil || removed {
+		t.Fatalf("re-reject call-1 = removed %v err %v, want false/nil", removed, err)
+	}
+	if removed, err := svc.RejectPendingApproval("missing"); err != nil || removed {
+		t.Fatalf("reject missing = removed %v err %v, want false/nil", removed, err)
+	}
+	if _, err := svc.RejectPendingApproval(""); err == nil {
+		t.Fatal("reject empty id must error, not delete by empty match")
+	}
+}
