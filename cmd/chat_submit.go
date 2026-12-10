@@ -201,6 +201,29 @@ func (m *chatModel) reclaimUnconsumedSteering() {
 	}
 }
 
+// drainFollowUpsAtRunEnd delivers typed follow-up prompts queued for after
+// the current run (G09): Session.DrainFollowUps drains the PromptQueue
+// follow_up lane via DrainMode(QueueFollowUp) — the authoritative copy —
+// and drops the SteeringQueue lane copies, so each follow-up is delivered
+// exactly once through the deferred messageQueue. It must run BEFORE
+// reclaimUnconsumedSteering: that helper drain-alls the steering queue, and
+// only the run-end drain first removes the follow_up lane copies that would
+// otherwise be delivered twice.
+//
+// REFLECT_QUEUE_MODES=0 restores legacy behaviour (the loop drain-alls the
+// steering queue between batches), so the host skips the typed drain and
+// reclaimUnconsumedSteering's drain-all covers the steering lane as before.
+func (m *chatModel) drainFollowUpsAtRunEnd() {
+	if m.session == nil || !engine.QueueModesEnabled() {
+		return
+	}
+	for _, content := range m.session.DrainFollowUps() {
+		if content = strings.TrimSpace(content); content != "" {
+			m.enqueueMessage(content)
+		}
+	}
+}
+
 // drainPersistedPromptQueue feeds persisted /prompt-queue items into the live
 // steering queue as a run starts. This is the persisted queue's consumer:
 // prompts queued while idle splice into the next generation between tool

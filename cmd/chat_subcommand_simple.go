@@ -738,6 +738,8 @@ func init() {
 		{"retry", "retry the last failed action (delegates to handleSessionCommand)"},
 		{"rewind", "rewind to a previous checkpoint (delegates to handleSessionCommand)"},
 		{"fork", "fork the current session (delegates to handleSessionCommand)"},
+		{"tree", "show the conversation tree, marking the active leaf (delegates to handleSessionCommand)"},
+		{"clone", "clone the current session under a new ID (delegates to handleSessionCommand)"},
 		{"new", "start a new session (delegates to handleSessionCommand)"},
 	}
 	for _, sd := range sessionDelegates {
