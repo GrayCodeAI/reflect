@@ -1454,7 +1454,11 @@ func (s *PermissionService) SetSpecAllowTests(allow bool) {
 }
 
 // AuditLog returns a formatted audit trail of recent permission decisions,
-// or a message if the audit log is disabled.
+// or a message if the audit log is disabled. Recent classifier-stage
+// decisions are appended as their own section (timestamp, tool, verdict,
+// reason, model id, latency, args SHA-256 hash — entries never carry raw
+// tool arguments, so none can appear here). This is the text behind
+// `/autonomy audit`.
 func (s *PermissionService) AuditLog() string {
 	if s == nil {
 		return "Audit log unavailable."
@@ -1464,10 +1468,12 @@ func (s *PermissionService) AuditLog() string {
 	if s.perm == nil {
 		return "Audit log unavailable."
 	}
-	if s.perm.AuditLog() == nil {
-		return "Audit log disabled."
+	permText := "Audit log disabled."
+	if s.perm.AuditLog() != nil {
+		permText = s.perm.AuditLog().Format(50)
 	}
-	return s.perm.AuditLog().Format(50)
+	classifierText := s.perm.ClassifierAuditLog().Format(50)
+	return strings.TrimRight(permText, "\n") + "\n\n" + strings.TrimRight(classifierText, "\n")
 }
 
 // PermissionMetrics returns a formatted metrics summary, or a message if

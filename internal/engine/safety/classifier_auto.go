@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -443,6 +444,31 @@ func (l *classifierAuditLog) Recent(n int) []ClassifierAuditEntry {
 		out = append(out, l.entries[(start+i)%len(l.entries)])
 	}
 	return out
+}
+
+// Format returns a human-readable classifier audit trail for display,
+// mirroring permissionAuditLog.Format. Entries carry the SHA-256 args hash
+// only — raw tool arguments are never stored on an entry, so they can
+// never appear here.
+func (l *classifierAuditLog) Format(n int) string {
+	if l == nil {
+		return "No classifier decisions recorded yet."
+	}
+	entries := l.Recent(n)
+	if len(entries) == 0 {
+		return "No classifier decisions recorded yet."
+	}
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("Classifier Audit (last %d):\n", len(entries)))
+	for _, e := range entries {
+		model := e.ModelID
+		if model == "" {
+			model = "-"
+		}
+		b.WriteString(fmt.Sprintf("  [%s] %s verdict=%s reason=%s model=%s latency=%s args_sha256=%s\n",
+			e.Time.Format("15:04:05"), e.Tool, e.Verdict, e.Reason, model, e.Latency, e.ArgsHash))
+	}
+	return b.String()
 }
 
 // ClassifierAuditRecent returns recent classifier audit entries (oldest

@@ -3,6 +3,7 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -527,5 +528,441 @@ func TestHierarchyTriggersCrossToolDedup(t *testing.T) {
 	}
 	if !strings.Contains(out, "needle-cross") || strings.Contains(out, "GO-RULE-MARKER") {
 		t.Fatalf("read must not re-deliver a grep-claimed file: %q", out)
+	}
+}
+
+// --- Remaining tools (improve-batch-d): LS, SmartRead, CodeSearch,
+// StructuredEdit, Outline. Each verdict (plain-text result, no structured
+// consumer) is documented in docs/plans/top20-improve-batch-d.md. ---
+
+func TestLSHierarchyTriggerDedupAndSkips(t *testing.T) {
+	root, ctx := setupHierarchyTriggerRoot(t)
+	src := filepath.Join(root, "src")
+	writeToolHierarchyFile(t, filepath.Join(src, "main.go"), "package main\n")
+	writeToolHierarchyFile(t, filepath.Join(src, "other.go"), "package main\n")
+
+	ls := func(c context.Context, dir string, ignore []string) (string, error) {
+		return (LSTool{}).Execute(c, hierarchyJSONInput(t, LSInput{Path: dir, Ignore: ignore}))
+	}
+	out, err := ls(ctx, src, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "main.go") || !strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("expected listing plus scoped rule on text LS: %q", out)
+	}
+	if n := strings.Count(out, "GO-RULE-MARKER"); n != 1 {
+		t.Fatalf("rule applicable to two listed files must append once per call, got %d: %q", n, out)
+	}
+	out2, err := ls(ctx, src, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out2, "main.go") || strings.Contains(out2, "GO-RULE-MARKER") {
+		t.Fatalf("hierarchy file must be emitted once per session (claim dedup): %q", out2)
+	}
+
+	// Fresh session: empty listing, binary-only listing, ignored-only
+	// listing, and an error must not consume the claim.
+	rootB, ctxB := setupHierarchyTriggerRoot(t)
+	srcB := filepath.Join(rootB, "src")
+	if err := os.MkdirAll(srcB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err = ls(ctxB, srcB, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "no entries") || strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("empty LS must not trigger: %q", out)
+	}
+	if err := os.WriteFile(filepath.Join(srcB, "blob.go"), []byte("\x7fELF\x00blob"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err = ls(ctxB, srcB, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "blob.go") || strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("binary-only LS must list without triggering: %q", out)
+	}
+	if out, err := ls(ctxB, t.TempDir(), nil); err == nil || out != "" {
+		t.Fatalf("outside-root LS: got %q, %v", out, err)
+	}
+	// Ignored entries never trigger: ignore the only text file.
+	writeToolHierarchyFile(t, filepath.Join(srcB, "main.go"), "package main\n")
+	out, err = ls(ctxB, srcB, []string{"main.go", "blob.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("ignored-only LS must not trigger: %q", out)
+	}
+	// None of the above consumed the claim: a plain text listing delivers.
+	out, err = ls(ctxB, srcB, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("expected claim unconsumed by empty/binary/error/ignored LS: %q", out)
+	}
+}
+
+func TestSmartReadHierarchyTriggerDedupAndSkips(t *testing.T) {
+	root, ctx := setupHierarchyTriggerRoot(t)
+	target := filepath.Join(root, "src", "main.go")
+	writeToolHierarchyFile(t, target, "package main\n// needle-smart\n")
+
+	read := func(c context.Context, in SmartReaderInput) (string, error) {
+		return NewSmartReaderTool().Execute(c, hierarchyJSONInput(t, in))
+	}
+	out, err := read(ctx, SmartReaderInput{Path: target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "needle-smart") || !strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("expected content plus scoped rule on SmartRead: %q", out)
+	}
+	out2, err := read(ctx, SmartReaderInput{Path: target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out2, "GO-RULE-MARKER") {
+		t.Fatalf("hierarchy file must be emitted once per session (claim dedup): %q", out2)
+	}
+
+	// Range reads deliver through the same claim (fresh claim, same tree).
+	ctxR := hierarchyTestCtx(root, hierarchyClaimFunc())
+	outR, err := read(ctxR, SmartReaderInput{Path: target, StartLine: 1, EndLine: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(outR, "GO-RULE-MARKER") {
+		t.Fatalf("expected scoped rule on SmartRead range: %q", outR)
+	}
+
+	// Fresh session: missing-file error, binary full read (error), and
+	// binary range read (success, binary) must not consume the claim.
+	rootB, ctxB := setupHierarchyTriggerRoot(t)
+	binTarget := filepath.Join(rootB, "src", "blob.go")
+	if err := os.MkdirAll(filepath.Dir(binTarget), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binTarget, []byte{0x00, 0x01, 0x02, 0x03, 0x00, 0x00}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	textTarget := filepath.Join(rootB, "src", "main.go")
+	writeToolHierarchyFile(t, textTarget, "package main\n// needle-smart-b\n")
+
+	if out, err := read(ctxB, SmartReaderInput{Path: filepath.Join(rootB, "src", "missing.go")}); err == nil || out != "" {
+		t.Fatalf("missing-file SmartRead: got %q, %v", out, err)
+	}
+	if out, err := read(ctxB, SmartReaderInput{Path: binTarget}); err == nil || out != "" {
+		t.Fatalf("binary SmartRead must error: got %q, %v", out, err)
+	}
+	outB, err := read(ctxB, SmartReaderInput{Path: binTarget, StartLine: 1, EndLine: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(outB, "GO-RULE-MARKER") {
+		t.Fatalf("binary range SmartRead must not trigger: %q", outB)
+	}
+	outB, err = read(ctxB, SmartReaderInput{Path: textTarget})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(outB, "GO-RULE-MARKER") {
+		t.Fatalf("expected claim unconsumed by error/binary SmartReads: %q", outB)
+	}
+}
+
+func TestCodeSearchHierarchyTriggerDedupAndSkips(t *testing.T) {
+	root, _ := setupHierarchyTriggerRoot(t)
+	mainGo := filepath.Join(root, "src", "main.go")
+	otherGo := filepath.Join(root, "src", "other.go")
+	writeToolHierarchyFile(t, mainGo, "package main\n")
+	writeToolHierarchyFile(t, otherGo, "package main\n")
+
+	var fn func(ctx context.Context, query string, limit int) ([]CodeSearchResult, error)
+	tc := &ToolContext{
+		WorkingDir:         root,
+		AllowedDirectories: []string{root},
+		HierarchyClaim:     hierarchyClaimFunc(),
+		CodeSearchFn: func(c context.Context, q string, l int) ([]CodeSearchResult, error) {
+			return fn(c, q, l)
+		},
+	}
+	ctx := WithToolContext(context.Background(), tc)
+	search := func(in CodeSearchInput) (string, error) {
+		return (CodeSearchTool{}).Execute(ctx, hierarchyJSONInput(t, in))
+	}
+	textResults := []CodeSearchResult{
+		{Path: mainGo, StartLine: 1, EndLine: 1, Content: "package main // needle-cs", Language: "go"},
+		{Path: otherGo, StartLine: 1, EndLine: 1, Content: "package main // needle-cs", Language: "go"},
+	}
+	fn = func(context.Context, string, int) ([]CodeSearchResult, error) { return textResults, nil }
+
+	out, err := search(CodeSearchInput{Query: "needle-cs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "needle-cs") || !strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("expected snippets plus scoped rule on CodeSearch: %q", out)
+	}
+	if n := strings.Count(out, "GO-RULE-MARKER"); n != 1 {
+		t.Fatalf("rule applicable to two result files must append once per call, got %d: %q", n, out)
+	}
+	out2, err := search(CodeSearchInput{Query: "needle-cs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out2, "GO-RULE-MARKER") {
+		t.Fatalf("hierarchy file must be emitted once per session (claim dedup): %q", out2)
+	}
+
+	// Fresh session: unavailable, error, empty, binary-snippet, and
+	// language-filtered-out results must not consume the claim.
+	rootB, _ := setupHierarchyTriggerRoot(t)
+	mainB := filepath.Join(rootB, "src", "main.go")
+	writeToolHierarchyFile(t, mainB, "package main\n")
+	tcB := &ToolContext{
+		WorkingDir:         rootB,
+		AllowedDirectories: []string{rootB},
+		HierarchyClaim:     hierarchyClaimFunc(),
+		// CodeSearchFn nil: unavailable must not trigger.
+	}
+	ctxB := WithToolContext(context.Background(), tcB)
+	searchB := func(in CodeSearchInput) (string, error) {
+		return (CodeSearchTool{}).Execute(ctxB, hierarchyJSONInput(t, in))
+	}
+	out, err = searchB(CodeSearchInput{Query: "needle-cs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "not available") || strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("unavailable CodeSearch must not trigger: %q", out)
+	}
+	var errFn = func(context.Context, string, int) ([]CodeSearchResult, error) {
+		return nil, errors.New("code search boom")
+	}
+	tcB.CodeSearchFn = errFn
+	if out, err := searchB(CodeSearchInput{Query: "needle-cs"}); err == nil || out != "" {
+		t.Fatalf("error CodeSearch: got %q, %v", out, err)
+	}
+	tcB.CodeSearchFn = func(context.Context, string, int) ([]CodeSearchResult, error) { return nil, nil }
+	out, err = searchB(CodeSearchInput{Query: "needle-cs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("empty CodeSearch must not trigger: %q", out)
+	}
+	tcB.CodeSearchFn = func(context.Context, string, int) ([]CodeSearchResult, error) {
+		return []CodeSearchResult{{Path: mainB, StartLine: 1, EndLine: 1, Content: "\x00\x01binary-snippet", Language: "go"}}, nil
+	}
+	out, err = searchB(CodeSearchInput{Query: "needle-cs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("binary-snippet CodeSearch must not trigger: %q", out)
+	}
+	tcB.CodeSearchFn = func(context.Context, string, int) ([]CodeSearchResult, error) {
+		return []CodeSearchResult{{Path: mainB, StartLine: 1, EndLine: 1, Content: "package main // needle-cs", Language: "go"}}, nil
+	}
+	out, err = searchB(CodeSearchInput{Query: "needle-cs", Language: "python"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("language-filtered CodeSearch must not trigger: %q", out)
+	}
+	out, err = searchB(CodeSearchInput{Query: "needle-cs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("expected claim unconsumed by unavailable/error/empty/binary/filtered CodeSearches: %q", out)
+	}
+}
+
+func TestStructuredEditHierarchyTriggerDedupAndSkips(t *testing.T) {
+	root, ctx := setupHierarchyTriggerRoot(t)
+	target := filepath.Join(root, "src", "main.go")
+	writeToolHierarchyFile(t, target, "package main // old\n")
+
+	edit := func(c context.Context, path, search, replace string) (string, error) {
+		return (StructuredEditTool{}).Execute(c, hierarchyJSONInput(t, StructuredEditInput{
+			Path:   path,
+			Blocks: []searchReplaceBlock{{Search: search, Replace: replace}},
+		}))
+	}
+	// No-match error must not consume the claim.
+	if out, err := edit(ctx, target, "absent", "x"); err == nil || out != "" {
+		t.Fatalf("no-match StructuredEdit: got %q, %v", out, err)
+	}
+	out, err := edit(ctx, target, "old", "new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out, "Applied 1 block(s) to ") || !strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("expected confirmation plus scoped rule on StructuredEdit: %q", out)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "package main // new\n" {
+		t.Fatalf("hierarchy append must not leak into the edited file: %q", data)
+	}
+	out2, err := edit(ctx, target, "new", "newer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out2, "GO-RULE-MARKER") {
+		t.Fatalf("hierarchy file must be emitted once per session (claim dedup): %q", out2)
+	}
+
+	// Fresh session: a successful edit whose result is binary succeeds
+	// without triggering, and leaves the claim for a later text edit.
+	rootB, ctxB := setupHierarchyTriggerRoot(t)
+	binTarget := filepath.Join(rootB, "src", "bin.go")
+	if err := os.MkdirAll(filepath.Dir(binTarget), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binTarget, []byte("bin\x00old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err = edit(ctxB, binTarget, "old", "new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out, "Applied 1 block(s) to ") || strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("binary StructuredEdit must succeed without triggering: %q", out)
+	}
+	textTarget := filepath.Join(rootB, "src", "main.go")
+	writeToolHierarchyFile(t, textTarget, "package main // old\n")
+	out, err = edit(ctxB, textTarget, "old", "new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("expected claim unconsumed by binary/no-match StructuredEdits: %q", out)
+	}
+}
+
+func TestOutlineHierarchyTriggerDedupAndSkips(t *testing.T) {
+	root, ctx := setupHierarchyTriggerRoot(t)
+	target := filepath.Join(root, "src", "main.go")
+	writeToolHierarchyFile(t, target, "package main\nfunc Hello() {}\n")
+
+	out, err := (OutlineTool{}).Execute(ctx, hierarchyJSONInput(t, OutlineInput{FilePath: target}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "func Hello") || !strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("expected outline plus scoped rule on text Outline: %q", out)
+	}
+	out2, err := (OutlineTool{}).Execute(ctx, hierarchyJSONInput(t, OutlineInput{FilePath: target}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out2, "GO-RULE-MARKER") {
+		t.Fatalf("hierarchy file must be emitted once per session (claim dedup): %q", out2)
+	}
+
+	// Multi-file outline in a fresh session appends exactly once.
+	ctxM := hierarchyTestCtx(root, hierarchyClaimFunc())
+	other := filepath.Join(root, "src", "other.go")
+	writeToolHierarchyFile(t, other, "package main\nfunc Other() {}\n")
+	outM, err := (OutlineTool{}).Execute(ctxM, hierarchyJSONInput(t, OutlineInput{FilePaths: []string{target, other}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(outM, "func Hello") || !strings.Contains(outM, "func Other") {
+		t.Fatalf("multi-file outline missing sections: %q", outM)
+	}
+	if n := strings.Count(outM, "GO-RULE-MARKER"); n != 1 {
+		t.Fatalf("rule applicable to two outlined files must append once per call, got %d: %q", n, outM)
+	}
+
+	// Fresh session: embedded-error (missing file) and binary results
+	// must not consume the claim.
+	rootB, ctxB := setupHierarchyTriggerRoot(t)
+	binTarget := filepath.Join(rootB, "src", "blob.go")
+	if err := os.MkdirAll(filepath.Dir(binTarget), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binTarget, []byte("\x00\x01func Ping() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	textTarget := filepath.Join(rootB, "src", "main.go")
+	writeToolHierarchyFile(t, textTarget, "package main\nfunc HelloB() {}\n")
+
+	outE, err := (OutlineTool{}).Execute(ctxB, hierarchyJSONInput(t, OutlineInput{FilePath: filepath.Join(rootB, "src", "missing.go")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(outE, "error:") || strings.Contains(outE, "GO-RULE-MARKER") {
+		t.Fatalf("missing-file Outline (embedded error) must not trigger: %q", outE)
+	}
+	outBin, err := (OutlineTool{}).Execute(ctxB, hierarchyJSONInput(t, OutlineInput{FilePath: binTarget}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(outBin, "GO-RULE-MARKER") {
+		t.Fatalf("binary Outline must not trigger: %q", outBin)
+	}
+	// Outside-root error return likewise never reaches the hook.
+	if _, err := (OutlineTool{}).Execute(ctxB, hierarchyJSONInput(t, OutlineInput{FilePath: filepath.Join(t.TempDir(), "x.go")})); err == nil {
+		t.Fatal("outside-root Outline: expected error")
+	}
+	outOK, err := (OutlineTool{}).Execute(ctxB, hierarchyJSONInput(t, OutlineInput{FilePath: textTarget}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(outOK, "GO-RULE-MARKER") {
+		t.Fatalf("expected claim unconsumed by embedded-error/binary/error Outlines: %q", outOK)
+	}
+}
+
+// TestHierarchyTriggersRemainingToolsCrossDedup proves the remaining tools
+// share the one per-session claim with the original six: LS delivers
+// first, and SmartRead/CodeSearch/StructuredEdit/Outline do not re-deliver.
+func TestHierarchyTriggersRemainingToolsCrossDedup(t *testing.T) {
+	root, ctx := setupHierarchyTriggerRoot(t)
+	target := filepath.Join(root, "src", "main.go")
+	writeToolHierarchyFile(t, target, "package main\nfunc Cross() {}\n")
+
+	out, err := (LSTool{}).Execute(ctx, hierarchyJSONInput(t, LSInput{Path: filepath.Join(root, "src")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("LS should deliver first: %q", out)
+	}
+	out, err = NewSmartReaderTool().Execute(ctx, hierarchyJSONInput(t, SmartReaderInput{Path: target}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("SmartRead must not re-deliver an LS-claimed file: %q", out)
+	}
+	out, err = (OutlineTool{}).Execute(ctx, hierarchyJSONInput(t, OutlineInput{FilePath: target}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("Outline must not re-deliver an LS-claimed file: %q", out)
+	}
+	out, err = (StructuredEditTool{}).Execute(ctx, hierarchyJSONInput(t, StructuredEditInput{
+		Path:   target,
+		Blocks: []searchReplaceBlock{{Search: "Cross", Replace: "Crossed"}},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("StructuredEdit must not re-deliver an LS-claimed file: %q", out)
 	}
 }

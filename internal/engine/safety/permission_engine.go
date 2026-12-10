@@ -836,6 +836,12 @@ func (pe *PermissionEngine) AuditLog() *permissionAuditLog {
 	return pe.auditLog
 }
 
+// ClassifierAuditLog returns the engine's classifier audit log, or nil if
+// disabled. Mirrors AuditLog; the log's Format renders hash-only entries.
+func (pe *PermissionEngine) ClassifierAuditLog() *classifierAuditLog {
+	return pe.classifierAudit
+}
+
 // PermissionMetrics returns the engine's metrics, or nil if disabled.
 func (pe *PermissionEngine) PermissionMetrics() *metrics.PermissionMetrics {
 	return pe.Metrics

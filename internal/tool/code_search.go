@@ -97,6 +97,8 @@ func (CodeSearchTool) Execute(ctx context.Context, input json.RawMessage) (strin
 
 	// Format results
 	var sb strings.Builder
+	var accessed []string
+	seenAccessed := make(map[string]bool)
 	for i, r := range results {
 		if i > 0 {
 			sb.WriteString("\n---\n")
@@ -106,7 +108,22 @@ func (CodeSearchTool) Execute(ctx context.Context, input json.RawMessage) (strin
 			lang = "text"
 		}
 		sb.WriteString(fmt.Sprintf("%s:%d-%d\n```%s\n%s\n```\n", r.Path, r.StartLine, r.EndLine, lang, r.Content))
+		// Hierarchy trigger candidates: distinct result paths whose
+		// returned snippet reads as text. The snippet is the accessed
+		// text the model receives (the index only holds text chunks), so
+		// the binary gate checks the snippet itself rather than probing a
+		// file that may have moved since indexing. Empty paths and
+		// binary snippets never trigger; relative paths resolve against
+		// the session WorkingDir inside the seam.
+		if r.Path != "" && !seenAccessed[r.Path] && !IsBinaryContent([]byte(r.Content)) {
+			seenAccessed[r.Path] = true
+			accessed = append(accessed, r.Path)
+		}
 	}
 
-	return sb.String(), nil
+	// Plain-text result with no structured consumer parses it back, so
+	// appending the bounded, deduped hierarchy block after the snippets
+	// is safe. The no-results/language-filter/error returns above never
+	// reach here, so claims stay unconsumed for a later access.
+	return appendHierarchyInstructionsForPaths(ctx, accessed, sb.String()), nil
 }

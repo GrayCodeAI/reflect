@@ -155,6 +155,7 @@ func autonomyCommandHelp() string {
 		"  /permission mode        Choose permission mode\n" +
 		"  /permission trust       Accept or reject this folder\n" +
 		"  /permission reset       Restore safe defaults\n" +
+		"  /autonomy audit         Show permission + classifier decisions (args hashed)\n" +
 		"\n" +
 		"Autonomy controls: /autonomy"
 }

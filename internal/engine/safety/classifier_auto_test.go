@@ -423,3 +423,38 @@ func TestIsClassifierDangerousCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestClassifierAuditLogFormatShowsHashOnlyFields(t *testing.T) {
+	l := newClassifierAuditLog(4)
+	l.record(ClassifierAuditEntry{
+		Time: time.Date(2026, 12, 10, 9, 30, 15, 0, time.UTC), Tool: "Bash",
+		ArgsHash: "abc123hash", Verdict: "approve", ModelID: "fake-model-1",
+		Latency: 1500 * time.Microsecond, Reason: ReasonClassifierApproved,
+	})
+	l.record(ClassifierAuditEntry{
+		Time: time.Date(2026, 12, 10, 9, 31, 0, 0, time.UTC), Tool: "Write",
+		ArgsHash: "def456hash", Verdict: "deny", ModelID: "",
+		Latency: 0, Reason: ReasonClassifierDenied,
+	})
+
+	out := l.Format(50)
+	for _, fragment := range []string{
+		"Classifier Audit (last 2):",
+		"[09:30:15] Bash verdict=approve reason=classifier_approved model=fake-model-1 latency=1.5ms args_sha256=abc123hash",
+		"[09:31:00] Write verdict=deny reason=classifier_denied model=- latency=0s args_sha256=def456hash",
+	} {
+		if !strings.Contains(out, fragment) {
+			t.Fatalf("format %q missing %q", out, fragment)
+		}
+	}
+}
+
+func TestClassifierAuditLogFormatEmptyAndNil(t *testing.T) {
+	if got := newClassifierAuditLog(4).Format(50); got != "No classifier decisions recorded yet." {
+		t.Fatalf("empty format = %q, want empty-audit message", got)
+	}
+	var l *classifierAuditLog
+	if got := l.Format(50); got != "No classifier decisions recorded yet." {
+		t.Fatalf("nil format = %q, want empty-audit message", got)
+	}
+}
