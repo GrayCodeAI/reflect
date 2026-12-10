@@ -268,8 +268,12 @@ func (m chatModel) handleStreamDone() (tea.Model, tea.Cmd) {
 	m.backgrounded = false
 	m.notifiedComplete = false
 
-	// Steering the finished run never consumed (e.g. a conversational turn
+	// Follow-ups queued for after this run are drained first (see
+	// drainFollowUpsAtRunEnd for the ordering/duplication contract), then
+	// steering the finished run never consumed (e.g. a conversational turn
 	// with no tool batches) becomes a deferred turn so it is never lost.
+	// The auto-submit below delivers the head of the deferred queue.
+	m.drainFollowUpsAtRunEnd()
 	m.reclaimUnconsumedSteering()
 
 	if len(m.messageQueue) > 0 {

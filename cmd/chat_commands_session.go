@@ -247,6 +247,57 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Forked session %s from %s at index %d", forked.ID, m.sessionID, atIndex)})
 		return m, nil
 
+	case "/tree":
+		// Render the conversation DAG (G10). RenderTree marks the active
+		// leaf with " *"; ActiveLeaf names it explicitly below the tree.
+		if m.session == nil || m.session.Persistence() == nil || m.session.Persistence().Graph() == nil {
+			m.messages = append(m.messages, displayMsg{role: "system", content: "No conversation tree (DAG not active)."})
+			return m, nil
+		}
+		graph := m.session.Persistence().Graph()
+		rendered, err := graph.RenderTree()
+		if err != nil {
+			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
+			return m, nil
+		}
+		content := rendered
+		if leaf, leafErr := graph.ActiveLeaf(); leafErr == nil && leaf != nil {
+			if summary, sumErr := graph.BranchSummary(leaf.ID); sumErr == nil && summary != "" {
+				content += fmt.Sprintf("\nActive leaf: %s", summary)
+			}
+		}
+		m.messages = append(m.messages, displayMsg{role: "system", content: content})
+		return m, nil
+
+	case "/clone":
+		// Clone the whole current session under a new ID (G10). The clone
+		// records ParentSessionID/BranchSummary lineage and the current
+		// session is left untouched (use /resume <id> to switch to it).
+		if len(parts) > 2 {
+			m.messages = append(m.messages, displayMsg{role: "error", content: "Usage: /clone [new-session-id]"})
+			return m, nil
+		}
+		if m.sessionID == "" {
+			m.messages = append(m.messages, displayMsg{role: "error", content: "No current session to clone."})
+			return m, nil
+		}
+		newID := ""
+		if len(parts) == 2 {
+			newID = parts[1]
+		}
+		// CloneSession loads the source from disk; persist the live
+		// session first (mirroring the /fork generation path) so unsaved
+		// turns are included. saveSession is a no-op for empty sessions,
+		// in which case CloneSession surfaces the load error below.
+		m.saveSession()
+		clone, err := session.CloneSession(m.sessionID, newID)
+		if err != nil {
+			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
+			return m, nil
+		}
+		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Cloned session %s → %s\nParent: %s\nUse /resume %s to switch to the clone.", m.sessionID, clone.ID, clone.ParentSessionID, clone.ID)})
+		return m, nil
+
 	case "/export":
 		format := "md"
 		if len(parts) >= 2 {

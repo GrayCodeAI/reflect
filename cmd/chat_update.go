@@ -962,8 +962,10 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case streamErrMsg:
 		m.settlePendingToolActivities(toolStateIncomplete)
-		// Steering the aborted run never consumed is not lost: hand it back
-		// to the deferred queue for the next completed turn.
+		// Follow-ups and steering the aborted run never consumed are not
+		// lost: hand them back to the deferred queue for the next completed
+		// turn (no auto-submit on the error path, same as reclaim).
+		m.drainFollowUpsAtRunEnd()
 		m.reclaimUnconsumedSteering()
 		m.messages = append(m.messages, displayMsg{role: "error", content: friendlyError(msg.err)})
 		m.partial.Reset()
