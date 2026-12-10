@@ -294,6 +294,7 @@ func runExec(command *cobra.Command, args []string) error {
 	// auto-allows calls permitted by the active profile; reaching this callback
 	// means a prompt is required, so fail closed instead of re-implementing
 	// autonomy with a second policy implementation.
+	sess.PermSvc().SetClassifierUnattended(true)
 	sess.PermSvc().SetPermissionFn(func(req safety.PermissionRequest) {
 		if req.Response != nil {
 			req.Response <- false
@@ -1046,6 +1047,7 @@ func execOnceInWorktree(prompt string, attemptIdx int) (*ExecResult, error) {
 	} else {
 		sess.PermSvc().SetAutonomy(safety.AutonomyFull)
 	}
+	sess.PermSvc().SetClassifierUnattended(true)
 	sess.PermSvc().SetPermissionFn(func(req safety.PermissionRequest) {
 		if req.Response != nil {
 			req.Response <- false

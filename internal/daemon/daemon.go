@@ -948,6 +948,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	// The central PermissionEngine auto-allows calls permitted by the active
 	// profile. If it reaches this callback, the daemon has no human UI to answer
 	// the prompt, so fail closed rather than duplicating the legacy tier logic.
+	sess.PermSvc().SetClassifierUnattended(true)
 	sess.SetPermissionFn(func(pr safety.PermissionRequest) {
 		if pr.Response != nil {
 			pr.Response <- false

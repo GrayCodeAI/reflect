@@ -85,6 +85,16 @@ type Settings struct {
 	Sandbox                 string               `json:"sandbox,omitempty"`                  // off | docker | microsandbox | bwrap | seatbelt | os | preset | mode:preset — isolated tool execution (default off/host; see SandboxPreset)
 	SandboxPreset           string               `json:"sandbox_preset,omitempty"`           // read-only | workspace-write | full — how tightly the sandbox backend is constrained (empty = full/backend default)
 	PaginatorShowLineNums   *bool                `json:"paginator_show_line_nums,omitempty"` // show line numbers in scrollback
+
+	// ClassifierAuto enables the env-gated classifier auto-approve stage
+	// (P1-1). Default false. Host wiring additionally requires
+	// REFLECT_CLASSIFIER_AUTO=1; either alone leaves the mode disabled.
+	ClassifierAuto bool `json:"classifier_auto,omitempty"`
+	// ClassifierAutoAllowDangerous lists explicit rule specs
+	// (e.g. "Bash(git push --force*)") that dangerous-pattern calls must
+	// match before the classifier may approve them. Empty means the
+	// classifier can never approve a dangerous pattern.
+	ClassifierAutoAllowDangerous []string `json:"classifier_auto_allow_dangerous,omitempty"`
 }
 
 // CurrentPolicySchemaVersion 2 is the collapsed three-mode encoding
@@ -310,6 +320,8 @@ func projectSafeSettings(project Settings) Settings {
 	project.AllowedTools = nil
 	project.DisallowedTools = nil
 	project.NeverAllow = nil
+	project.ClassifierAuto = false
+	project.ClassifierAutoAllowDangerous = nil
 	project.MCPServers = nil
 	project.CustomProviders = nil
 	project.DeploymentRouting = nil
@@ -452,6 +464,12 @@ func MergeSettings(base, override Settings) Settings {
 	if override.AutoCompactThresholdPct > 0 {
 		base.AutoCompactThresholdPct = override.AutoCompactThresholdPct
 	}
+	if override.ClassifierAuto {
+		base.ClassifierAuto = true
+	}
+	if len(override.ClassifierAutoAllowDangerous) > 0 {
+		base.ClassifierAutoAllowDangerous = append([]string(nil), override.ClassifierAutoAllowDangerous...)
+	}
 	if override.DeploymentRouting != nil {
 		base.DeploymentRouting = override.DeploymentRouting
 	}
@@ -574,6 +592,13 @@ func SettingValue(s Settings, key string) (string, bool) {
 			parts = append(parts, format+"="+strconv.FormatBool(FormatEnabled(s, format)))
 		}
 		return strings.Join(parts, ", "), true
+	case "classifierauto":
+		if s.ClassifierAuto {
+			return "true", true
+		}
+		return "false", true
+	case "classifierautoallowdangerous":
+		return strings.Join(s.ClassifierAutoAllowDangerous, ", "), true
 	case "deploymentrouting":
 		return DeploymentRoutingLabel(s), true
 	case "glmthinking", "glmthinkingenabled":
@@ -671,6 +696,17 @@ func SetGlobalSetting(key, value string) error {
 			return err
 		}
 		s.SandboxPreset = string(preset)
+	case "classifierauto":
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "1", "true", "yes", "on":
+			s.ClassifierAuto = true
+		case "0", "false", "no", "off":
+			s.ClassifierAuto = false
+		default:
+			return fmt.Errorf("classifier_auto must be true or false")
+		}
+	case "classifierautoallowdangerous":
+		s.ClassifierAutoAllowDangerous = splitSettingList(value)
 	case "deploymentrouting":
 		switch strings.ToLower(strings.TrimSpace(value)) {
 		case "1", "true", "yes", "on":

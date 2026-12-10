@@ -115,6 +115,44 @@ See [Hooks](10-hooks.md) for hook authoring.
 
 ---
 
+## Classifier Auto-Approve (Opt-In, Off by Default)
+
+For tool calls the deterministic classifiers do not already allow (safe Bash
+and safe in-project writes still auto-allow first), Reflect can ask a model
+— through Relay, never a provider call in Reflect itself — to approve or
+deny instead of prompting you. This mode is **off by default** and requires
+both switches:
+
+```bash
+# settings.json (user config only; project settings cannot enable it)
+{ "classifier_auto": true }
+REFLECT_CLASSIFIER_AUTO=1 reflect
+```
+
+Either switch alone leaves the mode disabled and behavior unchanged.
+
+| Situation | Result |
+|-----------|--------|
+| Classifier approves | Allowed without a prompt |
+| Classifier denies | Denied (fail-closed) |
+| Timeout, model error, or unparseable reply | Denied (fail-closed) |
+| Dangerous pattern (`rm -rf`, force-push, prod deploy, …) | Denied unless it also matches `classifier_auto_allow_dangerous`; the classifier alone can never approve it |
+| Unattended (exec/daemon/CI/cron) and classifier unavailable | Denied |
+| 3 consecutive classifier denials | Loop guard trips: classifier stops being asked; interactive calls surface to you, unattended calls deny |
+
+Dangerous-pattern exceptions need an explicit allowlist entry in settings,
+for example:
+
+```json
+{ "classifier_auto_allow_dangerous": ["Bash(git push --force*)"] }
+```
+
+Every classifier decision is audit-logged with the tool name, a SHA-256
+hash of the arguments (never the raw arguments), the verdict, the model id
+Relay returned, and decision latency.
+
+---
+
 ## Best Practices
 
 1. **Use narrow patterns** — More specific rules are safer

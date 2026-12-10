@@ -365,6 +365,9 @@ func (s *PermissionService) ApplyPolicySnapshot(snapshot safety.PolicySnapshot) 
 	s.perm.Phases = snapshot.Phases
 	s.perm.Revision = snapshot.Revision
 	s.perm.SetNeverAllow(snapshot.NeverAllow)
+	s.perm.ClassifierAuto = snapshot.ClassifierAuto
+	s.perm.ClassifierAllowDangerous = append([]string(nil), snapshot.ClassifierAllowDangerous...)
+	s.perm.Unattended = snapshot.Unattended
 	s.perm.Memory = safety.NewPermissionMemoryFromSnapshot(snapshot.Rules)
 	if snapshot.ExactRules != nil {
 		s.exact = snapshot.ExactRules
@@ -1311,6 +1314,103 @@ func (s *PermissionService) NeverAllow() []string {
 		return nil
 	}
 	return s.perm.NeverAllow()
+}
+
+// ConfigureClassifierAuto installs the P1-1 classifier auto-approve stage:
+// the Relay-backed seam (nil disables), the dangerous-pattern allowlist,
+// and the unattended marker. The enabled flag follows the seam: a nil seam
+// leaves the deterministic/prompt path untouched. Hosts call this only
+// when settings.classifier_auto and REFLECT_CLASSIFIER_AUTO=1 both enable
+// the feature.
+func (s *PermissionService) ConfigureClassifierAuto(classifier safety.AutoClassifier, allowDangerous []string, unattended bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.perm == nil {
+		return
+	}
+	s.perm.AutoClassifier = classifier
+	s.perm.ClassifierAuto = classifier != nil
+	s.perm.ClassifierAllowDangerous = append([]string(nil), allowDangerous...)
+	s.perm.Unattended = unattended
+	s.perm.Revision++
+}
+
+// SetClassifierUnattended marks the session unattended (exec/daemon/mission)
+// for classifier-stage purposes without changing the wired seam. Harmless
+// while classifier auto is disabled.
+func (s *PermissionService) SetClassifierUnattended(unattended bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.perm == nil {
+		return
+	}
+	if s.perm.Unattended != unattended {
+		s.perm.Unattended = unattended
+		s.perm.Revision++
+	}
+}
+
+// ClassifierAutoConfig returns the wired seam, dangerous allowlist,
+// unattended marker, and enabled flag for sub-session propagation.
+func (s *PermissionService) ClassifierAutoConfig() (safety.AutoClassifier, []string, bool, bool) {
+	if s == nil {
+		return nil, nil, false, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.perm == nil {
+		return nil, nil, false, false
+	}
+	return s.perm.AutoClassifier, append([]string(nil), s.perm.ClassifierAllowDangerous...), s.perm.Unattended, s.perm.ClassifierAuto
+}
+
+// ClassifierAuditRecent returns recent classifier-stage audit entries.
+func (s *PermissionService) ClassifierAuditRecent(n int) []safety.ClassifierAuditEntry {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	pe := s.perm
+	s.mu.RUnlock()
+	if pe == nil {
+		return nil
+	}
+	return pe.ClassifierAuditRecent(n)
+}
+
+// ClassifierLoopGuardTripped reports whether the classifier loop guard has
+// tripped for this session.
+func (s *PermissionService) ClassifierLoopGuardTripped() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	pe := s.perm
+	s.mu.RUnlock()
+	if pe == nil {
+		return false
+	}
+	return pe.ClassifierLoopGuardTripped()
+}
+
+// ResetClassifierLoopGuard clears the classifier loop guard (explicit host
+// or user resume after a guard surface).
+func (s *PermissionService) ResetClassifierLoopGuard() {
+	if s == nil {
+		return
+	}
+	s.mu.RLock()
+	pe := s.perm
+	s.mu.RUnlock()
+	if pe != nil {
+		pe.ResetClassifierLoopGuard()
+	}
 }
 
 // SetSpecAllowTests enables or disables safe test commands during spec stage.

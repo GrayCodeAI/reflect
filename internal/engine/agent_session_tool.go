@@ -232,6 +232,13 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 	// prevents parent mutations from changing an in-flight child and prevents
 	// child defaults from silently widening the parent's permissions.
 	sub.PermSvc().ApplyPolicySnapshot(s.PermSvc().PolicySnapshot())
+	// Classifier seam is a shared service (not snapshot state): propagate it
+	// explicitly. Subagents run with a deny-all prompt below, so mark them
+	// unattended — a missing seam then denies fail-closed instead of
+	// surfacing a prompt nobody can answer.
+	if seam, allowDangerous, _, enabled := s.PermSvc().ClassifierAutoConfig(); enabled && seam != nil {
+		sub.PermSvc().ConfigureClassifierAuto(seam, allowDangerous, true)
+	}
 	s.perms.mu.RLock()
 	sub.PermSvc().SetExtChain(s.perms.extChain)
 	s.perms.mu.RUnlock()
