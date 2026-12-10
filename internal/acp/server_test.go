@@ -166,11 +166,36 @@ func TestACP_SessionLoad(t *testing.T) {
 	}
 	msgs := runServer(t, testFactory, lines)
 
-	if len(msgs) != 1 {
-		t.Fatalf("expected 1 response, got %d", len(msgs))
+	// ACP v1: the loaded conversation is replayed as session/update
+	// notifications before the load reply.
+	var loadMsg *rpcMessage
+	var replayed []string
+	for i := range msgs {
+		m := msgs[i]
+		if m.Method == "session/update" {
+			var p struct {
+				Update struct {
+					Kind    string `json:"sessionUpdate"`
+					Content struct {
+						Text string `json:"text"`
+					} `json:"content"`
+				} `json:"update"`
+			}
+			_ = json.Unmarshal(m.Params, &p)
+			replayed = append(replayed, p.Update.Kind+":"+p.Update.Content.Text)
+		}
+		if hasID(m, 1) {
+			loadMsg = &msgs[i]
+		}
 	}
-	if msgs[0].Error != nil {
-		t.Fatalf("unexpected rpc error: %+v", msgs[0].Error)
+	if loadMsg == nil {
+		t.Fatalf("missing session/load response in %+v", msgs)
+	}
+	if len(replayed) != 2 || replayed[0] != "user_message_chunk:Hello from prior session" || replayed[1] != "agent_message_chunk:Hello! How can I help you?" {
+		t.Fatalf("unexpected replayed history: %v", replayed)
+	}
+	if loadMsg.Error != nil {
+		t.Fatalf("unexpected rpc error: %+v", loadMsg.Error)
 	}
 
 	var r struct {
@@ -179,7 +204,7 @@ func TestACP_SessionLoad(t *testing.T) {
 		MessageCount int    `json:"messageCount"`
 		Status       string `json:"status"`
 	}
-	if err := json.Unmarshal(msgs[0].Result, &r); err != nil {
+	if err := json.Unmarshal(loadMsg.Result, &r); err != nil {
 		t.Fatalf("failed to unmarshal load result: %v", err)
 	}
 	if r.SessionID != sessID {

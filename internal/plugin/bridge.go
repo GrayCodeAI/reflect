@@ -64,19 +64,19 @@ func (pb *PluginBridge) Run(ctx context.Context, args ...string) (string, error)
 
 	cmd := exec.CommandContext(ctx, pb.bin, fullArgs...) // #nosec G204 -- pb.bin was resolved via exec.LookPath at NewPluginBridge time; fullArgs come from the plugin's own manifest, trusted like other plugin config
 
-	// Merge extra environment variables onto the inherited environment,
-	// filtering disallowed override keys (PATH, LD_*, PYTHONPATH, NODE_OPTIONS,
-	// etc.) to prevent command/library hijacking via plugin manifest env.
-	if len(bridge.Env) > 0 {
-		childEnv := os.Environ()
+	// Extension subprocess env: allowlisted parent vars plus the manifest's
+	// explicit entries, filtered for hijack keys (PATH, LD_*, NODE_OPTIONS,
+	// …) and REFLECT_* overrides. Parent provider keys never leak in.
+	{
+		entries := make([]string, 0, len(bridge.Env))
 		for k, v := range bridge.Env {
-			childEnv = append(childEnv, k+"="+v)
+			entries = append(entries, k+"="+v)
 		}
-		sanitized := env.SanitizeEnv(childEnv)
-		cmd.Env = sanitized.Env
-		if len(sanitized.Removed) > 0 {
-			fmt.Fprintf(os.Stderr, "plugin bridge %q: filtered disallowed env overrides: %v\n", pb.bin, sanitized.Removed)
+		filtered := env.FilterExtensionExtra(entries)
+		if len(filtered) != len(entries) {
+			fmt.Fprintf(os.Stderr, "plugin bridge %q: filtered disallowed env overrides from manifest env\n", pb.bin)
 		}
+		cmd.Env = env.ExtensionEnv(filtered...)
 	}
 
 	var stdout, stderr bytes.Buffer

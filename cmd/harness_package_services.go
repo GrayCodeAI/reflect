@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
+	reflectenv "github.com/GrayCodeAI/reflect/internal/env"
 	"github.com/GrayCodeAI/reflect/internal/harness/commandservice"
 	"github.com/GrayCodeAI/reflect/internal/harness/profile"
 	"github.com/GrayCodeAI/reflect/internal/harness/services"
@@ -56,7 +57,9 @@ func packageServicePlugins(layers []profile.Layer, recovering bool) ([]engine.Ha
 		found[d.Name] = true
 		out = append(out, engine.HarnessPlugin{
 			Name: d.Name, Requires: d.Requires, ValidateConfig: validatePackageServiceConfig,
-			Service: commandservice.Factory(d.Executable, d.Args, d.Requires, d.StopArgs),
+			// Plugin package executables are extension subprocesses:
+			// allowlisted env only, no parent secrets.
+			Service: commandservice.FactoryWithEnv(d.Executable, d.Args, d.Requires, d.StopArgs, reflectenv.ExtensionEnv()),
 		})
 	}
 	for _, name := range selected {

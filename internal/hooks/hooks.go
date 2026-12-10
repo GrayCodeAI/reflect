@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	reflectenv "github.com/GrayCodeAI/reflect/internal/env"
+	"github.com/GrayCodeAI/reflect/internal/extensionconsent"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/trust"
 	"gopkg.in/yaml.v3"
@@ -309,6 +311,17 @@ func LoadHooksDir(dir string) error {
 		if h == nil {
 			continue
 		}
+		// Extension consent: the directory already passed folder trust
+		// (project scope) or is user config, so a first-seen hook
+		// baselines; a hook whose command/event/pattern changed since
+		// approval is withheld until consent is renewed (trust add or
+		// REFLECT_EXTENSION_CONSENT=allow-new).
+		if caps, ok := FileCapabilities(data); ok {
+			if err := extensionconsent.Open("").Ensure(context.Background(), ConsentIDForFile(path), caps, extensionconsent.Policy{BaselineNew: true}); err != nil {
+				fmt.Fprintf(os.Stderr, "WARNING: hook %s withheld pending extension consent: %v\n", path, err)
+				continue
+			}
+		}
 		Register(*h)
 	}
 	return nil
@@ -474,9 +487,40 @@ func yamlUnmarshal(data []byte, v interface{}) error {
 func runCommand(ctx context.Context, dir, name string, args []string) error {
 	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- hook commands are explicitly configured by the host and executed as argv
 	cmd.Dir = dir
+	// Extension subprocess: allowlisted env only — parent provider keys
+	// and REFLECT_* control vars never leak into hook commands.
+	cmd.Env = reflectenv.ExtensionEnv()
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
+}
+
+// ConsentIDForFile returns the extension-consent ID for a hook file.
+func ConsentIDForFile(path string) string {
+	clean, err := filepath.Abs(path)
+	if err != nil {
+		clean = filepath.Clean(path)
+	}
+	return "hook:" + clean
+}
+
+// FileCapabilities returns the consent capability set of a hook file's
+// frontmatter (name/event/command/pattern/async/timeout). ok is false when
+// the file declares no command hook.
+func FileCapabilities(data []byte) (caps []string, ok bool) {
+	front, _ := splitFrontmatter(string(data))
+	if front == "" {
+		return nil, false
+	}
+	var ch CommandHook
+	if err := yamlUnmarshal([]byte(front), &ch); err != nil {
+		return nil, false
+	}
+	if ch.Event == "" || ch.Command == "" {
+		return nil, false
+	}
+	return []string{fmt.Sprintf("hook:event=%s|command=%s|pattern=%s|async=%v|timeout=%d",
+		CanonicalEvent(ch.Event), ch.Command, ch.Pattern, ch.Async, ch.Timeout)}, true
 }
 
 type additionalKey struct{}

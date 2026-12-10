@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/GrayCodeAI/reflect/internal/theme"
 
+	"github.com/GrayCodeAI/reflect/internal/extensionconsent"
 	"github.com/GrayCodeAI/reflect/internal/flags"
+	"github.com/GrayCodeAI/reflect/internal/hooks"
 	"github.com/GrayCodeAI/reflect/internal/trust"
 	"github.com/spf13/cobra"
 )
@@ -48,8 +51,49 @@ var trustAddCmd = &cobra.Command{
 			return err
 		}
 		cmd.Printf("%s\n", auditTint("Trusted ", doneGreen)+auditTint(path, textPrimary))
+		// `trust add` is the interactive consent moment for project hooks:
+		// record their current capability hash so a later edit to a hook
+		// command is gated at load time until the user re-trusts.
+		if n := approveProjectHookConsent(path); n > 0 {
+			cmd.Printf("%s\n", auditTint(fmt.Sprintf("Approved extension consent for %d project hook(s).", n), textMuted))
+		}
 		return nil
 	},
+}
+
+// approveProjectHookConsent records consent for hook files under the
+// project hook directories of path. Returns the number approved.
+func approveProjectHookConsent(path string) int {
+	store := extensionconsent.Open("")
+	n := 0
+	for _, dir := range []string{
+		filepath.Join(path, ".reflect", "hooks"),
+		filepath.Join(path, ".agents", "hooks"),
+		filepath.Join(path, ".claude", "hooks"),
+	} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			file := filepath.Join(dir, e.Name())
+			data, err := os.ReadFile(file)
+			if err != nil {
+				continue
+			}
+			caps, ok := hooks.FileCapabilities(data)
+			if !ok {
+				continue
+			}
+			if err := store.Approve(hooks.ConsentIDForFile(file), caps); err == nil {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 var trustRemoveCmd = &cobra.Command{

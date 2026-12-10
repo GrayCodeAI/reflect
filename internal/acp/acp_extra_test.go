@@ -78,17 +78,22 @@ func TestHandleSetMode_Plan(t *testing.T) {
 		Params: []byte(`{"sessionId":"s1","mode":"plan"}`),
 	}
 	srv.handleSetMode(msg)
+	// First line is the reply; a current_mode_update notification follows.
+	line, _, _ := strings.Cut(buf.String(), "\n")
 	var resp struct {
 		Result struct {
 			SessionID string `json:"sessionId"`
 			WorkMode  string `json:"workMode"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal(buf.Bytes(), &resp); err != nil {
+	if err := json.Unmarshal([]byte(line), &resp); err != nil {
 		t.Fatalf("parse: %v (%s)", err, buf.String())
 	}
 	if resp.Result.WorkMode != "plan" {
 		t.Fatalf("workMode = %q, want plan", resp.Result.WorkMode)
+	}
+	if !strings.Contains(buf.String(), `"current_mode_update"`) {
+		t.Fatalf("expected current_mode_update notification, got %s", buf.String())
 	}
 }
 

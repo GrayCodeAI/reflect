@@ -221,6 +221,9 @@ func (pm *PluginManager) Load(name string) (*Plugin, error) {
 			continue
 		}
 		p := manifestToPlugin(manifest, pluginPath)
+		if err := gatePackageConsent(context.Background(), pluginPath, &ManifestV2{Name: manifest.Name, Version: manifest.Version, Tools: manifest.Tools, Permissions: manifest.Permissions}, true); err != nil {
+			return nil, err
+		}
 		pm.Loaded[name] = p
 		return p, nil
 	}
@@ -238,6 +241,9 @@ func (pm *PluginManager) LoadAll() error {
 	defer pm.mu.Unlock()
 
 	for _, p := range plugins {
+		if err := gatePackageConsent(context.Background(), p.Path, nil, true); err != nil {
+			continue
+		}
 		pm.Loaded[p.Name] = p
 	}
 	return nil
@@ -287,6 +293,9 @@ func (pm *PluginManager) Execute(ctx context.Context, pluginName, toolName strin
 
 	cmd := exec.CommandContext(ctx, parts[0], parts[1:]...) // #nosec G204 -- tool.Command comes from the plugin's own manifest, trusted like other plugin config
 	cmd.Dir = p.Path
+	// Extension subprocess: allowlisted env only (no provider keys or
+	// REFLECT_* control vars leak from the parent process).
+	cmd.Env = pluginHookEnv(p.Path, p.Name, nil)
 
 	// Pass input via stdin
 	if input != nil {

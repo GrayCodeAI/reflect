@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 
+	reflectenv "github.com/GrayCodeAI/reflect/internal/env"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 )
 
@@ -26,9 +28,12 @@ func ensurePluginDataDir(pluginRoot, pluginName string) string {
 	return data
 }
 
-// pluginHookEnv builds the environment for a plugin hook command.
+// pluginHookEnv builds the environment for a plugin subprocess: only the
+// extension allowlist is inherited from the parent (never provider keys or
+// other REFLECT_* control variables), plus this plugin's own REFLECT_PLUGIN_*
+// variables and payload-derived REFLECT_<KEY> inputs for the hook.
 func pluginHookEnv(pluginRoot, pluginName string, data map[string]interface{}) []string {
-	env := os.Environ()
+	env := reflectenv.ExtensionEnv()
 	dataDir := ensurePluginDataDir(pluginRoot, pluginName)
 	env = append(
 		env,
@@ -36,8 +41,13 @@ func pluginHookEnv(pluginRoot, pluginName string, data map[string]interface{}) [
 		EnvPluginData+"="+dataDir,
 		EnvPluginName+"="+pluginName,
 	)
-	for k, v := range data {
-		env = append(env, fmt.Sprintf("REFLECT_%s=%v", k, v))
+	keys := make([]string, 0, len(data))
+	for k := range data {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		env = append(env, fmt.Sprintf("%s=%v", pluginHookEnvKey(k), data[k]))
 	}
 	return env
 }

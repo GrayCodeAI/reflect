@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	reflectenv "github.com/GrayCodeAI/reflect/internal/env"
 	"github.com/GrayCodeAI/reflect/internal/hooks"
 )
 
@@ -67,6 +68,14 @@ func (r *Runtime) LoadComponents(cwd string, enabled RuntimeComponents) error {
 		// Existing user slash commands and hooks historically load upon install.
 		// Other scopes contribute executable hooks only after explicit activation.
 		if p.state == StateDisabled || (p.scope != ScopeUser && p.state != StateActive) {
+			continue
+		}
+		// Consent gate: capabilities changed since approval => this package
+		// contributes no commands/hooks this session (fail closed).
+		// User-scope installs and pre-consent activations baseline on
+		// first observation after the consent store landed.
+		if err := gatePackageConsent(context.Background(), p.dir, p.manifest, true); err != nil {
+			fmt.Fprintf(os.Stderr, "WARNING: plugin %q withheld pending extension consent: %v\n", p.manifest.Name, err)
 			continue
 		}
 		m := &Manifest{Name: p.manifest.Name, Version: p.manifest.Version}
@@ -190,6 +199,7 @@ func (r *Runtime) ExecuteCommand(name string, args []string) (string, error) {
 	c := exec.CommandContext(ctx, "bash", "-c", cmd.Script, cmd.Name) // #nosec G204 -- cmd.Script comes from a locally installed plugin's own manifest, trusted like other plugin config
 	c.Args = append(c.Args, args...)
 	c.Dir = cmd.root
+	c.Env = append(reflectenv.ExtensionEnv(), EnvPluginRoot+"="+cmd.root)
 	out, err := c.CombinedOutput()
 	if err != nil {
 		return string(out), fmt.Errorf("command failed: %w", err)

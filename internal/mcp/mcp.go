@@ -14,6 +14,7 @@ import (
 	"time"
 
 	reflectmod "github.com/GrayCodeAI/reflect"
+	reflectenv "github.com/GrayCodeAI/reflect/internal/env"
 )
 
 // clientVersion is the reflect version reported in MCP `initialize` clientInfo.
@@ -46,6 +47,9 @@ type Server struct {
 	// and the child process is killed so it cannot linger (M7).
 	dead     atomic.Bool
 	deadOnce sync.Once
+	// callTimeout bounds a single request when the caller's context has no
+	// sooner deadline (per-server timeout from config; 0 = defaultCallTimeout).
+	callTimeout time.Duration
 }
 
 // Tool is a tool exposed by an MCP server.
@@ -53,6 +57,10 @@ type Tool struct {
 	Name        string                 `json:"name"`
 	Description string                 `json:"description"`
 	InputSchema map[string]interface{} `json:"inputSchema"`
+	// Annotations are the server's advisory behavior hints (read-only,
+	// destructive, open-world). They never grant trust — see
+	// tool.MCPTool.ApprovalCategory — but they map to an approval category.
+	Annotations *ToolAnnotations `json:"annotations,omitempty"`
 }
 
 // Resource is a resource exposed by an MCP server.
@@ -83,14 +91,32 @@ type jsonrpcResponse struct {
 
 const defaultCallTimeout = 30 * time.Second
 
+// ConnectOptions carries per-server hardening for a stdio MCP connection.
+type ConnectOptions struct {
+	// Env is explicit environment for the server process (trusted config
+	// only; {env:VAR} expansion happens in the caller for trusted sources).
+	// The child still receives only allowlisted parent vars plus these
+	// entries (hijack/REFLECT_* keys filtered).
+	Env map[string]string
+	// Timeout bounds each request when the caller context has no sooner
+	// deadline. Zero means defaultCallTimeout.
+	Timeout time.Duration
+}
+
 // Connect starts an MCP server process via stdio transport.
 func Connect(ctx context.Context, name, command string, args ...string) (*Server, error) {
+	return ConnectWithOptions(ctx, name, command, ConnectOptions{}, args...)
+}
+
+// ConnectWithOptions is Connect with per-server env/timeout hardening.
+func ConnectWithOptions(ctx context.Context, name, command string, opts ConnectOptions, args ...string) (*Server, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	// ctx bounds the handshake, not the session. Startup cancels its discovery
 	// context as soon as tools are loaded; Close owns the child after that.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), command, args...) // #nosec G204 -- configured MCP executable; Close owns its lifetime after the handshake
+	cmd.Env = reflectenv.ExtensionEnvMap(opts.Env)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("mcp: stdin pipe: %w", err)
@@ -107,15 +133,16 @@ func Connect(ctx context.Context, name, command string, args ...string) (*Server
 	scanner.Buffer(make([]byte, 0, 1024*1024), 1024*1024) // 1MB buffer
 
 	s := &Server{
-		Name:       name,
-		Command:    command,
-		Args:       args,
-		cmd:        cmd,
-		stdin:      stdin,
-		stdout:     stdout,
-		reader:     scanner,
-		pending:    make(map[int]chan json.RawMessage),
-		pendErrors: make(map[int]string),
+		Name:        name,
+		Command:     command,
+		Args:        args,
+		cmd:         cmd,
+		stdin:       stdin,
+		stdout:      stdout,
+		reader:      scanner,
+		pending:     make(map[int]chan json.RawMessage),
+		pendErrors:  make(map[int]string),
+		callTimeout: opts.Timeout,
 	}
 
 	// Start background reader to dispatch responses and notifications
@@ -376,10 +403,16 @@ func (s *Server) callWithTimeout(ctx context.Context, method string, params inte
 		return nil, fmt.Errorf("write: %w", err)
 	}
 
-	// Wait for response with timeout
+	// Wait for response with timeout: per-server call timeout applies
+	// unless the caller's context deadline is sooner.
 	timeout := defaultCallTimeout
+	if s.callTimeout > 0 {
+		timeout = s.callTimeout
+	}
 	if deadline, ok := ctx.Deadline(); ok {
-		timeout = time.Until(deadline)
+		if remaining := time.Until(deadline); remaining < timeout {
+			timeout = remaining
+		}
 	}
 
 	// Use time.NewTimer + Stop instead of time.After to avoid leaking

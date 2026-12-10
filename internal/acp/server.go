@@ -3,10 +3,19 @@
 // can drive it. It mirrors the framing of internal/mcp and the session-driving
 // pattern of internal/daemon.
 //
-// Scope (first cut): the core agent-side methods (initialize, session/new,
+// Protocol pin: ACP v1 only (ProtocolVersion). The implementation is
+// hand-rolled JSON-RPC — no generated SDK/schema code is vendored. A client
+// requesting any other protocolVersion (including v2 preview shapes) is
+// rejected gracefully at initialize; unknown/v2 methods get
+// method-not-found rather than being misinterpreted.
+//
+// Scope: the core agent-side methods (initialize, session/new, session/load,
 // session/prompt, session/cancel), streamed session/update notifications, and
-// client-routed tool approvals via session/request_permission. File reads/writes
-// use reflect's local tools; client fs routing is intentionally out of scope.
+// client-routed tool approvals via session/request_permission mapped onto
+// the permission engine's bool callback (allow once / reject once). File
+// reads/writes use reflect's local tools; client fs routing and
+// client-supplied MCP servers (session/new mcpServers) are accepted and
+// ignored — reflect hosts its own tools.
 package acp
 
 import (
@@ -178,7 +187,8 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 		}
 		var msg rpcMessage
 		if err := json.Unmarshal(line, &msg); err != nil {
-			s.writeError(nil, errCodeParseError, "parse error")
+			// JSON-RPC requires id:null on a parse error.
+			s.writeMessage(rpcMessage{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{Code: errCodeParseError, Message: "parse error"}})
 			continue
 		}
 
@@ -206,38 +216,65 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	}
 }
 
+// handleInitialize negotiates the pinned ACP v1 protocol. Clients that
+// request any other version (for example a v2 preview client) are rejected
+// with invalid-params instead of being silently served v1 shapes. Clients
+// that omit protocolVersion (older/internal callers) get the v1 reply.
+func (s *Server) handleInitialize(msg rpcMessage) {
+	var p struct {
+		ProtocolVersion *float64 `json:"protocolVersion"`
+	}
+	if len(msg.Params) > 0 {
+		if err := json.Unmarshal(msg.Params, &p); err != nil {
+			s.writeError(msg.ID, errCodeInvalidParams, "unsupported ACP protocolVersion")
+			return
+		}
+		if p.ProtocolVersion != nil && *p.ProtocolVersion != float64(ProtocolVersion) {
+			s.writeError(msg.ID, errCodeInvalidParams,
+				fmt.Sprintf("unsupported ACP protocol version %v: reflect implements ACP v%d", *p.ProtocolVersion, ProtocolVersion))
+			return
+		}
+	}
+	s.reply(msg.ID, map[string]any{
+		"protocolVersion": ProtocolVersion,
+		"agentCapabilities": map[string]any{
+			"loadSession":  true,
+			"listSessions": true,
+			"promptCapabilities": map[string]any{
+				"image": s.imageCapable,
+				"audio": false,
+			},
+		},
+		// No authenticate method is offered; authMethods must still be
+		// present (empty) for spec-shaped clients.
+		"authMethods": []any{},
+		// Reflect control-plane metadata for IDE clients that want it.
+		"reflectCapabilities": map[string]any{
+			"workModes": []string{"plan", "act", "review"},
+			// Reflect has no local OS/container sandbox runtime. These are the
+			// only isolation choices the ACP surface can actually honor.
+			"isolation":       []string{"none", "worktree"},
+			"folderTrust":     true,
+			"lazyTools":       true,
+			"autoCommit":      true,
+			"spawnController": true,
+		},
+	})
+}
+
 func (s *Server) handle(ctx context.Context, msg rpcMessage) {
 	switch msg.Method {
 	case "initialize":
-		s.reply(msg.ID, map[string]any{
-			"protocolVersion": ProtocolVersion,
-			"agentCapabilities": map[string]any{
-				"loadSession":  true,
-				"listSessions": true,
-				"promptCapabilities": map[string]any{
-					"image": s.imageCapable,
-					"audio": false,
-				},
-			},
-			// Reflect control-plane metadata for IDE clients that want it.
-			"reflectCapabilities": map[string]any{
-				"workModes": []string{"plan", "act", "review"},
-				// Reflect has no local OS/container sandbox runtime. These are the
-				// only isolation choices the ACP surface can actually honor.
-				"isolation":       []string{"none", "worktree"},
-				"folderTrust":     true,
-				"lazyTools":       true,
-				"autoCommit":      true,
-				"spawnController": true,
-			},
-		})
+		s.handleInitialize(msg)
 	case "session/new":
 		s.handleSessionNew(msg)
 	case "session/load":
 		s.handleSessionLoad(msg)
 	case "session/list":
 		s.handleSessionList(msg)
-	case "session/setMode":
+	case "session/setMode", "session/set_mode":
+		// session/set_mode is the ACP v1 wire name (params modeId);
+		// session/setMode is reflect's internal alias. Both are accepted.
 		s.handleSetMode(msg)
 	case "session/close":
 		s.handleCloseSession(msg)
@@ -271,6 +308,15 @@ func (s *Server) handle(ctx context.Context, msg rpcMessage) {
 type setModeParams struct {
 	SessionID string `json:"sessionId"`
 	Mode      string `json:"mode"`
+	// ModeID is the ACP v1 field name for session/set_mode.
+	ModeID string `json:"modeId"`
+}
+
+func (p setModeParams) mode() string {
+	if p.Mode != "" {
+		return p.Mode
+	}
+	return p.ModeID
 }
 
 // handleSetMode switches the session's work mode (plan|act|review).
@@ -293,7 +339,7 @@ func (s *Server) handleSetMode(msg rpcMessage) {
 		return
 	}
 	oldMode := as.sess.WorkMode()
-	if err := as.sess.SetWorkMode(engine.WorkMode(p.Mode)); err != nil {
+	if err := as.sess.SetWorkMode(engine.WorkMode(p.mode())); err != nil {
 		s.writeError(msg.ID, errCodeInvalidParams, err.Error())
 		return
 	}
@@ -305,6 +351,11 @@ func (s *Server) handleSetMode(msg rpcMessage) {
 	s.reply(msg.ID, map[string]any{
 		"sessionId": p.SessionID,
 		"workMode":  string(as.sess.WorkMode()),
+	})
+	// ACP v1: notify the client of the mode change via session/update.
+	s.sessionUpdate(p.SessionID, map[string]any{
+		"sessionUpdate": "current_mode_update",
+		"currentModeId": string(as.sess.WorkMode()),
 	})
 }
 
@@ -430,6 +481,7 @@ func (s *Server) handleSessionLoad(msg rpcMessage) {
 	}
 
 	if as := s.lookupSession(p.SessionID); as != nil {
+		s.replayHistory(p.SessionID, session.FromRuntimeMessages(as.sess.RawMessages()))
 		s.replyLoaded(msg.ID, p.SessionID, as.sess)
 		return
 	}
@@ -483,7 +535,41 @@ func (s *Server) handleSessionLoad(msg rpcMessage) {
 	}
 
 	lock = nil // the mounted session owns the lease
+	// ACP v1: replay the loaded conversation as session/update
+	// notifications before responding, so the client can rebuild its view.
+	s.replayHistory(p.SessionID, persisted.Messages)
 	s.replyLoaded(msg.ID, p.SessionID, sess)
+}
+
+// replayHistory streams persisted messages as session/update notifications:
+// user messages as user_message_chunk, assistant text as
+// agent_message_chunk, and reasoning as agent_thought_chunk. Tool-only
+// turns carry no replayable text chunk and are skipped.
+func (s *Server) replayHistory(sessionID string, msgs []session.Message) {
+	for _, m := range msgs {
+		if m.Thinking != "" {
+			s.sessionUpdate(sessionID, map[string]any{
+				"sessionUpdate": "agent_thought_chunk",
+				"content":       map[string]any{"type": "text", "text": m.Thinking},
+			})
+		}
+		if m.Content == "" {
+			continue
+		}
+		kind := ""
+		switch m.Role {
+		case "user":
+			kind = "user_message_chunk"
+		case "assistant":
+			kind = "agent_message_chunk"
+		default:
+			continue
+		}
+		s.sessionUpdate(sessionID, map[string]any{
+			"sessionUpdate": kind,
+			"content":       map[string]any{"type": "text", "text": m.Content},
+		})
+	}
 }
 
 func (s *Server) replyLoaded(id json.RawMessage, sessionID string, sess *engine.Session) {
@@ -647,13 +733,14 @@ func (s *Server) runPrompt(turnCtx context.Context, as *acpSession, p promptPara
 				"sessionUpdate": "tool_call",
 				"toolCallId":    ev.ToolID,
 				"title":         ev.ToolName,
+				"kind":          toolCallKind(ev.ToolName),
 				"status":        "in_progress",
 			})
 		case "tool_result":
 			s.sessionUpdate(p.SessionID, map[string]any{
 				"sessionUpdate": "tool_call_update",
 				"toolCallId":    ev.ToolID,
-				"status":        "completed",
+				"status":        toolCallStatus(ev.ToolState),
 				"content": []any{map[string]any{
 					"type":    "content",
 					"content": map[string]any{"type": "text", "text": ev.Content},
@@ -698,29 +785,77 @@ func (s *Server) handleCancel(msg rpcMessage) {
 		as.cancel()
 	}
 	s.mu.Unlock()
+	// session/cancel is a notification in ACP v1, but some clients send it
+	// with an id; acknowledge those instead of leaving the caller hanging.
+	if len(msg.ID) > 0 {
+		s.reply(msg.ID, map[string]any{})
+	}
+}
+
+// toolCallKind maps a reflect tool name to the ACP ToolCall kind enum
+// (read | edit | delete | execute | fetch | other).
+func toolCallKind(toolName string) string {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "read", "glob", "grep", "ls", "codesearch", "outline", "fuzzyfind", "codematch", "codegraph", "impact":
+		return "read"
+	case "write", "edit", "multiedit", "structurededit", "patch", "notebookedit", "atomicmultiedit", "organizeimports":
+		return "edit"
+	case "delete":
+		return "delete"
+	case "bash", "powershell", "agent", "taskrun", "terminalcreate", "terminalsend", "terminalkill":
+		return "execute"
+	case "webfetch", "websearch", "browser", "download", "agenticfetch":
+		return "fetch"
+	default:
+		return "other"
+	}
+}
+
+// toolCallStatus maps an engine terminal tool state to the ACP ToolCall
+// status enum (pending | in_progress | completed | failed).
+func toolCallStatus(state engine.ToolState) string {
+	switch state {
+	case engine.ToolStateFailed, engine.ToolStateCancelled, engine.ToolStateTimedOut:
+		return "failed"
+	default:
+		return "completed"
+	}
 }
 
 // permissionFnFor returns a PermissionFn that asks the ACP client to approve a
 // tool call via session/request_permission, falling back to denial on timeout.
+//
+// Mapping onto the current permission engine API: the engine's callback is
+// bool-only (allow once / deny), so only allow_once/reject_once options are
+// offered — ACP allow_always/reject_always cannot be honored until the
+// engine gains a remembered-rule outcome channel. toolName/identity ride
+// along as reflect extensions next to the spec-shaped toolCall/options.
 func (s *Server) permissionFnFor(sessionID string) func(safety.PermissionRequest) {
 	return func(req safety.PermissionRequest) {
-		params := map[string]any{
-			"sessionId": sessionID,
-			"toolName":  req.ToolName,
-			"identity":  req.Identity,
-			"toolCall": map[string]any{
-				"toolCallId": req.ToolID,
-				"title":      req.Summary,
-			},
-			"options": []any{
-				map[string]any{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
-				map[string]any{"optionId": "reject", "name": "Reject", "kind": "reject_once"},
-			},
-		}
-		allowed := s.requestPermission(req.Context, params)
+		allowed := s.requestPermission(req.Context, permissionRequestParams(sessionID, req))
 		if req.Response != nil {
 			req.Response <- allowed
 		}
+	}
+}
+
+// permissionRequestParams builds the ACP v1 session/request_permission
+// params for one engine PermissionRequest.
+func permissionRequestParams(sessionID string, req safety.PermissionRequest) map[string]any {
+	return map[string]any{
+		"sessionId": sessionID,
+		"toolName":  req.ToolName,
+		"identity":  req.Identity,
+		"toolCall": map[string]any{
+			"toolCallId": req.ToolID,
+			"title":      req.Summary,
+			"kind":       toolCallKind(req.ToolName),
+			"status":     "pending",
+		},
+		"options": []any{
+			map[string]any{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+			map[string]any{"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+		},
 	}
 }
 
@@ -731,11 +866,11 @@ type permissionResult struct {
 	} `json:"outcome"`
 }
 
-// requestPermission issues a server->client session/request_permission request
-// and blocks for the reply. Returns true only on an explicit "allow" selection.
-func (s *Server) requestPermission(ctx context.Context, params map[string]any) bool {
-	resp, ok := s.callContext(ctx, "session/request_permission", params, 5*time.Minute)
-	if !ok || resp.Error != nil || resp.Result == nil {
+// permissionAllowed reports whether a session/request_permission response
+// selects our "allow" option. Cancelled outcomes, RPC errors, and malformed
+// results all deny (fail closed).
+func permissionAllowed(resp rpcMessage) bool {
+	if resp.Error != nil || resp.Result == nil {
 		return false
 	}
 	var pr permissionResult
@@ -743,6 +878,16 @@ func (s *Server) requestPermission(ctx context.Context, params map[string]any) b
 		return false
 	}
 	return pr.Outcome.Outcome == "selected" && pr.Outcome.OptionID == "allow"
+}
+
+// requestPermission issues a server->client session/request_permission request
+// and blocks for the reply. Returns true only on an explicit "allow" selection.
+func (s *Server) requestPermission(ctx context.Context, params map[string]any) bool {
+	resp, ok := s.callContext(ctx, "session/request_permission", params, 5*time.Minute)
+	if !ok {
+		return false
+	}
+	return permissionAllowed(resp)
 }
 
 // call sends a server-initiated JSON-RPC request and waits for the response.
