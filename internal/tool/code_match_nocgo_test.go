@@ -161,7 +161,7 @@ func TestCodeMatchPureGoAutoDetectScansGoOnly(t *testing.T) {
 
 func TestCodeMatchPureGoDescriptionsListNewPatterns(t *testing.T) {
 	desc := (CodeMatchTool{}).Description()
-	for _, want := range []string{"import_declaration", "assignment_statement", "var_spec", "composite_literal", "func_literal"} {
+	for _, want := range []string{"import_declaration", "assignment_statement", "var_spec", "composite_literal", "func_literal", "if_statement", "for_statement", "expression_switch_statement", "select_statement"} {
 		if !strings.Contains(desc, want) {
 			t.Fatalf("pure-Go CodeMatch description must mention %q: %q", want, desc)
 		}
@@ -172,7 +172,7 @@ func TestCodeMatchPureGoDescriptionsListNewPatterns(t *testing.T) {
 			schemaDesc, _ = pat["description"].(string)
 		}
 	}
-	for _, want := range []string{"import_spec", "const_spec", "short_var_declaration", "expression_list"} {
+	for _, want := range []string{"import_spec", "const_spec", "short_var_declaration", "expression_list", "range_clause", "type_case", "communication_case", "receive_statement"} {
 		if !strings.Contains(schemaDesc, want) {
 			t.Fatalf("pattern schema description must mention %q: %q", want, schemaDesc)
 		}
@@ -337,7 +337,17 @@ func TestCodeMatchPureGoUnsupportedNewNodesHonestErrors(t *testing.T) {
 		{"binary operator field", `(binary_expression operator: (identifier) @o) @b`, "unsupported field"},
 		{"import spec bogus field", `(import_spec bogus: (identifier) @x) @s`, "unsupported field"},
 		{"invented node", `(service_statement) @s`, "unsupported node type"},
-		{"if statement unsupported", `(if_statement condition: (identifier) @c) @s`, "unsupported node type"},
+		{"switch_statement is not a bundled-grammar node", `(switch_statement) @s`, "unsupported node type"},
+		{"range_statement is not a bundled-grammar node", `(range_statement) @s`, "unsupported node type"},
+		{"case_clause is not a bundled-grammar node", `(case_clause) @s`, "unsupported node type"},
+		{"statement_list is not a bundled-grammar node", `(statement_list) @s`, "unsupported node type"},
+		{"goto_statement unsupported in dialect", `(goto_statement) @s`, "unsupported node type"},
+		{"for_statement init field invented", `(for_statement init: (identifier) @x) @s`, "unsupported field"},
+		{"for_clause post field invented", `(for_clause post: (identifier) @x) @s`, "unsupported field"},
+		{"if_statement bogus field", `(if_statement guard: (identifier) @x) @s`, "unsupported field"},
+		{"expression_switch_statement body field does not exist", `(expression_switch_statement body: (block) @b) @s`, "unsupported field"},
+		{"select_statement body field does not exist", `(select_statement body: (block) @b) @s`, "unsupported field"},
+		{"type_switch_statement guard field invented", `(type_switch_statement guard: (identifier) @x) @s`, "unsupported field"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := tool.Execute(testCtx(), json.RawMessage(
@@ -345,6 +355,112 @@ func TestCodeMatchPureGoUnsupportedNewNodesHonestErrors(t *testing.T) {
 			))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("pattern %q error = %v, want containing %q", tc.pattern, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestCodeMatchPureGoControlFlowPatterns covers pure-Go-only control-flow
+// spellings and root candidate collection for the synthetic clause/receive
+// wrappers. Shared grammar spellings are pinned by
+// TestCodeMatchGoControlFlowParity in code_match_test.go (both builds).
+func TestCodeMatchPureGoControlFlowPatterns(t *testing.T) {
+	cases := []struct {
+		name    string
+		src     string
+		pattern string
+		want    int
+	}{
+		{
+			name:    "for_statement flattened clause fields",
+			src:     "package demo\n\nfunc run() {\n\tfor i := 0; i < 3; i++ {\n\t\t_ = i\n\t}\n}\n",
+			pattern: `(for_statement initializer: (short_var_declaration) @i condition: (binary_expression) @c update: (inc_statement) @u body: (block) @b) @f`,
+			want:    1,
+		},
+		{
+			name:    "for_statement flattened condition bare form",
+			src:     "package demo\n\nfunc run() {\n\ti := 0\n\tfor i < 3 {\n\t\t_ = i\n\t}\n\t_ = i\n}\n",
+			pattern: `(for_statement condition: (binary_expression) @c body: (block) @b) @f`,
+			want:    1,
+		},
+		{
+			// Pure-Go matcher semantics (pre-existing, batch D): a field
+			// constraint binds the first matching target, so a capture
+			// over a two-element list yields one hit here while the cgo
+			// engine yields one hit per element. Parity patterns avoid
+			// multi-element captures for this reason.
+			name:    "range left multi-element first match wins",
+			src:     "package demo\n\nvar xs []int\n\nfunc run() {\n\tfor k, v := range xs {\n\t\t_, _ = k, v\n\t}\n}\n",
+			pattern: `(range_clause left: (expression_list (identifier) @k) @l right: (identifier) @x) @r`,
+			want:    1,
+		},
+		{
+			name:    "for_clause root",
+			src:     "package demo\n\nfunc run() {\n\tfor i := 0; i < 3; i++ {\n\t\t_ = i\n\t}\n\tfor i := 0; ; {\n\t\t_ = i\n\t}\n}\n",
+			pattern: `(for_clause condition: (binary_expression) @c) @cl`,
+			want:    1,
+		},
+		{
+			name:    "for_clause pattern does not match bare condition loop",
+			src:     "package demo\n\nfunc run() {\n\ti := 0\n\tfor i < 3 {\n\t\t_ = i\n\t}\n\t_ = i\n}\n",
+			pattern: `(for_statement (for_clause condition: (binary_expression) @c) @cl) @f`,
+			want:    0,
+		},
+		{
+			name:    "receive_statement root",
+			src:     "package demo\n\nvar ch chan int\n\nfunc run() {\n\tselect {\n\tcase x := <-ch:\n\t\t_ = x\n\tcase ch <- 1:\n\t}\n}\n",
+			pattern: `(receive_statement left: (expression_list (identifier) @x) @l right: (unary_expression) @r) @rec`,
+			want:    1,
+		},
+		{
+			name:    "default_case root under select",
+			src:     "package demo\n\nvar ch chan int\n\nfunc run() {\n\tselect {\n\tcase <-ch:\n\tdefault:\n\t}\n}\n",
+			pattern: `(default_case) @d`,
+			want:    1,
+		},
+		{
+			name:    "expression_case root excludes type cases",
+			src:     "package demo\n\nfunc run(v interface{}) {\n\tswitch v.(type) {\n\tcase int:\n\t\t_ = v\n\t}\n\tswitch 1 {\n\tcase 1:\n\t}\n}\n",
+			pattern: `(expression_case value: (expression_list (int_literal) @v) @l) @c`,
+			want:    1,
+		},
+		{
+			name:    "communication_case root send",
+			src:     "package demo\n\nvar ch chan int\n\nfunc run() {\n\tselect {\n\tcase ch <- 42:\n\tdefault:\n\t}\n}\n",
+			pattern: `(communication_case communication: (send_statement) @s) @c`,
+			want:    1,
+		},
+		{
+			name:    "if alternative is nested if",
+			src:     "package demo\n\nfunc run() {\n\tif true {\n\t\t_ = 1\n\t} else if true {\n\t\t_ = 2\n\t} else {\n\t\t_ = 3\n\t}\n}\n",
+			pattern: `(if_statement alternative: (if_statement) @inner) @outer`,
+			want:    1,
+		},
+		{
+			name:    "type switch value without alias",
+			src:     "package demo\n\nfunc run(v interface{}) {\n\tswitch v.(type) {\n\tcase int:\n\t\t_ = v\n\t}\n}\n",
+			pattern: `(type_switch_statement value: (identifier) @v) @s`,
+			want:    1,
+		},
+		{
+			name:    "expression_case under type switch never matches",
+			src:     "package demo\n\nfunc run(v interface{}) {\n\tswitch v.(type) {\n\tcase int:\n\t\t_ = v\n\t}\n}\n",
+			pattern: `(type_switch_statement (expression_case) @c) @s`,
+			want:    0,
+		},
+		{
+			name:    "range clause direct right element spelling",
+			src:     "package demo\n\nvar xs []int\n\nfunc run() {\n\tfor v := range xs {\n\t\t_ = v\n\t}\n}\n",
+			pattern: `(range_clause left: (identifier) @v right: (identifier) @x) @r`,
+			want:    1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeMatchTree(t, map[string]string{"demo.go": tc.src})
+			resp, out := execCodeMatch(t, tc.pattern, root, "go")
+			if resp.Matches != tc.want {
+				t.Fatalf("pattern %q matches = %d, want %d\n%s", tc.pattern, resp.Matches, tc.want, out)
 			}
 		})
 	}

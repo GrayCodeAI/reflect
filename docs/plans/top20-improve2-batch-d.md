@@ -203,3 +203,16 @@ implemented here; reported for a product/intent call.
 - Pure-Go CodeMatch for python/typescript/tsx (L, out of scope per audit).
 - Candidate 7 tombstone default flip (above).
 - Quota per-axis/sliding windows, git-toplevel quota keys (design items).
+
+## Superseded pointer
+
+> improve3 batch A (`docs/plans/top20-improve3-batch-a.md`) supersedes the
+> block-wrapped-family notes above ("Block-wrapped statement families
+> ... stay unsupported" in Item 1, and the Out-of-scope bullet): pure-Go
+> CodeMatch now supports `if_statement`, `for_statement` / `for_clause` /
+> `range_clause`, `expression_switch_statement` / `expression_case` /
+> `type_case` / `default_case`, `type_switch_statement`,
+> `select_statement` / `communication_case` / `send_statement` /
+> `receive_statement`, and `inc`/`dec`/`break`/`continue`/`fallthrough`
+> statements, at both-builds parity under the bundled tree-sitter-go
+> grammar's names. The rest of this document stands as written.
