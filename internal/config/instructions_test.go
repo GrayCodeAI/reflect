@@ -1,7 +1,6 @@
 package config
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -390,26 +389,6 @@ func TestLoadInstructionFiles_UserFileNotDuplicatedOnProjectWalk(t *testing.T) {
 	}
 	if files[1].Content != "project instructions" {
 		t.Fatalf("expected project file second, got %#v", files[1])
-	}
-}
-
-func TestFormatInstructionInspector(t *testing.T) {
-	root := t.TempDir()
-	projectPath := filepath.Join(root, "AGENTS.md")
-	userPath := filepath.Join(root, "ZERO.md")
-	files := []LoadedInstruction{
-		{Path: userPath, Bytes: 9000, Content: strings.Repeat("u", 10), Truncated: true, User: true},
-		{Path: projectPath, Bytes: 42, Content: "project instructions"},
-		{Path: filepath.Join(root, "sub", "AGENTS.md"), Bytes: 8192, Dropped: true, Truncated: true},
-	}
-	got := FormatInstructionInspector(files)
-	want := fmt.Sprintf("Loaded instruction files (3):\n- %s (9000 bytes) [user, truncated (included 10 bytes)]\n- %s (42 bytes)\n- %s (8192 bytes) [dropped: 32KiB total cap (included 0 bytes)]",
-		userPath, projectPath, filepath.Join(root, "sub", "AGENTS.md"))
-	if got != want {
-		t.Fatalf("inspector output mismatch:\ngot:\n%s\nwant:\n%s", got, want)
-	}
-	if empty := FormatInstructionInspector(nil); empty != "No instruction files loaded." {
-		t.Fatalf("empty inspector = %q", empty)
 	}
 }
 

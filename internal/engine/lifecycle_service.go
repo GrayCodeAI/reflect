@@ -69,9 +69,7 @@ type LifecycleService struct {
 	lintLoop *validation.LintLoop
 	testLoop *validation.TestLoop
 	// session-level lifecycle hook.
-	lifecycle  *lifecycle.SessionLifecycle
-	teach      TeachConfig
-	trajectory *TrajectoryDistiller
+	lifecycle *lifecycle.SessionLifecycle
 	// smartSkills caches loaded SmartSkills for auto-discovery per-turn.
 	skillsMu       sync.Mutex
 	skillsDisabled bool
@@ -79,7 +77,6 @@ type LifecycleService struct {
 	smartSkills    []plugin.SmartSkill
 	usageMu        sync.Mutex
 	usage          *token.UsageTracker
-	verbose        bool
 	// log is the session logger.
 	log *logger.Logger
 }
@@ -255,17 +252,16 @@ func (s *LifecycleService) SnapshotTurnProgress(tokens int, progress float64) {
 // Setter accessors used by NewSessionWithClient and the agent loop
 // to wire optional collaborators. All nil-safe.
 
-func (s *LifecycleService) SetCascade(c *branching.CascadeRouter)       { s.cascade = c }
-func (s *LifecycleService) SetSmartRouting(c *smartrouting.Config)      { s.smartRouting = c }
-func (s *LifecycleService) SetLifecycle(l *lifecycle.SessionLifecycle)  { s.lifecycle = l }
-func (s *LifecycleService) SetReflector(r *Reflector)                   { s.reflector = r }
-func (s *LifecycleService) SetFewShotStore(f *scaffold.FewShotStore)    { s.fewShotStore = f }
-func (s *LifecycleService) SetAdaptivePrompt(a *AdaptivePrompt)         { s.adaptivePrompt = a }
-func (s *LifecycleService) SetActivity(act *memory.ActivityTracker)     { s.activity = act }
-func (s *LifecycleService) SetAgentsAccum(a *prompts.AgentsAccumulator) { s.agentsAccum = a }
-func (s *LifecycleService) SetSteering(st *streaming.SteeringQueue)     { s.steering = st }
-func (s *LifecycleService) SetLintLoop(loop *validation.LintLoop)       { s.lintLoop = loop }
-func (s *LifecycleService) SetTestLoop(loop *validation.TestLoop)       { s.testLoop = loop }
+func (s *LifecycleService) SetCascade(c *branching.CascadeRouter)      { s.cascade = c }
+func (s *LifecycleService) SetSmartRouting(c *smartrouting.Config)     { s.smartRouting = c }
+func (s *LifecycleService) SetLifecycle(l *lifecycle.SessionLifecycle) { s.lifecycle = l }
+func (s *LifecycleService) SetReflector(r *Reflector)                  { s.reflector = r }
+func (s *LifecycleService) SetFewShotStore(f *scaffold.FewShotStore)   { s.fewShotStore = f }
+func (s *LifecycleService) SetAdaptivePrompt(a *AdaptivePrompt)        { s.adaptivePrompt = a }
+func (s *LifecycleService) SetActivity(act *memory.ActivityTracker)    { s.activity = act }
+func (s *LifecycleService) SetSteering(st *streaming.SteeringQueue)    { s.steering = st }
+func (s *LifecycleService) SetLintLoop(loop *validation.LintLoop)      { s.lintLoop = loop }
+func (s *LifecycleService) SetTestLoop(loop *validation.TestLoop)      { s.testLoop = loop }
 
 // Accessors used by stream.go and the agent loop. nil-safe.
 func (s *LifecycleService) Beliefs() *BeliefState                   { return s.beliefs }
@@ -286,10 +282,6 @@ func (s *LifecycleService) ResponseCache() *streaming.ResponseCache { return s.r
 func (s *LifecycleService) Pipeline() *IntegrationPipeline          { return s.pipeline }
 func (s *LifecycleService) Steering() *streaming.SteeringQueue      { return s.steering }
 func (s *LifecycleService) Lifecycle() *lifecycle.SessionLifecycle  { return s.lifecycle }
-func (s *LifecycleService) Teach() TeachConfig                      { return s.teach }
-func (s *LifecycleService) SetTeach(t TeachConfig)                  { s.teach = t }
-func (s *LifecycleService) Trajectory() *TrajectoryDistiller        { return s.trajectory }
-func (s *LifecycleService) SetTrajectory(t *TrajectoryDistiller)    { s.trajectory = t }
 
 // setSkillInvocationsEnabled controls session-local skill discovery and clears
 // the cached catalog when disabled.
@@ -376,14 +368,6 @@ func (s *LifecycleService) SetLogger(l *logger.Logger) {
 	s.log = l
 }
 
-func (s *LifecycleService) ToggleVerbose() bool {
-	if s == nil {
-		return false
-	}
-	s.verbose = !s.verbose
-	return s.verbose
-}
-func (s *LifecycleService) Verbose() bool                  { return s != nil && s.verbose }
 func (s *LifecycleService) LintLoop() *validation.LintLoop { return s.lintLoop }
 func (s *LifecycleService) TestLoop() *validation.TestLoop { return s.testLoop }
 

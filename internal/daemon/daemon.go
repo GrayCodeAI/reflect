@@ -31,11 +31,13 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/engine/streaming"
 	"github.com/GrayCodeAI/reflect/internal/harness/document"
+	"github.com/GrayCodeAI/reflect/internal/lsp"
 	"github.com/GrayCodeAI/reflect/internal/netutil"
 	"github.com/GrayCodeAI/reflect/internal/observability/metrics"
 	"github.com/GrayCodeAI/reflect/internal/securitylog"
 	reflectsession "github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/GrayCodeAI/reflect/internal/tool"
 )
 
 const maxRequestBodyBytes = 1 << 20
@@ -513,7 +515,20 @@ func (s *Server) Stop(ctx context.Context) error {
 	if !s.browser {
 		_ = s.removePIDFile()
 	}
-	return s.server.Shutdown(ctx)
+	shutdownErr := s.server.Shutdown(ctx)
+	// Process-wide MCP connections and LSP managers (improve8-A sharing)
+	// have no per-session owner; the daemon owns their shutdown. Close
+	// them after Shutdown has drained in-flight requests (a live tool
+	// call must not be cut mid-flight) and even when Shutdown failed —
+	// this daemon is stopping either way. Errors are logged, not
+	// returned: Shutdown's result stays the stop outcome.
+	if err := tool.CloseAllMCPServers(); err != nil {
+		slog.Error("close shared MCP servers failed", "err", err)
+	}
+	if err := lsp.CloseSharedManagers(); err != nil {
+		slog.Error("close shared LSP managers failed", "err", err)
+	}
+	return shutdownErr
 }
 
 // ServeHTTP dispatches a request through the complete configured middleware
@@ -995,6 +1010,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	if saved != nil {
 		sess.RestoreSpendUSD(saved.SpentUSD)
+		sess.RestoreTokenCounts(saved.PromptTokens, saved.CompletionTokens, saved.CacheReadTokens, saved.CacheWriteTokens)
 		if saved.WorkMode != "" {
 			if err := sess.SetWorkMode(engine.WorkMode(saved.WorkMode)); err != nil {
 				slog.Error("restore saved work mode failed", "err", err, "session_id", sessionID)
@@ -1707,6 +1723,9 @@ func persistDaemonSession(req ChatRequest, sess *engine.Session, saved *reflects
 	saved.CWD = req.CWD
 	saved.WorkMode = string(sess.WorkMode())
 	saved.SpentUSD = sess.SpentUSD()
+	usage := sess.CostValue().Snapshot()
+	saved.PromptTokens, saved.CompletionTokens = usage.PromptTokens, usage.CompletionTokens
+	saved.CacheReadTokens, saved.CacheWriteTokens = usage.CacheReadTokens, usage.CacheWriteTokens
 	saved.Messages = reflectsession.FromRuntimeMessages(sess.RawMessages())
 	saved.Events = sess.JournalWire()
 	return reflectsession.Save(saved)

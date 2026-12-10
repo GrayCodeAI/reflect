@@ -19,7 +19,6 @@ type AuditEntry struct {
 	Tool         string    `json:"tool"`
 	Action       string    `json:"action"` // "create", "edit", "write", "delete"
 	Path         string    `json:"path"`
-	LinesChanged int       `json:"lines_changed,omitempty"`
 	BytesWritten int       `json:"bytes_written,omitempty"`
 }
 
@@ -215,9 +214,6 @@ func FormatAuditSummary() string {
 	for _, e := range entries {
 		ts := e.Timestamp.Format("15:04:05")
 		result += fmt.Sprintf("  [%s] %s %s %s", ts, e.Tool, e.Action, e.Path)
-		if e.LinesChanged > 0 {
-			result += fmt.Sprintf(" (%d lines)", e.LinesChanged)
-		}
 		if e.BytesWritten > 0 {
 			result += fmt.Sprintf(" (%d bytes)", e.BytesWritten)
 		}

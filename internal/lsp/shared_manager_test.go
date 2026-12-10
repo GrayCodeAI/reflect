@@ -1,6 +1,8 @@
 package lsp
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -8,7 +10,8 @@ import (
 
 // Shared managers are process-lifetime by design (see
 // SharedManagerFromProject): tests here intentionally do not Close
-// them, for the same reason production does not.
+// them, for the same reason production does not — except the shutdown
+// test below, which exercises CloseSharedManagers explicitly.
 
 func TestSharedManagerFromProjectIdentity(t *testing.T) {
 	dir := t.TempDir()
@@ -50,5 +53,35 @@ func TestSharedManagerGoroutinesStableAcrossCalls(t *testing.T) {
 	// (small bound for unrelated runtime churn).
 	if delta := runtime.NumGoroutine() - afterFirst; delta > 2 {
 		t.Fatalf("goroutine count grew by %d across repeated shared-manager calls, want ~0", delta)
+	}
+}
+
+func TestCloseSharedManagersClosesAndClears(t *testing.T) {
+	dir := t.TempDir()
+	m := SharedManagerFromProject(dir)
+	if err := CloseSharedManagers(); err != nil {
+		t.Fatalf("CloseSharedManagers: %v", err)
+	}
+	if !m.closed.Load() {
+		t.Fatal("shared manager not closed after CloseSharedManagers")
+	}
+	err := m.Execute(context.Background(), "go", true, func(*LSPClient) error { return nil })
+	if !errors.Is(err, ErrManagerClosed) {
+		t.Fatalf("closed manager Execute err = %v, want ErrManagerClosed", err)
+	}
+	// Cache cleared: the next call builds a fresh manager.
+	fresh := SharedManagerFromProject(dir)
+	if fresh == m {
+		t.Fatal("SharedManagerFromProject returned the closed manager after CloseSharedManagers")
+	}
+	if fresh.closed.Load() {
+		t.Fatal("fresh manager is closed")
+	}
+	// Idempotent second close (also cleans up the fresh manager).
+	if err := CloseSharedManagers(); err != nil {
+		t.Fatalf("second CloseSharedManagers: %v", err)
+	}
+	if !fresh.closed.Load() {
+		t.Fatal("fresh manager not closed by second CloseSharedManagers")
 	}
 }

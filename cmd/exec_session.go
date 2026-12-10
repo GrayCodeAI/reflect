@@ -124,6 +124,7 @@ func restoreExecRecord(sess *engine.Session, record *session.Session) error {
 		}
 	}
 	sess.RestoreSpendUSD(record.SpentUSD)
+	sess.RestoreTokenCounts(record.PromptTokens, record.CompletionTokens, record.CacheReadTokens, record.CacheWriteTokens)
 	sess.SetPersistID(record.ID)
 	if len(record.Messages) == 0 && len(record.Events) == 0 {
 		return nil
@@ -134,6 +135,9 @@ func restoreExecRecord(sess *engine.Session, record *session.Session) error {
 func persistExecSession(record *session.Session, sess *engine.Session) error {
 	record.Model, record.Provider = sess.Model(), sess.Provider()
 	record.WorkMode, record.SpentUSD = string(sess.WorkMode()), sess.SpentUSD()
+	usage := sess.CostValue().Snapshot()
+	record.PromptTokens, record.CompletionTokens = usage.PromptTokens, usage.CompletionTokens
+	record.CacheReadTokens, record.CacheWriteTokens = usage.CacheReadTokens, usage.CacheWriteTokens
 	if record.CWD == "" {
 		record.CWD = sess.WorkingDir()
 	}

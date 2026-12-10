@@ -3,6 +3,7 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -153,6 +154,59 @@ func evictMCPServer(name string, client mcpClient) {
 	}
 }
 
+// mcpCloseAllTimeout bounds CloseAllMCPServers: concrete stdio closes are
+// internally bounded (~5s then kill), but a remote transport close can
+// block on a dead peer, and daemon shutdown must not hang on one.
+const mcpCloseAllTimeout = 15 * time.Second
+
+// CloseAllMCPServers closes every process-wide shared MCP connection and
+// clears the registry, so a long-lived host (the daemon) can release
+// stdio children and transports on shutdown instead of leaking them
+// into its next incarnation. It snapshots the registry under the lock
+// and closes outside it (the registerMCPServer discipline: a child
+// close can block for seconds). Closes run concurrently and the wait
+// is bounded by mcpCloseAllTimeout; a client still closing after the
+// bound finishes on its own (every concrete Close is idempotent).
+// Idempotent: a second call finds an empty registry. Tools already
+// bound to a closed server fail closed; the next load reconnects
+// through the Alive fast-path.
+func CloseAllMCPServers() error {
+	connectedMCPServers.Lock()
+	entries := connectedMCPServers.servers
+	connectedMCPServers.servers = make(map[string]mcpServerEntry)
+	connectedMCPServers.Unlock()
+
+	clients := make([]mcpClient, 0, len(entries))
+	seen := make(map[mcpClient]bool, len(entries))
+	for _, entry := range entries {
+		if !seen[entry.client] {
+			seen[entry.client] = true
+			clients = append(clients, entry.client)
+		}
+	}
+	if len(clients) == 0 {
+		return nil
+	}
+	errs := make(chan error, len(clients))
+	for _, client := range clients {
+		go func(c mcpClient) { errs <- c.Close() }(client)
+	}
+	var firstErr error
+	timer := time.NewTimer(mcpCloseAllTimeout)
+	defer timer.Stop()
+	for range clients {
+		select {
+		case err := <-errs:
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+		case <-timer.C:
+			return errors.Join(firstErr, errors.New("tool: timed out closing all MCP servers"))
+		}
+	}
+	return firstErr
+}
+
 // Approval categories for MCP tools. Every category remains Untrusted in
 // the permission engine (explicit approval per call unless a remembered
 // rule matches); the category is advisory metadata derived from the
@@ -219,7 +273,6 @@ func (m *MCPTool) Aliases() []string                  { return m.aliases }
 func (m *MCPTool) Description() string                { return m.description }
 func (m *MCPTool) Parameters() map[string]interface{} { return m.schema }
 func (m *MCPTool) MCPServerName() string              { return m.serverName }
-func (m *MCPTool) RemoteName() string                 { return m.remoteName }
 
 // ApprovalCategory returns the tool's approval category (derived from its
 // annotations unless the server config overrode it). All categories stay

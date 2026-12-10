@@ -27,10 +27,18 @@ type Snapshot struct {
 	Provider string
 	WorkMode string
 	SpentUSD float64
-	Messages []types.RelayMessage
-	Events   []eventlog.WireEvent
-	Created  time.Time
-	Arc      *conversationarc.Arc
+	// Token splits accumulated by the live session, persisted beside
+	// SpentUSD so ATIF `--session` exports carry them. Zero means the
+	// caller did not supply splits; Save's max-merge then preserves
+	// whatever is already stored.
+	PromptTokens     int
+	CompletionTokens int
+	CacheReadTokens  int
+	CacheWriteTokens int
+	Messages         []types.RelayMessage
+	Events           []eventlog.WireEvent
+	Created          time.Time
+	Arc              *conversationarc.Arc
 }
 
 // Persistent converts a live snapshot into the durable session representation.
@@ -40,14 +48,18 @@ func (s Snapshot) Persistent() *store.Session {
 		created = time.Now()
 	}
 	return &store.Session{
-		ID:        s.ID,
-		Model:     s.Model,
-		Provider:  s.Provider,
-		WorkMode:  s.WorkMode,
-		SpentUSD:  s.SpentUSD,
-		Messages:  store.FromRuntimeMessages(s.Messages),
-		Events:    s.Events,
-		CreatedAt: created,
+		ID:               s.ID,
+		Model:            s.Model,
+		Provider:         s.Provider,
+		WorkMode:         s.WorkMode,
+		SpentUSD:         s.SpentUSD,
+		PromptTokens:     s.PromptTokens,
+		CompletionTokens: s.CompletionTokens,
+		CacheReadTokens:  s.CacheReadTokens,
+		CacheWriteTokens: s.CacheWriteTokens,
+		Messages:         store.FromRuntimeMessages(s.Messages),
+		Events:           s.Events,
+		CreatedAt:        created,
 	}
 }
 
@@ -72,12 +84,18 @@ func Save(s Snapshot) error {
 		// creation time, title, workspace, and any detached-agent metadata.
 		changed = stored.Model != next.Model || stored.Provider != next.Provider ||
 			(next.WorkMode != "" && stored.WorkMode != next.WorkMode) || next.SpentUSD > stored.SpentUSD ||
+			next.PromptTokens > stored.PromptTokens || next.CompletionTokens > stored.CompletionTokens ||
+			next.CacheReadTokens > stored.CacheReadTokens || next.CacheWriteTokens > stored.CacheWriteTokens ||
 			!reflect.DeepEqual(stored.Messages, next.Messages) || !reflect.DeepEqual(stored.Events, next.Events)
 		stored.Model, stored.Provider = next.Model, next.Provider
 		if next.WorkMode != "" {
 			stored.WorkMode = next.WorkMode
 		}
 		stored.SpentUSD = max(stored.SpentUSD, next.SpentUSD)
+		stored.PromptTokens = max(stored.PromptTokens, next.PromptTokens)
+		stored.CompletionTokens = max(stored.CompletionTokens, next.CompletionTokens)
+		stored.CacheReadTokens = max(stored.CacheReadTokens, next.CacheReadTokens)
+		stored.CacheWriteTokens = max(stored.CacheWriteTokens, next.CacheWriteTokens)
 		stored.Messages, stored.Events = next.Messages, next.Events
 		next = stored
 	} else if !errors.Is(err, store.ErrNotFound) {
