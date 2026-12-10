@@ -71,7 +71,7 @@ func (m *chatModel) retirePromptCards() {
 	for i := range m.messages {
 		entry := &m.messages[i]
 		switch entry.role {
-		case "permission", "approval", "credential", "question":
+		case "permission", "approval", "credential", "consent", "question":
 			if !entry.resolved {
 				entry.resolved = true
 				entry.timeoutAt = time.Time{}

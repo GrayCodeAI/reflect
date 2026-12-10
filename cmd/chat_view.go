@@ -603,6 +603,14 @@ func renderCredentialBox(summary string, width int, timeoutAt time.Time) string 
 	return renderPromptCard(title, body, options, hint, warnAmber, width, timeoutAt)
 }
 
+func renderConsentBox(summary string, width int, timeoutAt time.Time) string {
+	title := lipgloss.NewStyle().Foreground(warnAmber).Bold(true).Render("Extension consent required")
+	body := renderPromptBody(summary, width)
+	options := lipgloss.NewStyle().Foreground(reflectColor).Render("[y] approve and remember     [n] deny (withheld)")
+	hint := lipgloss.NewStyle().Foreground(textMuted).Render("Approving records this capability set; a later change asks again · Esc denies")
+	return renderPromptCard(title, body, options, hint, warnAmber, width, timeoutAt)
+}
+
 func renderQuestionBox(question string, width int, timeoutAt time.Time) string {
 	title := lipgloss.NewStyle().Foreground(successTeal).Bold(true).Render(icons.HelpCircle() + " Input required")
 	body := renderPromptBody(question, width)

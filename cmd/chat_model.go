@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
+	"github.com/GrayCodeAI/reflect/internal/extensionconsent"
 	chatfeature "github.com/GrayCodeAI/reflect/internal/features/chat"
 
 	"charm.land/bubbles/v2/spinner"
@@ -190,6 +191,11 @@ type (
 		response chan tool.CredentialResponse
 	}
 	credentialPromptTimeoutMsg struct{ seq int }
+	consentAskMsg              struct {
+		req      extensionconsent.Request
+		response chan bool
+	}
+	consentPromptTimeoutMsg struct{ seq int }
 )
 
 type displayMsg struct {
@@ -209,6 +215,16 @@ type progRef struct {
 }
 
 func (r *progRef) Set(p *tea.Program) { r.mu.Lock(); r.p = p; r.mu.Unlock() }
+
+// program returns the running Bubble Tea program, or nil before runChat
+// starts it. Host prompters use this to choose between the in-TUI prompt
+// card (program running) and a pre-TUI terminal line prompt (still
+// starting up, when extension loaders may already hit the consent gate).
+func (r *progRef) program() *tea.Program {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.p
+}
 func (r *progRef) Send(msg tea.Msg) {
 	r.mu.Lock()
 	p := r.p
@@ -257,6 +273,10 @@ type chatModel struct {
 	credentialQueue            []credentialAskMsg
 	credentialReqSeq           int
 	credentialTimeoutAt        time.Time
+	consentReq                 *consentAskMsg // pending extension-consent prompt
+	consentQueue               []consentAskMsg
+	consentReqSeq              int
+	consentTimeoutAt           time.Time
 	promptGeneration           uint64 // invalidates stale countdown ticks across prompt transitions
 	pendingYOLOConfirm         bool   // user selected YOLO in the picker; awaiting typed confirmation
 	durabilityWarning          string // first WAL persistence failure, surfaced once to the user
@@ -566,6 +586,10 @@ func askUserPromptTimeoutCmd(seq int) tea.Cmd {
 
 func credentialPromptTimeoutCmd(seq int) tea.Cmd {
 	return tea.Tick(interactivePromptTimeout, func(time.Time) tea.Msg { return credentialPromptTimeoutMsg{seq: seq} })
+}
+
+func consentPromptTimeoutCmd(seq int) tea.Cmd {
+	return tea.Tick(interactivePromptTimeout, func(time.Time) tea.Msg { return consentPromptTimeoutMsg{seq: seq} })
 }
 
 func promptCountdownTickCmd(generation uint64) tea.Cmd {

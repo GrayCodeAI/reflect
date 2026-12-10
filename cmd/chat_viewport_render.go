@@ -143,6 +143,8 @@ func renderDisplayMessage(msg displayMsg, i int, messages []displayMsg, viewWidt
 		b.WriteString(renderApprovalBox(msg.content, viewWidth, msg.timeoutAt))
 	case "credential":
 		b.WriteString(renderCredentialBox(msg.content, viewWidth, msg.timeoutAt))
+	case "consent":
+		b.WriteString(renderConsentBox(msg.content, viewWidth, msg.timeoutAt))
 	case "question":
 		b.WriteString(renderQuestionBox(msg.content, viewWidth, msg.timeoutAt))
 	case "usage":

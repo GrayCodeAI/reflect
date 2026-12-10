@@ -645,6 +645,13 @@ func runChat() error {
 	maybeAutoInit(context.Background())
 
 	ref := &progRef{}
+	// Interactive consent prompts: installed before the registry/settings
+	// goroutines so extension loaders that hit a changed capability hash
+	// during startup prompt once (line prompt pre-TUI, card prompt once
+	// the program runs) instead of withholding silently. Cleared on exit;
+	// headless paths (print/exec/repl/watch) never reach runChat and stay
+	// fail-closed.
+	defer installTUIExtensionConsentPrompter(ref)()
 	type startupPromptResult struct {
 		text string
 		err  error
