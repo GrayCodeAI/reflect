@@ -403,7 +403,7 @@ func TestFormatInstructionInspector(t *testing.T) {
 		{Path: filepath.Join(root, "sub", "AGENTS.md"), Bytes: 8192, Dropped: true, Truncated: true},
 	}
 	got := FormatInstructionInspector(files)
-	want := fmt.Sprintf("Loaded instruction files (3):\n- %s (9000 bytes) [user, truncated]\n- %s (42 bytes)\n- %s (8192 bytes) [dropped: 32KiB total cap]",
+	want := fmt.Sprintf("Loaded instruction files (3):\n- %s (9000 bytes) [user, truncated (included 10 bytes)]\n- %s (42 bytes)\n- %s (8192 bytes) [dropped: 32KiB total cap (included 0 bytes)]",
 		userPath, projectPath, filepath.Join(root, "sub", "AGENTS.md"))
 	if got != want {
 		t.Fatalf("inspector output mismatch:\ngot:\n%s\nwant:\n%s", got, want)

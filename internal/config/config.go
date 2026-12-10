@@ -122,9 +122,17 @@ func BuildDeferredContextWithDirs(addDirs []string) string {
 	}
 	// Cross-agent files come from the inventory's records — the same
 	// loader records the /context inspector renders — so prompt and
-	// inspector cannot drift.
+	// inspector cannot drift. Records dropped by the unified 32 KiB
+	// budget are not injected; they are named in the combined dropped
+	// warning below (dropped AGENTS files warn inside FormatInstructions).
 	for _, rec := range inventory.CrossAgent {
+		if rec.Dropped {
+			continue
+		}
 		parts = append(parts, rec.Text())
+	}
+	if dropped := droppedByUnifiedBudget(inventory); len(dropped) > 0 {
+		parts = append(parts, "[WARNING: instruction files dropped due to the 32KiB total instruction cap: "+strings.Join(dropped, ", ")+"]")
 	}
 	for _, dir := range extras {
 		// Additional directories contribute only their project files; the
@@ -135,6 +143,25 @@ func BuildDeferredContextWithDirs(addDirs []string) string {
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+// droppedByUnifiedBudget lists the paths of cross-agent and unscoped
+// rule files dropped by the unified 32 KiB budget, in shed order
+// (cross-agent tier before rule tier). Dropped AGENTS-family startup
+// files are not included: FormatInstructions already warns about them.
+func droppedByUnifiedBudget(inv InstructionInventory) []string {
+	var dropped []string
+	for _, rec := range inv.CrossAgent {
+		if rec.Dropped {
+			dropped = append(dropped, rec.Path)
+		}
+	}
+	for _, f := range inv.GlobalRules.Files {
+		if f.Dropped {
+			dropped = append(dropped, f.Path)
+		}
+	}
+	return dropped
 }
 
 // BuildContextWithDirs assembles context including additional user-specified directories.
@@ -180,18 +207,27 @@ func WorkspaceContextDirs(cwd string, addDirs []string) (string, []string) {
 // the prompt path consumes and the /context inspector renders, so the
 // two share a single source of truth.
 type CrossAgentInstruction struct {
-	Path      string // full path of the file on disk
-	Name      string // file name as listed in the loader table (e.g. CLAUDE.md)
-	Format    string // cross-agent format toggle name (e.g. claude)
-	Bytes     int    // original on-disk size in bytes
-	Injected  int    // bytes actually injected (Bytes capped at maxAgentsMDSize)
-	Truncated bool   // true when Bytes exceeded the maxAgentsMDSize cap
-	Content   string // injected text (post-truncation, without the header line)
+	Path     string // full path of the file on disk
+	Name     string // file name as listed in the loader table (e.g. CLAUDE.md)
+	Format   string // cross-agent format toggle name (e.g. claude)
+	Bytes    int    // original on-disk size in bytes
+	Injected int    // bytes actually injected: Bytes capped at maxAgentsMDSize, then the unified 32 KiB total
+	// Truncated reports that Content was shortened by the per-file cap
+	// or by the unified 32 KiB total budget.
+	Truncated bool
+	// Dropped reports that the file was dropped entirely by the unified
+	// 32 KiB total budget (Injected is then 0).
+	Dropped bool
+	Content string // injected text (post-truncation, without the header line)
 }
 
 // Text renders the record exactly as the prompt path has always emitted
-// it, so consuming records changes no prompt bytes.
+// it, so consuming records changes no prompt bytes. A record dropped
+// by the unified budget renders nothing: it is not injected.
 func (c CrossAgentInstruction) Text() string {
+	if c.Dropped {
+		return ""
+	}
 	return fmt.Sprintf("Cross-agent instructions (%s):\n%s", c.Name, c.Content)
 }
 
