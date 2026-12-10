@@ -543,8 +543,14 @@ func (s *Session) subSession(model, systemPrompt string, registry *tool.Registry
 	sub.pluginHooks = s.pluginHooks
 	// Children inherit the parent's mission attribution so helpers spawned
 	// by a mission worker stay billed to that mission; the child's own
-	// SubagentID is set by its spawn site.
-	sub.usageAttrib = UsageAttribution{MissionID: s.usageAttrib.MissionID}
+	// SubagentID is set by its spawn site. The canonical quota project
+	// key and worktree metadata inherit too: a SubSession keeps the
+	// parent's working dir by default, so both stay accurate here.
+	sub.usageAttrib = UsageAttribution{
+		MissionID:       s.usageAttrib.MissionID,
+		QuotaProjectKey: s.usageAttrib.QuotaProjectKey,
+		WorktreePath:    s.usageAttrib.WorktreePath,
+	}
 	s.mu.RUnlock()
 	// WireSubagent: propagate journal to sub-session's GoalTracker so
 	// goal.change events on sub-agent forks also record into the spine.

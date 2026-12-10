@@ -447,13 +447,25 @@ func missionVerdictText(status mission.Status) string {
 // applyUsageLimitsToMissionConfig maps usage_limits settings onto a
 // mission Config (P1-11/G17): per-worker steps/tokens are applied to each
 // worker session in newWorkerSession, and wall-clock reuses the existing
-// PerWorkerTimeout context bound. Unset section leaves the zero config.
+// PerWorkerTimeout context bound. The project/agent quota axes and the
+// quota window map alongside the hard axes; workers charge them to the
+// canonical project key derived from Config.RepoDir by the multiagent
+// layer (not stamped here), so project spend accrues to the source repo
+// instead of fragmenting across ephemeral worktrees. A window alone
+// enables nothing. Unset section leaves the zero config.
 func applyUsageLimitsToMissionConfig(cfg *mission.Config, settings reflectconfig.Settings) {
 	if u := settings.UsageLimits; u != nil {
 		cfg.PerWorkerMaxSteps = u.EffectiveMaxSteps()
 		cfg.PerWorkerTokenBudget = u.TokenBudget
 		if u.WallClockSeconds > 0 {
 			cfg.PerWorkerTimeout = time.Duration(u.WallClockSeconds) * time.Second
+		}
+		cfg.PerWorkerProjectTokenQuota = u.ProjectTokenQuota
+		cfg.PerWorkerProjectCostQuotaUSD = u.ProjectCostQuotaUSD
+		cfg.PerWorkerAgentTokenQuota = u.AgentTokenQuota
+		cfg.PerWorkerAgentCostQuotaUSD = u.AgentCostQuotaUSD
+		if u.QuotaWindowSeconds > 0 {
+			cfg.PerWorkerQuotaWindow = time.Duration(u.QuotaWindowSeconds) * time.Second
 		}
 	}
 }

@@ -560,16 +560,43 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.updateViewportContent()
 				return m, nil
 			}
+			// Follow-up producer (G09): Alt+Enter queues the drafted text
+			// for after this run instead of steering it into the live one.
+			// (Idle Alt+Enter keeps the existing KeyEnter submit below.)
+			if msg.String() == "alt+enter" {
+				text := strings.TrimSpace(m.input.Value())
+				if text != "" {
+					if content, isFollowUp := parseFollowUpCommand(text); isFollowUp && content != "" {
+						text = content
+					}
+					m.pushHistory(text)
+					m.input.Reset()
+					if queued, legacy := m.queueFollowUpText(text); queued {
+						m.messages = append(m.messages, displayMsg{role: "system", content: followUpStatusMessage(text, legacy)})
+					}
+					m.viewDirty = true
+					m.updateViewportContent()
+				}
+				return m, nil
+			}
 			// Steering: text submitted while the agent is working splices
 			// into the live run between tool batches instead of waiting for
 			// the whole run to finish. Falls back to the deferred turn queue
-			// only when the session exposes no steering surface.
+			// only when the session exposes no steering surface. A typed
+			// /follow-up is intercepted first: it must queue for after the
+			// run, never splice into it as steering.
 			if msg.String() == "enter" {
 				text := strings.TrimSpace(m.input.Value())
 				if text != "" {
 					m.pushHistory(text)
 					m.input.Reset()
-					if m.steerActiveRun(text) {
+					if content, isFollowUp := parseFollowUpCommand(text); isFollowUp {
+						if content == "" {
+							m.messages = append(m.messages, displayMsg{role: "error", content: "Usage: /follow-up <text> — queue a prompt to run after the current turn."})
+						} else if queued, legacy := m.queueFollowUpText(content); queued {
+							m.messages = append(m.messages, displayMsg{role: "system", content: followUpStatusMessage(content, legacy)})
+						}
+					} else if m.steerActiveRun(text) {
 						m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("%s Steering active run: %s", icons.Bolt(), text)})
 					} else {
 						m.enqueueMessage(text)
