@@ -26,14 +26,32 @@ import (
 //	(func_literal parameters: (parameter_list (parameter_declaration name: (identifier) @p)) @params) @lit
 //	(binary_expression left: (identifier) @l right: (identifier) @r) @bin
 //	(expression_statement (call_expression function: (identifier) @callee) @call) @stmt
+//	(if_statement initializer: (short_var_declaration) @init condition: (binary_expression) @c consequence: (block) @cons alternative: (block) @alt) @if
+//	(for_statement (for_clause initializer: (short_var_declaration) @i condition: (binary_expression) @c update: (inc_statement (identifier) @n) @u) @clause body: (block) @b) @for
+//	(for_statement (range_clause left: (expression_list (identifier) @k) @l right: (identifier) @xs) @rc body: (block) @b) @for
+//	(expression_switch_statement initializer: (short_var_declaration) @i value: (identifier) @v (expression_case value: (expression_list (int_literal) @x) @l) @c (default_case) @d) @sw
+//	(type_switch_statement alias: (expression_list (identifier) @a) @al value: (identifier) @v (type_case type: (type_identifier) @t) @c) @sw
+//	(select_statement (communication_case communication: (receive_statement left: (expression_list (identifier) @x) @l right: (unary_expression) @r) @comm) @cc (communication_case communication: (send_statement channel: (identifier) @ch value: (int_literal) @v) @s) @sc (default_case) @d) @sel
 //
-// Field names follow the tree-sitter-go grammar (verified against the
-// vendored node-types.json), including the list-node shapes:
+// Field names follow the tree-sitter-go grammar as linked into cgo builds
+// (the bundled smacker/go-tree-sitter golang grammar, verified empirically
+// against its parse trees — not the newer v0.25 node-types.json, which
+// diverges on statement_list case bodies; see
+// docs/plans/top20-improve3-batch-a.md), including the list-node shapes:
 // assignments and spec values carry expression_list fields in tree-sitter,
 // so the canonical spellings above use (expression_list ...). The pure-Go
 // matcher also accepts the individual elements directly under those fields
 // (e.g. left: (identifier) @x) as a convenience; the tree-sitter spelling
-// is the one that behaves identically in cgo builds.
+// is the one that behaves identically in cgo builds. The same convenience
+// applies to for_statement: the grammar carries initializer/condition/
+// update on the for_clause child (there are no init/post fields anywhere
+// in the grammar), but this dialect also resolves them flattened onto
+// (for_statement ...) reaching the same go/ast Init/Cond/Post slots; cgo
+// builds reject those field spellings at compile time. Control-flow node
+// names are the bundled grammar's: expression_switch_statement (not
+// switch_statement), expression_case/type_case/default_case (not
+// case_clause), range_clause under for_statement (not range_statement),
+// and case bodies are direct statement children (no statement_list node).
 //
 // Anything outside the supported node/field tables below is a compile-time
 // error (before any file is walked), never a silent empty result. Constructs
@@ -221,59 +239,77 @@ func describeQueryToken(t queryToken) string {
 // supportedGoQueryNodes is the pure-Go dialect's node-type whitelist. Every
 // entry maps to exactly one go/ast node kind (see nodeKindMatches).
 var supportedGoQueryNodes = map[string]bool{
-	"function_declaration":       true, // *ast.FuncDecl with no receiver
-	"method_declaration":         true, // *ast.FuncDecl with a receiver
-	"type_declaration":           true, // *ast.GenDecl (token.TYPE)
-	"type_spec":                  true, // *ast.TypeSpec
-	"import_declaration":         true, // *ast.GenDecl (token.IMPORT)
-	"import_spec":                true, // *ast.ImportSpec
-	"import_spec_list":           true, // synthetic list over a grouped import declaration's specs
-	"var_declaration":            true, // *ast.GenDecl (token.VAR)
-	"const_declaration":          true, // *ast.GenDecl (token.CONST)
-	"var_spec":                   true, // *ast.ValueSpec whose parent declaration is VAR (not value_spec — no such tree-sitter-go node)
-	"var_spec_list":              true, // synthetic list over a grouped var declaration's specs
-	"const_spec":                 true, // *ast.ValueSpec whose parent declaration is CONST
-	"assignment_statement":       true, // *ast.AssignStmt with operator other than :=
-	"short_var_declaration":      true, // *ast.AssignStmt with :=
-	"composite_literal":          true, // *ast.CompositeLit
-	"literal_value":              true, // synthetic list over a composite literal's elements
-	"literal_element":            true, // synthetic wrapper over one non-keyed composite element
-	"keyed_element":              true, // *ast.KeyValueExpr inside a composite literal
-	"func_literal":               true, // *ast.FuncLit
-	"expression_list":            true, // synthetic list over an assignment/spec/return expression slice
-	"argument_list":              true, // synthetic list over a call's arguments
-	"expression_statement":       true, // *ast.ExprStmt
-	"binary_expression":          true, // *ast.BinaryExpr
-	"unary_expression":           true, // *ast.UnaryExpr
-	"index_expression":           true, // *ast.IndexExpr / *ast.IndexListExpr
-	"slice_expression":           true, // *ast.SliceExpr
-	"type_assertion_expression":  true, // *ast.TypeAssertExpr
-	"parenthesized_expression":   true, // *ast.ParenExpr
-	"return_statement":           true, // *ast.ReturnStmt
-	"defer_statement":            true, // *ast.DeferStmt
-	"go_statement":               true, // *ast.GoStmt
-	"block":                      true, // *ast.BlockStmt
-	"call_expression":            true, // *ast.CallExpr
-	"selector_expression":        true, // *ast.SelectorExpr
-	"struct_type":                true, // *ast.StructType
-	"interface_type":             true, // *ast.InterfaceType
-	"field_declaration":          true, // *ast.Field inside a struct/interface
-	"field_declaration_list":     true, // *ast.FieldList (struct/interface fields)
-	"parameter_declaration":      true, // *ast.Field in a FuncType parameter list
-	"parameter_list":             true, // *ast.FieldList (FuncType params)
-	"identifier":                 true, // *ast.Ident
-	"type_identifier":            true, // *ast.Ident in a type position
-	"field_identifier":           true, // *ast.Ident (selector field / struct field name)
-	"string_literal":             true, // *ast.BasicLit (token.STRING); legacy alias for either string form
-	"interpreted_string_literal": true, // *ast.BasicLit (token.STRING with "..." quotes)
-	"raw_string_literal":         true, // *ast.BasicLit (token.STRING with backquotes)
-	"int_literal":                true, // *ast.BasicLit (token.INT)
-	"float_literal":              true, // *ast.BasicLit (token.FLOAT)
-	"rune_literal":               true, // *ast.BasicLit (token.CHAR)
-	"true":                       true, // *ast.Ident named true
-	"false":                      true, // *ast.Ident named false
-	"nil":                        true, // *ast.Ident named nil
-	"iota":                       true, // *ast.Ident named iota
+	"function_declaration":        true, // *ast.FuncDecl with no receiver
+	"method_declaration":          true, // *ast.FuncDecl with a receiver
+	"type_declaration":            true, // *ast.GenDecl (token.TYPE)
+	"type_spec":                   true, // *ast.TypeSpec
+	"import_declaration":          true, // *ast.GenDecl (token.IMPORT)
+	"import_spec":                 true, // *ast.ImportSpec
+	"import_spec_list":            true, // synthetic list over a grouped import declaration's specs
+	"var_declaration":             true, // *ast.GenDecl (token.VAR)
+	"const_declaration":           true, // *ast.GenDecl (token.CONST)
+	"var_spec":                    true, // *ast.ValueSpec whose parent declaration is VAR (not value_spec — no such tree-sitter-go node)
+	"var_spec_list":               true, // synthetic list over a grouped var declaration's specs
+	"const_spec":                  true, // *ast.ValueSpec whose parent declaration is CONST
+	"assignment_statement":        true, // *ast.AssignStmt with operator other than :=
+	"short_var_declaration":       true, // *ast.AssignStmt with :=
+	"composite_literal":           true, // *ast.CompositeLit
+	"literal_value":               true, // synthetic list over a composite literal's elements
+	"literal_element":             true, // synthetic wrapper over one non-keyed composite element
+	"keyed_element":               true, // *ast.KeyValueExpr inside a composite literal
+	"func_literal":                true, // *ast.FuncLit
+	"expression_list":             true, // synthetic list over an assignment/spec/return expression slice
+	"argument_list":               true, // synthetic list over a call's arguments
+	"expression_statement":        true, // *ast.ExprStmt
+	"binary_expression":           true, // *ast.BinaryExpr
+	"unary_expression":            true, // *ast.UnaryExpr
+	"index_expression":            true, // *ast.IndexExpr / *ast.IndexListExpr
+	"slice_expression":            true, // *ast.SliceExpr
+	"type_assertion_expression":   true, // *ast.TypeAssertExpr
+	"parenthesized_expression":    true, // *ast.ParenExpr
+	"return_statement":            true, // *ast.ReturnStmt
+	"defer_statement":             true, // *ast.DeferStmt
+	"go_statement":                true, // *ast.GoStmt
+	"if_statement":                true, // *ast.IfStmt
+	"for_statement":               true, // *ast.ForStmt, or *ast.RangeStmt (range form)
+	"for_clause":                  true, // synthetic clause node over a clause-form *ast.ForStmt (Init/Post present)
+	"range_clause":                true, // synthetic clause node over a *ast.RangeStmt
+	"expression_switch_statement": true, // *ast.SwitchStmt (bundled grammar has no switch_statement node)
+	"expression_case":             true, // *ast.CaseClause with a value list, under expression_switch_statement
+	"type_switch_statement":       true, // *ast.TypeSwitchStmt
+	"type_case":                   true, // *ast.CaseClause with a type list, under type_switch_statement
+	"default_case":                true, // *ast.CaseClause with nil List, or *ast.CommClause with nil Comm
+	"select_statement":            true, // *ast.SelectStmt
+	"communication_case":          true, // *ast.CommClause with a communication statement
+	"send_statement":              true, // *ast.SendStmt
+	"receive_statement":           true, // synthetic wrapper over a select receive (AssignStmt/ExprStmt of a <- unary)
+	"inc_statement":               true, // *ast.IncDecStmt token.INC
+	"dec_statement":               true, // *ast.IncDecStmt token.DEC
+	"break_statement":             true, // *ast.BranchStmt token.BREAK
+	"continue_statement":          true, // *ast.BranchStmt token.CONTINUE
+	"fallthrough_statement":       true, // *ast.BranchStmt token.FALLTHROUGH
+	"block":                       true, // *ast.BlockStmt
+	"call_expression":             true, // *ast.CallExpr
+	"selector_expression":         true, // *ast.SelectorExpr
+	"struct_type":                 true, // *ast.StructType
+	"interface_type":              true, // *ast.InterfaceType
+	"field_declaration":           true, // *ast.Field inside a struct/interface
+	"field_declaration_list":      true, // *ast.FieldList (struct/interface fields)
+	"parameter_declaration":       true, // *ast.Field in a FuncType parameter list
+	"parameter_list":              true, // *ast.FieldList (FuncType params)
+	"identifier":                  true, // *ast.Ident
+	"type_identifier":             true, // *ast.Ident in a type position
+	"field_identifier":            true, // *ast.Ident (selector field / struct field name)
+	"string_literal":              true, // *ast.BasicLit (token.STRING); legacy alias for either string form
+	"interpreted_string_literal":  true, // *ast.BasicLit (token.STRING with "..." quotes)
+	"raw_string_literal":          true, // *ast.BasicLit (token.STRING with backquotes)
+	"int_literal":                 true, // *ast.BasicLit (token.INT)
+	"float_literal":               true, // *ast.BasicLit (token.FLOAT)
+	"rune_literal":                true, // *ast.BasicLit (token.CHAR)
+	"true":                        true, // *ast.Ident named true
+	"false":                       true, // *ast.Ident named false
+	"nil":                         true, // *ast.Ident named nil
+	"iota":                        true, // *ast.Ident named iota
 }
 
 // knownNonGoQueryNodes are node types from the python/typescript grammars the
@@ -308,8 +344,10 @@ var knownNonGoQueryNodes = map[string]bool{
 // supportedGoQueryFields whitelists field: constraints per node type. A field
 // not listed here is a compile-time error rather than a silent non-match:
 // go/ast either has no such position, or this dialect does not expose it.
-// Field names are the tree-sitter-go grammar's (verified against the
-// vendored node-types.json). Anonymous-token fields exist in the grammar
+// Field names are the bundled tree-sitter-go grammar's (verified against
+// the vendored node-types.json and, for control-flow nodes, empirically
+// against the bundled grammar's parse trees). Anonymous-token fields
+// exist in the grammar
 // (assignment/binary `operator`) but are deliberately absent here: this
 // dialect rejects quoted/anonymous tokens, so `operator:` is an honest
 // compile-time error naming the supported fields, never a silent non-match.
@@ -335,6 +373,20 @@ var supportedGoQueryFields = map[string]map[string]bool{
 	"selector_expression":       {"operand": true, "field": true},
 	"field_declaration":         {"name": true, "type": true},
 	"parameter_declaration":     {"name": true, "type": true},
+	"if_statement":              {"initializer": true, "condition": true, "consequence": true, "alternative": true},
+	// Grammar puts initializer/condition/update on the for_clause child;
+	// the flattened spellings on for_statement are a documented pure-Go
+	// convenience (cgo rejects them), like keyed_element key:/value:.
+	"for_statement":               {"body": true, "initializer": true, "condition": true, "update": true},
+	"for_clause":                  {"initializer": true, "condition": true, "update": true},
+	"range_clause":                {"left": true, "right": true},
+	"expression_switch_statement": {"initializer": true, "value": true},
+	"expression_case":             {"value": true},
+	"type_switch_statement":       {"initializer": true, "alias": true, "value": true},
+	"type_case":                   {"type": true},
+	"communication_case":          {"communication": true},
+	"send_statement":              {"channel": true, "value": true},
+	"receive_statement":           {"left": true, "right": true},
 }
 
 // compileGoQuery parses and validates pattern for the pure-Go Go dialect.
@@ -362,7 +414,7 @@ func validateGoQueryNode(node *queryNode, language string) error {
 		return fmt.Errorf("invalid pattern for go: node type %q is not a Go node (python/typescript/tsx patterns require a cgo build)", node.Type)
 	}
 	if !supportedGoQueryNodes[node.Type] {
-		return fmt.Errorf("invalid pattern for go: unsupported node type %q in pure-Go structural search (supported: assignment_statement, binary_expression, block, call_expression, composite_literal, const_declaration, const_spec, defer_statement, expression_list, expression_statement, field_declaration, func_literal, function_declaration, go_statement, import_declaration, import_spec, index_expression, interface_type, method_declaration, parameter_declaration, parenthesized_expression, return_statement, selector_expression, short_var_declaration, slice_expression, string_literal/interpreted_string_literal/raw_string_literal, struct_type, type_assertion_expression, type_declaration, type_spec, unary_expression, var_declaration, var_spec, and identifier/type_identifier/field_identifier plus the literal/list helper types; note tree-sitter-go calls assignment targets var_spec/const_spec (there is no value_spec node); use a cgo build for the full tree-sitter Go grammar)", node.Type)
+		return fmt.Errorf("invalid pattern for go: unsupported node type %q in pure-Go structural search (supported: assignment_statement, binary_expression, block, break_statement, call_expression, communication_case, composite_literal, const_declaration, const_spec, continue_statement, dec_statement, default_case, defer_statement, expression_case, expression_list, expression_statement, expression_switch_statement, fallthrough_statement, field_declaration, for_clause, for_statement, func_literal, function_declaration, go_statement, if_statement, import_declaration, import_spec, inc_statement, index_expression, interface_type, method_declaration, parameter_declaration, parenthesized_expression, range_clause, receive_statement, return_statement, select_statement, selector_expression, send_statement, short_var_declaration, slice_expression, string_literal/interpreted_string_literal/raw_string_literal, struct_type, type_assertion_expression, type_case, type_declaration, type_spec, type_switch_statement, unary_expression, var_declaration, var_spec, and identifier/type_identifier/field_identifier plus the literal/list helper types; note the bundled tree-sitter-go grammar names the switch forms expression_switch_statement/expression_case/type_case/default_case and the range form range_clause under for_statement (there are no switch_statement/range_statement/case_clause/statement_list nodes), and calls spec targets var_spec/const_spec (there is no value_spec node); use a cgo build for the full tree-sitter Go grammar)", node.Type)
 	}
 	allowed := supportedGoQueryFields[node.Type]
 	for _, field := range node.Fields {

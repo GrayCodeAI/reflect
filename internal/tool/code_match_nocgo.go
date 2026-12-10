@@ -47,19 +47,23 @@ type captureInstance struct {
 	node ast.Node
 }
 
-// syntheticListNode stands in for a tree-sitter list node go/ast does not
-// have as a node type: expression_list / argument_list (flat []ast.Expr
+// syntheticListNode stands in for a tree-sitter node go/ast does not have
+// as a node type: expression_list / argument_list (flat []ast.Expr
 // slices), literal_value / literal_element (composite literal elements),
-// and import_spec_list / var_spec_list (grouped declaration specs). It
-// carries the span of the underlying tokens so capture/snippet positions
-// behave like the real node. It must never be handed to ast.Inspect /
-// ast.Walk (unknown node types panic there); childCandidates handles
-// synthetic parents explicitly before the descendant fallback.
+// import_spec_list / var_spec_list (grouped declaration specs), and the
+// control-flow wrappers for_clause / range_clause / receive_statement
+// (sub-spans of a *ast.ForStmt / *ast.RangeStmt / select receive, kept in
+// src for field resolution). It carries the span of the underlying tokens
+// so capture/snippet positions behave like the real node. It must never
+// be handed to ast.Inspect / ast.Walk (unknown node types panic there);
+// childCandidates handles synthetic parents explicitly before the
+// descendant fallback.
 type syntheticListNode struct {
 	kind  string
 	pos   token.Pos
 	end   token.Pos
 	elems []ast.Node
+	src   ast.Node // clause/receive source statement for field resolution; nil for plain lists
 }
 
 func (n *syntheticListNode) Pos() token.Pos { return n.pos }
@@ -110,6 +114,155 @@ func specListNode(kind string, specs []ast.Spec, pos, end token.Pos) *syntheticL
 		elems = append(elems, s)
 	}
 	return &syntheticListNode{kind: kind, pos: pos, end: end, elems: elems}
+}
+
+// --- control-flow helpers (improve3 batch A) ---
+//
+// Bundled-grammar shapes (verified empirically against parse trees):
+// if_statement carries initializer/condition/consequence/alternative;
+// for_statement carries a for_clause or range_clause child plus body
+// (a bare condition is an unfielded child); expression_switch_statement
+// carries initializer/value plus expression_case/default_case children;
+// type_switch_statement carries initializer/alias/value plus
+// type_case/default_case children; select_statement carries
+// communication_case/default_case children directly (no body block).
+// go/ast flattens these differently (ForStmt Init/Cond/Post, RangeStmt,
+// SwitchStmt Body of CaseClauses, CommClause), hence the wrappers below.
+
+// forClauseForm reports whether fs uses the semicolon clause form
+// (init and/or post present) as opposed to the bare-condition or
+// infinite form. go/ast cannot distinguish `for ;cond; {}` (empty init/
+// post) from `for cond {}` — both have nil Init/Post — so the empty
+// clause form is treated as bare-condition here (one known divergence:
+// a for_clause pattern misses `for ;cond; {}` in pure-Go builds).
+func forClauseForm(fs *ast.ForStmt) bool { return fs.Init != nil || fs.Post != nil }
+
+// forClauseNode wraps a clause-form ForStmt as a for_clause synthetic
+// spanning only the clause (init;cond;post), with the present parts as
+// unfielded-child elements in source order.
+func forClauseNode(fs *ast.ForStmt) *syntheticListNode {
+	var elems []ast.Node
+	var pos, end token.Pos
+	add := func(n ast.Node) {
+		if n == nil {
+			return
+		}
+		if !pos.IsValid() {
+			pos = n.Pos()
+		}
+		end = n.End()
+		elems = append(elems, n)
+	}
+	add(fs.Init)
+	add(fs.Cond)
+	add(fs.Post)
+	return &syntheticListNode{kind: "for_clause", pos: pos, end: end, elems: elems, src: fs}
+}
+
+// rangeLeftExprs is the non-nil key/value expressions of a range clause
+// (the grammar's left expression_list; empty for `for range xs`).
+func rangeLeftExprs(rs *ast.RangeStmt) []ast.Expr {
+	var out []ast.Expr
+	if rs.Key != nil {
+		out = append(out, rs.Key)
+	}
+	if rs.Value != nil {
+		out = append(out, rs.Value)
+	}
+	return out
+}
+
+// rangeClauseNode wraps a RangeStmt as a range_clause synthetic spanning
+// "left := range expr" (without the body block). Elements are the left
+// expression_list (when present) and the right expression.
+func rangeClauseNode(rs *ast.RangeStmt) *syntheticListNode {
+	pos := rs.X.Pos()
+	if rs.Key != nil {
+		pos = rs.Key.Pos()
+	} else if rs.Value != nil {
+		pos = rs.Value.Pos()
+	} else if rs.Range.IsValid() {
+		pos = rs.Range
+	}
+	elems := []ast.Node{}
+	if l := exprListNode("expression_list", rangeLeftExprs(rs)); l != nil {
+		elems = append(elems, l)
+	}
+	if rs.X != nil {
+		elems = append(elems, rs.X)
+	}
+	return &syntheticListNode{kind: "range_clause", pos: pos, end: rs.X.End(), elems: elems, src: rs}
+}
+
+// recvParts decomposes a select communication statement into the grammar's
+// receive_statement shape: for `case x, ok := <-ch` / `case x = <-ch` the
+// left targets are the assignment LHS and the right is the <- unary
+// expression; for `case <-ch` there is no left. ok=false for send
+// statements and anything else.
+func recvParts(comm ast.Stmt) (recv ast.Expr, left []ast.Expr, ok bool) {
+	arrow := func(e ast.Expr) bool {
+		u, isUnary := e.(*ast.UnaryExpr)
+		return isUnary && u.Op == token.ARROW
+	}
+	switch c := comm.(type) {
+	case *ast.ExprStmt:
+		if arrow(c.X) {
+			return c.X, nil, true
+		}
+	case *ast.AssignStmt:
+		if len(c.Rhs) == 1 && arrow(c.Rhs[0]) {
+			return c.Rhs[0], c.Lhs, true
+		}
+	}
+	return nil, nil, false
+}
+
+// receiveNode wraps a receive communication statement as a
+// receive_statement synthetic (left/right fields resolve via src).
+func receiveNode(comm ast.Stmt) *syntheticListNode {
+	recv, left, _ := recvParts(comm)
+	elems := []ast.Node{}
+	if l := exprListNode("expression_list", left); l != nil {
+		elems = append(elems, l)
+	}
+	if recv != nil {
+		elems = append(elems, recv)
+	}
+	return &syntheticListNode{kind: "receive_statement", pos: comm.Pos(), end: comm.End(), elems: elems, src: comm}
+}
+
+// commNode resolves a communication_case's communication child: the
+// *ast.SendStmt itself for sends, a receive_statement wrapper for
+// receives, the raw statement otherwise.
+func commNode(comm ast.Stmt) ast.Node {
+	if _, isSend := comm.(*ast.SendStmt); isSend {
+		return comm
+	}
+	if _, _, ok := recvParts(comm); ok {
+		return receiveNode(comm)
+	}
+	return comm
+}
+
+// typeSwitchParts decomposes a type-switch guard into the grammar's
+// value (the asserted operand expression) and alias (the LHS names for
+// `t := v.(type)` / `t = v.(type)`; nil for the bare `v.(type)` form).
+func typeSwitchParts(ts *ast.TypeSwitchStmt) (value ast.Expr, alias []ast.Expr) {
+	operand := func(e ast.Expr) ast.Expr {
+		if ta, ok := e.(*ast.TypeAssertExpr); ok {
+			return ta.X
+		}
+		return nil
+	}
+	switch a := ts.Assign.(type) {
+	case *ast.ExprStmt:
+		return operand(a.X), nil
+	case *ast.AssignStmt:
+		if len(a.Rhs) == 1 {
+			return operand(a.Rhs[0]), a.Lhs
+		}
+	}
+	return nil, nil
 }
 
 // funcResultTargets resolves a grammar `result` field: a parameter_list
@@ -213,6 +366,62 @@ func nodeKindMatches(qtype string, node ast.Node) bool {
 	case "block":
 		_, ok := node.(*ast.BlockStmt)
 		return ok
+	case "if_statement":
+		_, ok := node.(*ast.IfStmt)
+		return ok
+	case "for_statement":
+		switch node.(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			return true
+		}
+		return false
+	case "for_clause", "range_clause", "receive_statement":
+		syn, ok := node.(*syntheticListNode)
+		return ok && syn.kind == qtype
+	case "expression_switch_statement":
+		_, ok := node.(*ast.SwitchStmt)
+		return ok
+	case "type_switch_statement":
+		_, ok := node.(*ast.TypeSwitchStmt)
+		return ok
+	case "expression_case", "type_case":
+		// Both are *ast.CaseClause in go/ast; the expression/type
+		// distinction is enforced positionally (candidateNodes /
+		// childCandidates by parent switch), not here.
+		_, ok := node.(*ast.CaseClause)
+		return ok
+	case "default_case":
+		switch c := node.(type) {
+		case *ast.CaseClause:
+			return c.List == nil
+		case *ast.CommClause:
+			return c.Comm == nil
+		}
+		return false
+	case "select_statement":
+		_, ok := node.(*ast.SelectStmt)
+		return ok
+	case "communication_case":
+		c, ok := node.(*ast.CommClause)
+		return ok && c.Comm != nil
+	case "send_statement":
+		_, ok := node.(*ast.SendStmt)
+		return ok
+	case "inc_statement":
+		st, ok := node.(*ast.IncDecStmt)
+		return ok && st.Tok == token.INC
+	case "dec_statement":
+		st, ok := node.(*ast.IncDecStmt)
+		return ok && st.Tok == token.DEC
+	case "break_statement":
+		st, ok := node.(*ast.BranchStmt)
+		return ok && st.Tok == token.BREAK
+	case "continue_statement":
+		st, ok := node.(*ast.BranchStmt)
+		return ok && st.Tok == token.CONTINUE
+	case "fallthrough_statement":
+		st, ok := node.(*ast.BranchStmt)
+		return ok && st.Tok == token.FALLTHROUGH
 	case "expression_list", "argument_list", "literal_value", "literal_element", "import_spec_list", "var_spec_list":
 		syn, ok := node.(*syntheticListNode)
 		return ok && syn.kind == qtype
@@ -458,6 +667,62 @@ func candidateNodes(qtype string, file *ast.File) []ast.Node {
 			for _, e := range lit.Elts {
 				if _, keyed := e.(*ast.KeyValueExpr); !keyed {
 					out = append(out, literalElementNode(e))
+				}
+			}
+			return true
+		})
+		return out
+	case "for_clause":
+		ast.Inspect(file, func(n ast.Node) bool {
+			if fs, ok := n.(*ast.ForStmt); ok && forClauseForm(fs) {
+				out = append(out, forClauseNode(fs))
+			}
+			return true
+		})
+		return out
+	case "range_clause":
+		ast.Inspect(file, func(n ast.Node) bool {
+			if rs, ok := n.(*ast.RangeStmt); ok {
+				out = append(out, rangeClauseNode(rs))
+			}
+			return true
+		})
+		return out
+	case "receive_statement":
+		ast.Inspect(file, func(n ast.Node) bool {
+			if c, ok := n.(*ast.CommClause); ok && c.Comm != nil {
+				if _, _, isRecv := recvParts(c.Comm); isRecv {
+					out = append(out, receiveNode(c.Comm))
+				}
+			}
+			return true
+		})
+		return out
+	case "expression_case", "type_case":
+		// CaseClause.List holds value expressions under a SwitchStmt
+		// and type expressions under a TypeSwitchStmt.
+		var wantTypeSwitch bool
+		if qtype == "type_case" {
+			wantTypeSwitch = true
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			var body *ast.BlockStmt
+			switch s := n.(type) {
+			case *ast.SwitchStmt:
+				if !wantTypeSwitch {
+					body = s.Body
+				}
+			case *ast.TypeSwitchStmt:
+				if wantTypeSwitch {
+					body = s.Body
+				}
+			}
+			if body == nil {
+				return true
+			}
+			for _, stmt := range body.List {
+				if c, ok := stmt.(*ast.CaseClause); ok && c.List != nil {
+					out = append(out, c)
 				}
 			}
 			return true
@@ -737,6 +1002,185 @@ func fieldTargets(qtype string, node ast.Node, field string) []ast.Node {
 		case "type":
 			return []ast.Node{f.Type}
 		}
+	case "if_statement":
+		st, ok := node.(*ast.IfStmt)
+		if !ok {
+			return nil
+		}
+		switch field {
+		case "initializer":
+			if st.Init != nil {
+				return []ast.Node{st.Init}
+			}
+		case "condition":
+			return []ast.Node{st.Cond}
+		case "consequence":
+			return []ast.Node{st.Body}
+		case "alternative":
+			if st.Else != nil {
+				return []ast.Node{st.Else}
+			}
+		}
+		return nil
+	case "for_statement":
+		// Grammar field: body. initializer/condition/update are the
+		// documented pure-Go flattened convenience (grammar: for_clause
+		// fields; cgo rejects them here) resolved from the same slots.
+		switch st := node.(type) {
+		case *ast.ForStmt:
+			switch field {
+			case "body":
+				return []ast.Node{st.Body}
+			case "initializer":
+				if st.Init != nil {
+					return []ast.Node{st.Init}
+				}
+			case "condition":
+				if st.Cond != nil {
+					return []ast.Node{st.Cond}
+				}
+			case "update":
+				if st.Post != nil {
+					return []ast.Node{st.Post}
+				}
+			}
+		case *ast.RangeStmt:
+			if field == "body" {
+				return []ast.Node{st.Body}
+			}
+		}
+		return nil
+	case "for_clause":
+		syn, ok := node.(*syntheticListNode)
+		if !ok {
+			return nil
+		}
+		st, ok := syn.src.(*ast.ForStmt)
+		if !ok {
+			return nil
+		}
+		switch field {
+		case "initializer":
+			if st.Init != nil {
+				return []ast.Node{st.Init}
+			}
+		case "condition":
+			if st.Cond != nil {
+				return []ast.Node{st.Cond}
+			}
+		case "update":
+			if st.Post != nil {
+				return []ast.Node{st.Post}
+			}
+		}
+		return nil
+	case "range_clause":
+		syn, ok := node.(*syntheticListNode)
+		if !ok {
+			return nil
+		}
+		st, ok := syn.src.(*ast.RangeStmt)
+		if !ok {
+			return nil
+		}
+		switch field {
+		case "left":
+			return exprFieldTargets("expression_list", rangeLeftExprs(st))
+		case "right":
+			if st.X != nil {
+				return []ast.Node{st.X}
+			}
+		}
+		return nil
+	case "expression_switch_statement":
+		st, ok := node.(*ast.SwitchStmt)
+		if !ok {
+			return nil
+		}
+		switch field {
+		case "initializer":
+			if st.Init != nil {
+				return []ast.Node{st.Init}
+			}
+		case "value":
+			if st.Tag != nil {
+				return []ast.Node{st.Tag}
+			}
+		}
+		return nil
+	case "expression_case":
+		c, ok := node.(*ast.CaseClause)
+		if !ok || field != "value" {
+			return nil
+		}
+		return exprFieldTargets("expression_list", c.List)
+	case "type_switch_statement":
+		st, ok := node.(*ast.TypeSwitchStmt)
+		if !ok {
+			return nil
+		}
+		switch field {
+		case "initializer":
+			if st.Init != nil {
+				return []ast.Node{st.Init}
+			}
+		case "alias":
+			_, alias := typeSwitchParts(st)
+			return exprFieldTargets("expression_list", alias)
+		case "value":
+			if v, _ := typeSwitchParts(st); v != nil {
+				return []ast.Node{v}
+			}
+		}
+		return nil
+	case "type_case":
+		c, ok := node.(*ast.CaseClause)
+		if !ok || field != "type" {
+			return nil
+		}
+		out := make([]ast.Node, 0, len(c.List))
+		for _, t := range c.List {
+			out = append(out, t)
+		}
+		return out
+	case "communication_case":
+		c, ok := node.(*ast.CommClause)
+		if !ok || field != "communication" || c.Comm == nil {
+			return nil
+		}
+		return []ast.Node{commNode(c.Comm)}
+	case "send_statement":
+		st, ok := node.(*ast.SendStmt)
+		if !ok {
+			return nil
+		}
+		switch field {
+		case "channel":
+			return []ast.Node{st.Chan}
+		case "value":
+			return []ast.Node{st.Value}
+		}
+		return nil
+	case "receive_statement":
+		syn, ok := node.(*syntheticListNode)
+		if !ok {
+			return nil
+		}
+		comm, ok := syn.src.(ast.Stmt)
+		if !ok {
+			return nil
+		}
+		recv, left, isRecv := recvParts(comm)
+		if !isRecv {
+			return nil
+		}
+		switch field {
+		case "left":
+			return exprFieldTargets("expression_list", left)
+		case "right":
+			return []ast.Node{recv}
+		}
+		return nil
 	}
 	return nil
 }
@@ -749,7 +1193,7 @@ func fieldTargets(qtype string, node ast.Node, field string) []ast.Node {
 // (type_spec ...)) and similar nestings working across go/ast's flatter tree.
 func childCandidates(parentType string, node ast.Node, child *queryNode) []ast.Node {
 	switch parentType {
-	case "expression_list", "argument_list", "import_spec_list", "var_spec_list", "literal_element":
+	case "expression_list", "argument_list", "import_spec_list", "var_spec_list", "literal_element", "for_clause", "range_clause", "receive_statement":
 		// Synthetic parents are handled here, before the ast.Inspect
 		// descendant fallback (which cannot walk synthetic nodes).
 		syn, ok := node.(*syntheticListNode)
@@ -918,6 +1362,132 @@ func childCandidates(parentType string, node ast.Node, child *queryNode) []ast.N
 			out = append(out, f)
 		}
 		return out
+	case "if_statement":
+		st, ok := node.(*ast.IfStmt)
+		if !ok {
+			return nil
+		}
+		var out []ast.Node
+		if st.Init != nil {
+			out = append(out, st.Init)
+		}
+		out = append(out, st.Cond, st.Body)
+		if st.Else != nil {
+			out = append(out, st.Else)
+		}
+		return out
+	case "for_statement":
+		switch st := node.(type) {
+		case *ast.ForStmt:
+			if forClauseForm(st) {
+				return []ast.Node{forClauseNode(st), st.Body}
+			}
+			var out []ast.Node
+			if st.Cond != nil {
+				out = append(out, st.Cond)
+			}
+			out = append(out, st.Body)
+			return out
+		case *ast.RangeStmt:
+			return []ast.Node{rangeClauseNode(st), st.Body}
+		}
+		return nil
+	case "expression_switch_statement":
+		st, ok := node.(*ast.SwitchStmt)
+		if !ok || st.Body == nil {
+			return nil
+		}
+		if child.Type == "type_case" || child.Type == "communication_case" {
+			return nil
+		}
+		out := make([]ast.Node, 0, len(st.Body.List))
+		for _, stmt := range st.Body.List {
+			out = append(out, stmt)
+		}
+		return out
+	case "type_switch_statement":
+		st, ok := node.(*ast.TypeSwitchStmt)
+		if !ok || st.Body == nil {
+			return nil
+		}
+		if child.Type == "expression_case" || child.Type == "communication_case" {
+			return nil
+		}
+		out := make([]ast.Node, 0, len(st.Body.List))
+		for _, stmt := range st.Body.List {
+			out = append(out, stmt)
+		}
+		return out
+	case "select_statement":
+		st, ok := node.(*ast.SelectStmt)
+		if !ok || st.Body == nil {
+			return nil
+		}
+		if child.Type == "expression_case" || child.Type == "type_case" {
+			return nil
+		}
+		out := make([]ast.Node, 0, len(st.Body.List))
+		for _, stmt := range st.Body.List {
+			out = append(out, stmt)
+		}
+		return out
+	case "expression_case", "type_case":
+		c, ok := node.(*ast.CaseClause)
+		if !ok {
+			return nil
+		}
+		out := make([]ast.Node, 0, len(c.Body))
+		for _, stmt := range c.Body {
+			out = append(out, stmt)
+		}
+		return out
+	case "default_case":
+		switch c := node.(type) {
+		case *ast.CaseClause:
+			out := make([]ast.Node, 0, len(c.Body))
+			for _, stmt := range c.Body {
+				out = append(out, stmt)
+			}
+			return out
+		case *ast.CommClause:
+			out := make([]ast.Node, 0, len(c.Body))
+			for _, stmt := range c.Body {
+				out = append(out, stmt)
+			}
+			return out
+		}
+		return nil
+	case "communication_case":
+		c, ok := node.(*ast.CommClause)
+		if !ok {
+			return nil
+		}
+		out := []ast.Node{}
+		if c.Comm != nil {
+			out = append(out, commNode(c.Comm))
+		}
+		for _, stmt := range c.Body {
+			out = append(out, stmt)
+		}
+		return out
+	case "send_statement":
+		st, ok := node.(*ast.SendStmt)
+		if !ok {
+			return nil
+		}
+		return []ast.Node{st.Chan, st.Value}
+	case "inc_statement", "dec_statement":
+		st, ok := node.(*ast.IncDecStmt)
+		if !ok {
+			return nil
+		}
+		return []ast.Node{st.X}
+	case "break_statement", "continue_statement":
+		st, ok := node.(*ast.BranchStmt)
+		if !ok || st.Label == nil {
+			return nil
+		}
+		return []ast.Node{st.Label}
 	}
 	// Descendant fallback (excludes node itself). Synthetic nodes have no
 	// go/ast descendants to walk; their elements are the candidates.
