@@ -1,0 +1,34 @@
+{
+  "id": "count-words",
+  "prompt": "Fix CountWords in words.go. Lowercase the text, split it on runs of whitespace, and return the frequency of each word. Return an empty map (not null) for empty or whitespace-only input.",
+  "file": "words.go",
+  "source": "package main\n\nimport \"strings\"\n\nfunc CountWords(text string) map[string]int {\n\tcounts := make(map[string]int)\n\tfor _, word := range strings.Split(text, \" \") {\n\t\tcounts[word]++\n\t}\n\treturn counts\n}\n",
+  "function": "CountWords",
+  "inputs": [
+    "One two ONE\ntwo\tthree",
+    "",
+    "  a  a b ",
+    "   \n\t ",
+    "Café café CAFÉ",
+    "Map map MAP"
+  ],
+  "expected": [
+    {
+      "one": 2,
+      "three": 1,
+      "two": 2
+    },
+    {},
+    {
+      "a": 2,
+      "b": 1
+    },
+    {},
+    {
+      "café": 3
+    },
+    {
+      "map": 3
+    }
+  ]
+}

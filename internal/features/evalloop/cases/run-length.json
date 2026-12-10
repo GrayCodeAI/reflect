@@ -1,0 +1,73 @@
+{
+  "id": "run-length",
+  "prompt": "Fix RunLengthEncode in rle.go. Compress consecutive duplicate strings into runs, preserving order and case, and return each run's value and count. Return an empty slice (not null) for empty input.",
+  "file": "rle.go",
+  "source": "package main\n\ntype Run struct {\n\tValue string\n\tCount int\n}\n\nfunc RunLengthEncode(items []string) []Run {\n\tvar out []Run\n\tseen := make(map[string]int)\n\tfor _, item := range items {\n\t\tif seen[item] == 0 {\n\t\t\tout = append(out, Run{Value: item})\n\t\t}\n\t\tseen[item]++\n\t}\n\tfor i := range out {\n\t\tout[i].Count = seen[out[i].Value]\n\t}\n\treturn out\n}\n",
+  "function": "RunLengthEncode",
+  "inputs": [
+    [
+      "a",
+      "a",
+      "b",
+      "a"
+    ],
+    [],
+    [
+      "x"
+    ],
+    [
+      "",
+      "",
+      "A",
+      "a"
+    ],
+    [
+      "b",
+      "b",
+      "b"
+    ]
+  ],
+  "expected": [
+    [
+      {
+        "Value": "a",
+        "Count": 2
+      },
+      {
+        "Value": "b",
+        "Count": 1
+      },
+      {
+        "Value": "a",
+        "Count": 1
+      }
+    ],
+    [],
+    [
+      {
+        "Value": "x",
+        "Count": 1
+      }
+    ],
+    [
+      {
+        "Value": "",
+        "Count": 2
+      },
+      {
+        "Value": "A",
+        "Count": 1
+      },
+      {
+        "Value": "a",
+        "Count": 1
+      }
+    ],
+    [
+      {
+        "Value": "b",
+        "Count": 3
+      }
+    ]
+  ]
+}

@@ -48,7 +48,11 @@ func newEvalLoopCmd() *cobra.Command {
 }
 
 type evalLoopSummary struct {
-	Artifacts string           `json:"artifacts_dir"`
+	Artifacts string `json:"artifacts_dir"`
+	// Cases is the size of the loaded catalog (built-in plus any
+	// --task-file cases) before selection; Requested is the number of
+	// trials this invocation runs.
+	Cases     int              `json:"cases"`
 	Requested int              `json:"requested"`
 	Passed    int              `json:"passed"`
 	Failed    int              `json:"failed"`
@@ -71,6 +75,9 @@ func (o evalLoopOptions) run(cmd *cobra.Command) error {
 			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", c.ID, c.Prompt); err != nil {
 				return err
 			}
+		}
+		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "# %d cases\n", len(cases)); err != nil {
+			return err
 		}
 		return nil
 	}
@@ -135,7 +142,7 @@ func (o evalLoopOptions) run(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	summary := evalLoopSummary{Artifacts: dir, Requested: len(trials)}
+	summary := evalLoopSummary{Artifacts: dir, Cases: len(cases), Requested: len(trials)}
 	for _, c := range trials {
 		trialCtx, cancel := context.WithTimeout(ctx, o.timeout)
 		t, err := evalloop.RunTrial(trialCtx, client, providerID, modelID, o.prompt, c, dir, harness)

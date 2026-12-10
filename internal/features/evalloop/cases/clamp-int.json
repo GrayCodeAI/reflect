@@ -1,0 +1,53 @@
+{
+  "id": "clamp-int",
+  "prompt": "Fix ClampInt in clamp.go. Return Value clamped to the inclusive range [Min, Max]. If Min is greater than Max, return Min.",
+  "file": "clamp.go",
+  "source": "package main\n\ntype Range struct {\n\tValue int\n\tMin   int\n\tMax   int\n}\n\nfunc ClampInt(r Range) int {\n\tif r.Value < r.Min {\n\t\treturn r.Min\n\t}\n\treturn r.Value\n}\n",
+  "function": "ClampInt",
+  "inputs": [
+    {
+      "Value": 5,
+      "Min": 0,
+      "Max": 10
+    },
+    {
+      "Value": -3,
+      "Min": 0,
+      "Max": 10
+    },
+    {
+      "Value": 15,
+      "Min": 0,
+      "Max": 10
+    },
+    {
+      "Value": 0,
+      "Min": 0,
+      "Max": 0
+    },
+    {
+      "Value": 7,
+      "Min": 10,
+      "Max": 0
+    },
+    {
+      "Value": -5,
+      "Min": -10,
+      "Max": -1
+    },
+    {
+      "Value": 0,
+      "Min": -10,
+      "Max": -1
+    }
+  ],
+  "expected": [
+    5,
+    0,
+    10,
+    0,
+    10,
+    -5,
+    -1
+  ]
+}

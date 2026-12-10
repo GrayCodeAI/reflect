@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,8 +32,15 @@ func TestEvalLoopSmokeSavesGradedTrial(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &summary); err != nil {
 		t.Fatal(err)
 	}
+	catalog, err := evalloop.LoadCases(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if summary.Passed != 1 || len(summary.Trials) != 1 || summary.Requested != 1 || summary.Failed+summary.Errors != 0 {
 		t.Fatalf("unexpected summary: %+v", summary)
+	}
+	if summary.Cases != len(catalog) {
+		t.Fatalf("summary cases = %d, want catalog size %d (requested=%d)", summary.Cases, len(catalog), summary.Requested)
 	}
 	trial := summary.Trials[0]
 	if trial.Task != "normalize-label" || trial.Provider != "scripted" || trial.Status != "passed" || trial.CostUSD != 0 || !trial.TokensEstimated || trial.TaskHash == "" || trial.ReproHash == "" {
@@ -50,6 +58,37 @@ func TestEvalLoopSmokeSavesGradedTrial(t *testing.T) {
 	source, err := os.ReadFile(trial.SourcePath)
 	if err != nil || !bytes.Contains(source, []byte("ToLower")) {
 		t.Fatalf("submitted code: %q, %v", source, err)
+	}
+}
+
+func TestEvalLoopListIncludesCaseCount(t *testing.T) {
+	catalog, err := evalloop.LoadCases(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := newEvalLoopCmd()
+	cmd.SetArgs([]string{"--list"})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("list: %v\n%s", err, out.Bytes())
+	}
+	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
+	if len(lines) != len(catalog)+1 {
+		t.Fatalf("list lines = %d, want %d cases + count line:\n%s", len(lines), len(catalog), out.String())
+	}
+	if want := fmt.Sprintf("# %d cases", len(catalog)); lines[len(lines)-1] != want {
+		t.Fatalf("list count line = %q, want %q", lines[len(lines)-1], want)
+	}
+	for _, c := range catalog {
+		if !strings.Contains(out.String(), c.ID+"\t"+c.Prompt+"\n") {
+			t.Fatalf("list missing case %q:\n%s", c.ID, out.String())
+		}
+	}
+	for _, id := range []string{"clamp-int", "parse-cents", "window-sums", "count-words", "run-length"} {
+		if !strings.Contains(out.String(), id+"\t") {
+			t.Fatalf("list missing expanded case %q:\n%s", id, out.String())
+		}
 	}
 }
 

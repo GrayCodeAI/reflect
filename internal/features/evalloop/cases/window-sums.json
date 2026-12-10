@@ -1,0 +1,85 @@
+{
+  "id": "window-sums",
+  "prompt": "Fix WindowSums in windows.go. Return the sum of each contiguous window of Size values, in order. Return an empty slice (not null) when Size is nonpositive or greater than the number of values.",
+  "file": "windows.go",
+  "source": "package main\n\ntype WindowRequest struct {\n\tValues []int\n\tSize   int\n}\n\nfunc WindowSums(r WindowRequest) []int {\n\tif r.Size <= 0 || r.Size > len(r.Values) {\n\t\treturn []int{}\n\t}\n\tout := []int{}\n\tfor i := 0; i < len(r.Values)-r.Size; i++ {\n\t\tsum := 0\n\t\tfor _, v := range r.Values[i : i+r.Size] {\n\t\t\tsum += v\n\t\t}\n\t\tout = append(out, sum)\n\t}\n\treturn out\n}\n",
+  "function": "WindowSums",
+  "inputs": [
+    {
+      "Values": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "Size": 2
+    },
+    {
+      "Values": [
+        5
+      ],
+      "Size": 1
+    },
+    {
+      "Values": [],
+      "Size": 3
+    },
+    {
+      "Values": [
+        1,
+        2
+      ],
+      "Size": 0
+    },
+    {
+      "Values": [
+        1,
+        2
+      ],
+      "Size": 3
+    },
+    {
+      "Values": [
+        1,
+        2
+      ],
+      "Size": -1
+    },
+    {
+      "Values": [
+        -1,
+        2,
+        -3
+      ],
+      "Size": 3
+    },
+    {
+      "Values": [
+        2,
+        2,
+        2
+      ],
+      "Size": 3
+    }
+  ],
+  "expected": [
+    [
+      3,
+      5,
+      7
+    ],
+    [
+      5
+    ],
+    [],
+    [],
+    [],
+    [],
+    [
+      -2
+    ],
+    [
+      6
+    ]
+  ]
+}

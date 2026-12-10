@@ -1,0 +1,33 @@
+{
+  "id": "parse-cents",
+  "prompt": "Fix ParseCents in money.go. Parse a non-negative amount in dollars to integer cents, trimming surrounding whitespace. Accept forms such as \"12\", \"12.3\", \"12.34\" and \".5\". Truncate any fraction beyond two decimal places. Return 0 for empty, negative or non-numeric input.",
+  "file": "money.go",
+  "source": "package main\n\nimport (\n\t\"strconv\"\n\t\"strings\"\n)\n\nfunc ParseCents(input string) int {\n\tf, err := strconv.ParseFloat(strings.TrimSpace(input), 64)\n\tif err != nil || f < 0 {\n\t\treturn 0\n\t}\n\treturn int(f * 100)\n}\n",
+  "function": "ParseCents",
+  "inputs": [
+    "0",
+    "12",
+    "12.3",
+    "12.34",
+    " 7.05 ",
+    "1.15",
+    "",
+    "abc",
+    "-3.50",
+    "12.349",
+    ".5"
+  ],
+  "expected": [
+    0,
+    1200,
+    1230,
+    1234,
+    705,
+    115,
+    0,
+    0,
+    0,
+    1234,
+    50
+  ]
+}
