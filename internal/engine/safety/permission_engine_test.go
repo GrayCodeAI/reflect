@@ -128,6 +128,25 @@ func TestCheckTool_ApproveImplementationDeniedByUser(t *testing.T) {
 	}
 }
 
+// TestPermissionPromptFnDenyResponseDenies pins the fail-closed
+// contract the line-mode prompter relies on: PromptFn has no error
+// return, so a read error or prompt timeout in cmd/prompt_input.go
+// surfaces to the engine only as a false response — and that must
+// yield DecisionDeny, never an allow.
+func TestPermissionPromptFnDenyResponseDenies(t *testing.T) {
+	pe := NewPermissionEngine()
+	pe.Stage = SpecStageNone
+	pe.Autonomy = AutonomySupervised
+	pe.PromptFn = func(req PermissionRequest) {
+		req.Response <- false
+	}
+
+	d := pe.CheckToolDecision(context.Background(), ToolCallInfo{Name: "Write", Args: map[string]interface{}{"path": "README.md"}})
+	if d.Outcome != DecisionDeny || d.Reason != ReasonUserPrompt {
+		t.Fatalf("decision = %#v, want deny/user_prompt", d)
+	}
+}
+
 // TestCheckTool_SpecStageImplementingUsesAutonomy verifies the gate opens
 // once Stage transitions to Implementing: ordinary autonomy-tier logic
 // governs tool calls again, independent of spec stage.
