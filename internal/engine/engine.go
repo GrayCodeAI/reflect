@@ -106,6 +106,12 @@ func (s *Session) compact(ctx context.Context) {
 		return // nothing to compact
 	}
 
+	// Tombstone retention (G20): persist the dropped range verbatim when
+	// REFLECT_COMPACTION_TOMBSTONE is on, matching the smart path.
+	if CompactionTombstoneEnabled() {
+		s.persistCompactionSegment(raw[cutStart:cutEnd])
+	}
+
 	keep := make([]types.RelayMessage, 0, len(raw)-(cutEnd-cutStart)+1)
 	keep = append(keep, raw[:cutStart]...)
 	keep = append(keep, types.RelayMessage{

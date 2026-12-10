@@ -11,6 +11,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/cost"
+	"github.com/GrayCodeAI/reflect/internal/engine/streaming"
 	"github.com/GrayCodeAI/reflect/internal/engine/token"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/control"
@@ -1066,9 +1067,18 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		}
 
 		// --- STEERING: Inject user guidance between tool batches ---
+		// Typed lanes (G09): only steer-mode messages splice mid-run;
+		// follow-ups stay queued until run end. REFLECT_QUEUE_MODES=0
+		// restores the legacy drain-everything behaviour.
 		steerCount := 0
-		if s.Persistence().Steering() != nil && s.Persistence().Steering().HasPending() {
-			for _, steer := range s.Persistence().Steering().Drain() {
+		if sq := s.Persistence().Steering(); sq != nil && sq.HasPending() {
+			var steering []streaming.SteeringMessage
+			if QueueModesEnabled() {
+				steering = sq.DrainSteer()
+			} else {
+				steering = sq.Drain()
+			}
+			for _, steer := range steering {
 				s.Persistence().AppendUserJournaled(types.RelayMessage{
 					Role:    "user",
 					Content: "[User guidance during execution]: " + steer.Content,

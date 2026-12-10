@@ -166,6 +166,12 @@ type Session struct {
 	// lastCompactionSummary captures the summary text produced by the most
 	// recent LLM-based compaction pass, emitted as compaction.summary.
 	lastCompactionSummary string
+	// lastCompactionSegment records the verbatim transcript segment file
+	// (base name, e.g. segment_0003.md) persisted for the most recent
+	// compaction pass. Emitted as a tombstone pointer
+	// (CompactionPruneFact.SegmentIDs) by recordCompaction when
+	// REFLECT_COMPACTION_TOMBSTONE is enabled.
+	lastCompactionSegment string
 
 	// lastSkillCatalogDigest tracks the most recent skill catalog digest
 	// emitted into the transcript (DSH tool-skill catalog digest).

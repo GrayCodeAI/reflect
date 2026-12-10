@@ -40,6 +40,10 @@ type CompactionFact struct {
 	TokensBefore int    `json:"tokens_before,omitempty"`
 	TokensAfter  int    `json:"tokens_after,omitempty"`
 	Manual       bool   `json:"manual,omitempty"`
+	// SegmentIDs references the persisted verbatim transcript segment(s)
+	// retaining the originals this pass shadowed (tombstone pointer).
+	// Optional and additive for backward compatibility.
+	SegmentIDs []string `json:"segment_ids,omitempty"`
 }
 
 // ToolWorkflowBounds records the identity and lifecycle of a tool invocation.

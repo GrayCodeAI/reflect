@@ -64,7 +64,11 @@ type Session struct {
 	RemoteWorkspace     *WorkspaceIdentity `json:"remote_workspace,omitempty"`
 	CWD                 string             `json:"cwd,omitempty"`
 	Name                string             `json:"name,omitempty"`
-	Messages            []Message          `json:"messages"`
+	// BranchSummary is a deterministic one-line summary recorded when this
+	// session was forked/cloned from a parent (G10). Additive and
+	// omitempty: sessions written before it existed load with it empty.
+	BranchSummary string    `json:"branch_summary,omitempty"`
+	Messages      []Message `json:"messages"`
 	// Events carries the append-only event spine for version-1 sessions. Version-0
 	// sessions leave it unset and keep the byte-compatible messages-only shape.
 	Events    []eventlog.WireEvent `json:"events,omitempty"`
@@ -206,6 +210,9 @@ func writeJSONLSession(s *Session, dir string, compress bool) error {
 	if s.ParentSessionID != "" {
 		meta["parent_session_id"] = s.ParentSessionID
 		meta["parent_session"] = s.ParentSessionID
+	}
+	if s.BranchSummary != "" {
+		meta["branch_summary"] = s.BranchSummary
 	}
 	if s.DelegationDepth > 0 {
 		meta["delegation_depth"] = s.DelegationDepth
@@ -752,10 +759,17 @@ func readJSONL(r io.Reader, id string, validate bool) (*Session, error) {
 		}
 	}
 	if meta != nil {
+		// Fail loud on a future format_version (G08): the generations and
+		// eventlog paths already refuse foreign versions; the plain JSONL
+		// path must not silently misread a newer file. Missing = v0.
+		if fv, ok := meta["format_version"].(float64); ok && fv > float64(SessionFormatVersion) {
+			return nil, fmt.Errorf("session %s: unsupported format_version %d (this build reads <= %d): %w", id, int(fv), SessionFormatVersion, eventlog.ErrForeignFormatVersion)
+		}
 		s.Model = asString(meta["model"])
 		s.Provider = asString(meta["provider"])
 		s.Agent = asString(meta["agent"])
 		s.CWD = asString(meta["cwd"])
+		s.BranchSummary = asString(meta["branch_summary"])
 		if err := s.readWorkspace(meta); err != nil {
 			return nil, err
 		}

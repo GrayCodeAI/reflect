@@ -6,8 +6,32 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
+
+// RenameTitle sets a session's display title (Session.Name) without
+// changing its ID — the resume-picker rename (G10). Unlike RenameInDir
+// (an ID move, refused on the generations backend), a title rename is a
+// normal save on every backend: JSONL rewrites meta, generations appends
+// a new generation, SQLite updates the snapshot. The picker already
+// matches on Name (features/session.FilterEntries), so a renamed title
+// is searchable immediately.
+func RenameTitle(id, title string) error {
+	if err := ValidateID(id); err != nil {
+		return err
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return fmt.Errorf("session title is required")
+	}
+	s, err := Load(id)
+	if err != nil {
+		return err
+	}
+	s.Name = title
+	return Save(s)
+}
 
 // RenameInDir moves a session to a new ID in the selected persistence backend.
 func RenameInDir(dir, oldID, newID string) error {

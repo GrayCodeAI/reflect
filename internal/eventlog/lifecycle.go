@@ -43,6 +43,11 @@ type CompactionPruneFact struct {
 	ShadowedRangeEnd   uint64   `json:"shadowed_range_end,omitempty"`
 	ShadowedSeqs       []uint64 `json:"shadowed_seqs,omitempty"`
 	ShadowedTokenCount int      `json:"shadowed_token_count,omitempty"`
+	// SegmentIDs references the persisted verbatim transcript segment(s)
+	// (internal/engine/compact segment_NNNN.md names) that retain the
+	// originals this prune shadowed. Optional and additive: logs written
+	// before tombstone pointers existed omit it and still decode.
+	SegmentIDs []string `json:"segment_ids,omitempty"`
 }
 
 // CompactionEndFact records the completion of a compaction pass, matching
@@ -65,12 +70,15 @@ type CompactionEndFact struct {
 type CompactionSummaryFact struct {
 	Summary string `json:"summary,omitempty"`
 	// DSH parity fields:
-	CompactionID          string   `json:"compaction_id,omitempty"`
-	SourceCommandID       string   `json:"source_command_id,omitempty"`
-	ShadowedRangeStart    uint64   `json:"shadowed_range_start,omitempty"`
-	ShadowedRangeEnd      uint64   `json:"shadowed_range_end,omitempty"`
-	ShadowedSeqs          []uint64 `json:"shadowed_seqs,omitempty"`
-	ShadowedTokenCount    int      `json:"shadowed_token_count,omitempty"`
+	CompactionID       string   `json:"compaction_id,omitempty"`
+	SourceCommandID    string   `json:"source_command_id,omitempty"`
+	ShadowedRangeStart uint64   `json:"shadowed_range_start,omitempty"`
+	ShadowedRangeEnd   uint64   `json:"shadowed_range_end,omitempty"`
+	ShadowedSeqs       []uint64 `json:"shadowed_seqs,omitempty"`
+	ShadowedTokenCount int      `json:"shadowed_token_count,omitempty"`
+	// SegmentIDs references the persisted verbatim transcript segment(s)
+	// holding the originals this summary replaced (see CompactionPruneFact).
+	SegmentIDs            []string `json:"segment_ids,omitempty"`
 	Provider              string   `json:"provider,omitempty"`
 	Model                 string   `json:"model,omitempty"`
 	MaxTokens             *int     `json:"max_tokens,omitempty"`
