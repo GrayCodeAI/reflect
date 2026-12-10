@@ -2,12 +2,17 @@ package cmd
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
+	reflectenv "github.com/GrayCodeAI/reflect/internal/env"
+	"github.com/GrayCodeAI/reflect/internal/extensionconsent"
 	"github.com/GrayCodeAI/reflect/internal/harness/profile"
 	"github.com/GrayCodeAI/reflect/internal/plugin"
 	"github.com/GrayCodeAI/reflect/internal/tool"
@@ -15,9 +20,12 @@ import (
 
 const startupMCPToolLoadTimeout = 1500 * time.Millisecond
 
+type mcpStdioLoader func(ctx context.Context, name, command string, opts tool.MCPToolOptions, args ...string) ([]tool.Tool, error)
+type mcpRemoteLoader func(ctx context.Context, name, serverType, url string, headers map[string]string, opts tool.MCPToolOptions) ([]tool.Tool, error)
+
 var (
-	defaultRegistryLoadMCPTools       = tool.LoadMCPTools
-	defaultRegistryLoadRemoteMCPTools = tool.LoadRemoteMCPTools
+	defaultRegistryLoadMCPTools       mcpStdioLoader  = tool.LoadMCPToolsWithOptions
+	defaultRegistryLoadRemoteMCPTools mcpRemoteLoader = tool.LoadRemoteMCPToolsWithOptions
 )
 
 type startupMCPServerSpec struct {
@@ -32,20 +40,64 @@ type startupMCPServerSpec struct {
 	serverType string
 	url        string
 	headers    map[string]string
+
+	// Per-server hardening from settings config (trusted sources only):
+	// explicit subprocess env (stdio), tool include/exclude, call timeout,
+	// approval-category override.
+	env              map[string]string
+	includeTools     []string
+	excludeTools     []string
+	timeoutSeconds   int
+	approvalCategory string
 }
 
 func (s startupMCPServerSpec) isRemote() bool { return s.serverType != "" }
 
-func configuredStartupMCPServers(settings reflectconfig.Settings) []startupMCPServerSpec {
-	cwd, _ := os.Getwd()
-	return startupMCPServersForWorkspace(settings, cwd)
+func (s startupMCPServerSpec) options() tool.MCPToolOptions {
+	opts := tool.MCPToolOptions{
+		IncludeTools:     s.includeTools,
+		ExcludeTools:     s.excludeTools,
+		ApprovalCategory: s.approvalCategory,
+	}
+	if s.timeoutSeconds > 0 {
+		opts.Timeout = time.Duration(s.timeoutSeconds) * time.Second
+	}
+	if !s.isRemote() && len(s.env) > 0 {
+		opts.Env = s.env
+	}
+	return opts
 }
 
+// configuredStartupMCPServers lists configured servers without side
+// effects (display/status paths must neither baseline consent nor hide
+// servers). The load path uses startupMCPServersForWorkspace, which gates.
+func configuredStartupMCPServers(settings reflectconfig.Settings) []startupMCPServerSpec {
+	cwd, _ := os.Getwd()
+	return collectStartupMCPServers(settings, cwd, false)
+}
+
+// startupMCPServersForWorkspace is the load path: settings servers are
+// consent-gated before they can connect.
 func startupMCPServersForWorkspace(settings reflectconfig.Settings, cwd string) []startupMCPServerSpec {
+	return collectStartupMCPServers(settings, cwd, true)
+}
+
+func collectStartupMCPServers(settings reflectconfig.Settings, cwd string, gated bool) []startupMCPServerSpec {
 	servers := make([]startupMCPServerSpec, 0, len(settings.MCPServers)+len(mcpServers))
 	for _, cfg := range settings.MCPServers {
 		if cfg.Name == "" {
 			continue
+		}
+		// Extension consent for settings-declared servers. Settings MCP
+		// servers come from trusted user/global config (project settings
+		// strip them), so a first-seen server baselines; a changed
+		// command/env/filter set is withheld until consent is renewed
+		// (REFLECT_EXTENSION_CONSENT=allow-new).
+		if gated {
+			if err := extensionconsent.Open("").Ensure(context.Background(), "mcp:"+cfg.Name, mcpServerCapabilities(cfg), extensionconsent.Policy{BaselineNew: true}); err != nil {
+				slog.Warn("MCP server withheld pending extension consent", "server", cfg.Name, "error", err)
+				continue
+			}
 		}
 		switch cfg.Type {
 		case "", "stdio":
@@ -53,19 +105,28 @@ func startupMCPServersForWorkspace(settings reflectconfig.Settings, cwd string) 
 				continue
 			}
 			servers = append(servers, startupMCPServerSpec{
-				name:    cfg.Name,
-				command: cfg.Command,
-				args:    cfg.Args,
+				name:             cfg.Name,
+				command:          cfg.Command,
+				args:             cfg.Args,
+				env:              expandedMCPEnv(cfg.Env),
+				includeTools:     cfg.IncludeTools,
+				excludeTools:     cfg.ExcludeTools,
+				timeoutSeconds:   cfg.TimeoutSeconds,
+				approvalCategory: cfg.ApprovalCategory,
 			})
 		case "http", "sse", "websocket":
 			if cfg.URL == "" {
 				continue
 			}
 			servers = append(servers, startupMCPServerSpec{
-				name:       cfg.Name,
-				serverType: cfg.Type,
-				url:        cfg.URL,
-				headers:    mergedMCPHeaders(cfg),
+				name:             cfg.Name,
+				serverType:       cfg.Type,
+				url:              cfg.URL,
+				headers:          mergedMCPHeaders(cfg),
+				includeTools:     cfg.IncludeTools,
+				excludeTools:     cfg.ExcludeTools,
+				timeoutSeconds:   cfg.TimeoutSeconds,
+				approvalCategory: cfg.ApprovalCategory,
 			})
 		default:
 			continue
@@ -106,15 +167,54 @@ func startupMCPServersForWorkspace(settings reflectconfig.Settings, cwd string) 
 	return servers
 }
 
+// expandedMCPEnv expands {env:VAR} references in settings env values.
+// Settings are a trusted source (project settings strip MCP servers), so
+// expansion is permitted here — and only here.
+func expandedMCPEnv(env map[string]string) map[string]string {
+	if len(env) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(env))
+	for k, v := range env {
+		out[k] = reflectenv.ExpandTrustedEnvRefs(v, true)
+	}
+	return out
+}
+
+// mcpServerCapabilities is the consent capability set of a settings MCP
+// server. Env/header values are hashed only (never persisted in clear);
+// header values contribute just key names.
+func mcpServerCapabilities(cfg reflectconfig.MCPServerConfig) []string {
+	caps := []string{fmt.Sprintf("mcp:type=%s|command=%s|args=%s|url=%s|timeout=%d|approval=%s|include=%s|exclude=%s",
+		cfg.Type, cfg.Command, strings.Join(cfg.Args, " "), cfg.URL, cfg.TimeoutSeconds, cfg.ApprovalCategory,
+		strings.Join(cfg.IncludeTools, ","), strings.Join(cfg.ExcludeTools, ","))}
+	envKeys := make([]string, 0, len(cfg.Env))
+	for k := range cfg.Env {
+		envKeys = append(envKeys, k)
+	}
+	sort.Strings(envKeys)
+	for _, k := range envKeys {
+		caps = append(caps, "env:"+k+"="+cfg.Env[k])
+	}
+	headerKeys := make([]string, 0, len(cfg.Headers))
+	for k := range cfg.Headers {
+		headerKeys = append(headerKeys, k)
+	}
+	sort.Strings(headerKeys)
+	caps = append(caps, "headers:"+strings.Join(headerKeys, ","))
+	return caps
+}
+
 // mergedMCPHeaders combines a remote MCP server's static configured headers
 // with an auto-injected "Authorization: Bearer <token>" if a valid,
 // non-expired OAuth token is stored for this server (see
 // internal/tool/mcp_auth.go). A configured static Authorization header, if
-// any, takes precedence over the auto-injected one.
+// any, takes precedence over the auto-injected one. Header values from
+// trusted settings get {env:VAR} expansion.
 func mergedMCPHeaders(cfg reflectconfig.MCPServerConfig) map[string]string {
 	headers := make(map[string]string, len(cfg.Headers)+1)
 	for k, v := range cfg.Headers {
-		headers[k] = v
+		headers[k] = reflectenv.ExpandTrustedEnvRefs(v, true)
 	}
 	if _, hasAuth := headers["Authorization"]; !hasAuth {
 		if bearer, ok := tool.AuthHeaderForMCPServer(cfg.Name); ok {
@@ -131,7 +231,7 @@ func loadStartupMCPToolSets(servers []startupMCPServerSpec) [][]tool.Tool {
 // loadStartupMCPToolSetsWith loads MCP tool sets for the given servers using
 // explicit loader functions (injected so callers can capture them by value and
 // avoid racing tests that swap the package-level loader vars).
-func loadStartupMCPToolSetsWith(loadMCP func(context.Context, string, string, ...string) ([]tool.Tool, error), loadRemoteMCP func(context.Context, string, string, string, map[string]string) ([]tool.Tool, error), servers []startupMCPServerSpec) [][]tool.Tool {
+func loadStartupMCPToolSetsWith(loadMCP mcpStdioLoader, loadRemoteMCP mcpRemoteLoader, servers []startupMCPServerSpec) [][]tool.Tool {
 	results := make([][]tool.Tool, len(servers))
 	var wg sync.WaitGroup
 	wg.Add(len(servers))
@@ -146,9 +246,9 @@ func loadStartupMCPToolSetsWith(loadMCP func(context.Context, string, string, ..
 				err      error
 			)
 			if spec.isRemote() {
-				mcpTools, err = loadRemoteMCP(ctx, spec.name, spec.serverType, spec.url, spec.headers)
+				mcpTools, err = loadRemoteMCP(ctx, spec.name, spec.serverType, spec.url, spec.headers, spec.options())
 			} else {
-				mcpTools, err = loadMCP(ctx, spec.name, spec.command, spec.args...)
+				mcpTools, err = loadMCP(ctx, spec.name, spec.command, spec.options(), spec.args...)
 			}
 			if err != nil {
 				return

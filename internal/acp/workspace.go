@@ -29,6 +29,10 @@ func NewWorkspaceServer(factory WorkspaceFactory) *Server {
 type workspaceParams struct {
 	SessionID string `json:"sessionId"`
 	CWD       string `json:"cwd"`
+	// McpServers is the ACP v1 session/new client-supplied MCP server list.
+	// Reflect hosts its own tools and does not adopt client MCP servers;
+	// the field is accepted (spec-shaped clients must send it) and ignored.
+	McpServers []json.RawMessage `json:"mcpServers"`
 }
 
 func resolveWorkspace(cwd string) (string, error) {

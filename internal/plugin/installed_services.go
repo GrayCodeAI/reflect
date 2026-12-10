@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -50,6 +51,13 @@ func InstalledServices(cwd string, packageNames ...string) ([]InstalledService, 
 		m := p.manifest
 		if p.state != StateActive || len(m.Services) == 0 || (len(packageNames) > 0 && !slices.Contains(packageNames, m.Name)) {
 			continue
+		}
+		// Consent gate (see InstalledTools): changed capabilities withhold
+		// the package's services at load time. This lookup is for
+		// explicitly selected packages, so deny loudly rather than
+		// silently dropping the declaration.
+		if err := gatePackageConsent(context.Background(), p.dir, p.manifest, true); err != nil {
+			return nil, fmt.Errorf("plugin %q: %w", m.Name, err)
 		}
 		if err := validateServiceDeclarations(m); err != nil {
 			return nil, err

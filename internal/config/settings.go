@@ -168,6 +168,11 @@ func (s *Settings) UnmarshalJSON(data []byte) error {
 }
 
 // MCPServerConfig defines an MCP server to connect at startup.
+//
+// Env values may use {env:VAR} interpolation; it is expanded only for
+// trusted (user/global/CLI) settings — project settings cannot declare MCP
+// servers at all (projectSafeSettings strips them), and plugin-supplied
+// servers with env are skipped fail-closed by the plugin loader.
 type MCPServerConfig struct {
 	Name    string            `json:"name"`
 	Command string            `json:"command,omitempty"`
@@ -179,6 +184,55 @@ type MCPServerConfig struct {
 	// authorization server. When empty, dynamic client registration (RFC
 	// 7591) is attempted if the server advertises a registration_endpoint.
 	ClientID string `json:"client_id,omitempty"`
+	// Env is explicit environment for a stdio server process. The child
+	// receives only allowlisted parent vars plus these entries.
+	Env map[string]string `json:"env,omitempty"`
+	// IncludeTools, when non-empty, keeps only matching tools (remote tool
+	// name, wire name mcp__server__tool, or legacy alias).
+	IncludeTools []string `json:"include_tools,omitempty"`
+	// ExcludeTools drops matching tools after inclusion.
+	ExcludeTools []string `json:"exclude_tools,omitempty"`
+	// TimeoutSeconds bounds each tool call to this server (0 = default).
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
+	// ApprovalCategory overrides the per-tool category derived from MCP
+	// annotations: untrusted (default), read-only, destructive, network,
+	// execute, filesystem, other. Every category remains untrusted in the
+	// permission engine; the category never auto-approves.
+	ApprovalCategory string `json:"approval_category,omitempty"`
+}
+
+// UnmarshalJSON accepts camelCase aliases for the per-server hardening fields.
+func (c *MCPServerConfig) UnmarshalJSON(data []byte) error {
+	type alias MCPServerConfig
+	aux := struct {
+		*alias
+		IncludeToolsCamel     []string `json:"includeTools,omitempty"`
+		ExcludeToolsCamel     []string `json:"excludeTools,omitempty"`
+		TimeoutSecondsCamel   int      `json:"timeoutSeconds,omitempty"`
+		ApprovalCategoryCamel string   `json:"approvalCategory,omitempty"`
+		ClientIDCamel         string   `json:"clientId,omitempty"`
+	}{
+		alias: (*alias)(c),
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if len(c.IncludeTools) == 0 {
+		c.IncludeTools = aux.IncludeToolsCamel
+	}
+	if len(c.ExcludeTools) == 0 {
+		c.ExcludeTools = aux.ExcludeToolsCamel
+	}
+	if c.TimeoutSeconds == 0 {
+		c.TimeoutSeconds = aux.TimeoutSecondsCamel
+	}
+	if c.ApprovalCategory == "" {
+		c.ApprovalCategory = aux.ApprovalCategoryCamel
+	}
+	if c.ClientID == "" {
+		c.ClientID = aux.ClientIDCamel
+	}
+	return nil
 }
 
 func globalSettingsPath() string {

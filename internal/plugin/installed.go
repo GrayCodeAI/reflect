@@ -1,10 +1,12 @@
 package plugin
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -173,6 +175,12 @@ func SetInstalledEnabled(cwd, name string, enabled bool) error {
 			if err := checkDependencies(p, packages); err != nil {
 				return err
 			}
+			// Explicit activation is the user's consent moment: record the
+			// approved capability hash so a later manifest change is gated
+			// at load time instead of silently taking effect.
+			if err := approvePackageConsent(p.dir, p.manifest); err != nil {
+				return fmt.Errorf("record extension consent for %q: %w", name, err)
+			}
 			state = StateActive
 		}
 		return installtxn.WriteFileAtomically(preferencePath(p.dir, name), []byte(string(state)+"\n"), 0o600)
@@ -206,6 +214,14 @@ func InstalledTools(cwd string) ([]*PluginToolAdapter, error) {
 	seen := make(map[string]bool)
 	for _, p := range packages {
 		if p.state != StateActive || len(p.manifest.Tools) == 0 {
+			continue
+		}
+		// Consent gate: an active package whose capability set changed
+		// since approval contributes no tools this session (fail closed).
+		// BaselineNew covers packages activated before consent recording
+		// existed; activation itself now records the hash.
+		if err := gatePackageConsent(context.Background(), p.dir, p.manifest, true); err != nil {
+			slog.Warn("plugin tools withheld pending extension consent", "plugin", p.manifest.Name, "error", err)
 			continue
 		}
 		if err := p.validateTools(); err != nil {
@@ -246,6 +262,9 @@ func InstalledProfileBundle(cwd, name string) (data []byte, root string, err err
 		}
 		if p.state != StateActive {
 			return nil, "", fmt.Errorf("%w: plugin %q must be activated before loading its harness bundle", ErrBundleUnavailable, name)
+		}
+		if err := gatePackageConsent(context.Background(), p.dir, p.manifest, true); err != nil {
+			return nil, "", fmt.Errorf("%w: plugin %q: %w", ErrBundleUnavailable, name, err)
 		}
 		if err := checkDependencies(p, packages); err != nil {
 			return nil, "", fmt.Errorf("%w: %w", ErrBundleUnavailable, err)

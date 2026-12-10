@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,14 @@ func InstalledComponents(projectRoot string) []DiscoveredComponents {
 	}
 	for _, p := range packages {
 		if p.state == StateDisabled {
+			continue
+		}
+		// Consent gate: a package whose capability set changed since
+		// approval contributes no components (skills/hooks/MCP) this
+		// session. BaselineNew covers user-scope installs and packages
+		// consented before consent recording existed.
+		if err := gatePackageConsent(context.Background(), p.dir, p.manifest, true); err != nil {
+			slog.Warn("plugin components withheld pending extension consent", "plugin", p.manifest.Name, "error", err)
 			continue
 		}
 		components, err := DiscoverComponents(p.dir)

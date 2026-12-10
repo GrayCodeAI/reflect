@@ -71,12 +71,13 @@ func TestHarnessEmptyToolsSkipsNativeAndExternalContributors(t *testing.T) {
 }
 
 func TestHarnessToolSelectionAppliesToLazyAndMCPPlugins(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
 	plan := toolPlanForTest(t)
 	beforeLoader, beforeSet, beforeSpecs := defaultRegistryLoadMCPTools, toolsFlagSet, toolsFlag
 	t.Cleanup(func() {
 		defaultRegistryLoadMCPTools, toolsFlagSet, toolsFlag = beforeLoader, beforeSet, beforeSpecs
 	})
-	defaultRegistryLoadMCPTools = func(context.Context, string, string, ...string) ([]tool.Tool, error) {
+	defaultRegistryLoadMCPTools = func(context.Context, string, string, tool.MCPToolOptions, ...string) ([]tool.Tool, error) {
 		return []tool.Tool{registryTestTool{"mcp__demo__resource"}, registryTestTool{"mcp__demo__other"}}, nil
 	}
 	toolsFlagSet, toolsFlag = true, []string{"Git,mcp__demo__resource"}

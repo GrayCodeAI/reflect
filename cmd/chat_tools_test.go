@@ -68,7 +68,7 @@ func TestLoadStartupMCPToolSets_UsesTimeoutAndPreservesOrder(t *testing.T) {
 
 	var mu sync.Mutex
 	seenDeadlines := map[string]time.Time{}
-	defaultRegistryLoadMCPTools = func(ctx context.Context, name, command string, args ...string) ([]tool.Tool, error) {
+	defaultRegistryLoadMCPTools = func(ctx context.Context, name, command string, _ tool.MCPToolOptions, args ...string) ([]tool.Tool, error) {
 		deadline, ok := ctx.Deadline()
 		if !ok {
 			t.Fatalf("expected deadline for %s", name)
@@ -108,6 +108,7 @@ func TestLoadStartupMCPToolSets_UsesTimeoutAndPreservesOrder(t *testing.T) {
 }
 
 func TestConfiguredStartupMCPServers_DispatchesByType(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
 	settings := reflectconfig.Settings{
 		MCPServers: []reflectconfig.MCPServerConfig{
 			{Name: "stdio-default", Command: "stdio-mcp"},
@@ -172,11 +173,11 @@ func TestLoadStartupMCPToolSets_DispatchesRemoteSpecsToRemoteLoader(t *testing.T
 	var gotServerType, gotURL string
 	var gotHeaders map[string]string
 
-	defaultRegistryLoadMCPTools = func(ctx context.Context, name, command string, args ...string) ([]tool.Tool, error) {
+	defaultRegistryLoadMCPTools = func(ctx context.Context, name, command string, _ tool.MCPToolOptions, args ...string) ([]tool.Tool, error) {
 		stdioCalled = true
 		return []tool.Tool{registryTestTool{name: name}}, nil
 	}
-	defaultRegistryLoadRemoteMCPTools = func(ctx context.Context, name, serverType, url string, headers map[string]string) ([]tool.Tool, error) {
+	defaultRegistryLoadRemoteMCPTools = func(ctx context.Context, name, serverType, url string, headers map[string]string, _ tool.MCPToolOptions) ([]tool.Tool, error) {
 		remoteCalled = true
 		gotServerType = serverType
 		gotURL = url
@@ -236,10 +237,11 @@ func TestNativeToolPluginSlotsAreUnique(t *testing.T) {
 }
 
 func TestDefaultRegistry_SkipsFailedStartupMCPServers(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
 	orig := defaultRegistryLoadMCPTools
 	t.Cleanup(func() { defaultRegistryLoadMCPTools = orig })
 
-	defaultRegistryLoadMCPTools = func(ctx context.Context, name, command string, args ...string) ([]tool.Tool, error) {
+	defaultRegistryLoadMCPTools = func(ctx context.Context, name, command string, _ tool.MCPToolOptions, args ...string) ([]tool.Tool, error) {
 		return nil, errors.New("boom")
 	}
 

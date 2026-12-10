@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	reflectenv "github.com/GrayCodeAI/reflect/internal/env"
 )
 
 // ErrClientClosed is returned when an operation is attempted on a closed ACP client.
@@ -124,9 +126,10 @@ func Start(ctx context.Context, command string, args []string, opts ...ClientOpt
 
 	cmd := exec.CommandContext(context.Background(), command, args...) // #nosec G204 -- host-configured ACP executable and argv; process lifetime is managed by Client.Close
 	setCmdProcessGroup(cmd)
-	if len(opt.Env) > 0 {
-		cmd.Env = append(cmd.Environ(), opt.Env...)
-	}
+	// The ACP peer is an extension subprocess: allowlisted parent env plus
+	// explicitly configured extras only — provider keys and REFLECT_*
+	// control vars never leak into it.
+	cmd.Env = reflectenv.ExtensionEnv(opt.Env...)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -236,7 +239,8 @@ func (c *Client) initialize(ctx context.Context) error {
 // NewSession creates a new remote ACP session.
 func (c *Client) NewSession(ctx context.Context, cwd string) (string, error) {
 	params := map[string]any{
-		"cwd": cwd,
+		"cwd":        cwd,
+		"mcpServers": []any{},
 	}
 	res, err := c.call(ctx, "session/new", params)
 	if err != nil {

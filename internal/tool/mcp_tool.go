@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/mcp"
 )
@@ -26,28 +28,64 @@ var connectedMCPServers = struct {
 	servers map[string]mcpClient
 }{servers: make(map[string]mcpClient)}
 
+// Approval categories for MCP tools. Every category remains Untrusted in
+// the permission engine (explicit approval per call unless a remembered
+// rule matches); the category is advisory metadata derived from the
+// server's declared annotations or the server's configured
+// approval_category, recorded for audit/policy scoping. It never grants
+// auto-approval — a remote server's readOnlyHint is a hint, not proof.
+const (
+	ApprovalUntrusted   = "untrusted"
+	ApprovalReadOnly    = "read-only"
+	ApprovalDestructive = "destructive"
+	ApprovalNetwork     = "network"
+	ApprovalExecute     = "execute"
+	ApprovalFilesystem  = "filesystem"
+	ApprovalOther       = "other"
+)
+
+// ApprovalCategoryForAnnotations maps MCP tool annotations to a category.
+func ApprovalCategoryForAnnotations(a *mcp.ToolAnnotations) string {
+	if a == nil {
+		return ApprovalUntrusted
+	}
+	if a.DestructiveHint != nil && *a.DestructiveHint {
+		return ApprovalDestructive
+	}
+	if a.ReadOnlyHint != nil && *a.ReadOnlyHint {
+		return ApprovalReadOnly
+	}
+	if a.OpenWorldHint != nil && *a.OpenWorldHint {
+		return ApprovalNetwork
+	}
+	return ApprovalUntrusted
+}
+
 // MCPTool wraps an MCP server tool as a reflect tool.
 type MCPTool struct {
-	server      mcpClient
-	serverName  string
-	toolName    string
-	aliases     []string
-	remoteName  string
-	description string
-	schema      map[string]interface{}
+	server           mcpClient
+	serverName       string
+	toolName         string
+	aliases          []string
+	remoteName       string
+	description      string
+	schema           map[string]interface{}
+	timeout          time.Duration
+	approvalCategory string
 }
 
 func NewMCPTool(serverName string, server mcpClient, t mcp.Tool) *MCPTool {
 	tsName := fmt.Sprintf("mcp__%s__%s", normalizeNameForMCP(serverName), normalizeNameForMCP(t.Name))
 	legacyName := fmt.Sprintf("mcp_%s_%s", serverName, t.Name)
 	return &MCPTool{
-		server:      server,
-		serverName:  serverName,
-		toolName:    tsName,
-		aliases:     []string{legacyName},
-		remoteName:  t.Name,
-		description: fmt.Sprintf("[MCP:%s] %s", serverName, t.Description),
-		schema:      t.InputSchema,
+		server:           server,
+		serverName:       serverName,
+		toolName:         tsName,
+		aliases:          []string{legacyName},
+		remoteName:       t.Name,
+		description:      fmt.Sprintf("[MCP:%s] %s", serverName, t.Description),
+		schema:           t.InputSchema,
+		approvalCategory: ApprovalCategoryForAnnotations(t.Annotations),
 	}
 }
 
@@ -56,6 +94,12 @@ func (m *MCPTool) Aliases() []string                  { return m.aliases }
 func (m *MCPTool) Description() string                { return m.description }
 func (m *MCPTool) Parameters() map[string]interface{} { return m.schema }
 func (m *MCPTool) MCPServerName() string              { return m.serverName }
+func (m *MCPTool) RemoteName() string                 { return m.remoteName }
+
+// ApprovalCategory returns the tool's approval category (derived from its
+// annotations unless the server config overrode it). All categories stay
+// Untrusted for permission purposes; see the category constants above.
+func (m *MCPTool) ApprovalCategory() string { return m.approvalCategory }
 
 // Untrusted identifies MCP tools as external implementations. Their schema
 // describes inputs, not side effects, so registration is never a capability
@@ -75,6 +119,11 @@ func (m *MCPTool) Execute(ctx context.Context, input json.RawMessage) (string, e
 	}
 	if err := m.validateRequired(args); err != nil {
 		return "", err
+	}
+	if m.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, m.timeout)
+		defer cancel()
 	}
 	return m.server.CallTool(ctx, m.remoteName, args)
 }
@@ -119,10 +168,80 @@ func normalizeNameForMCP(name string) string {
 	return string(out)
 }
 
+// MCPToolOptions carries per-server MCP hardening from config: explicit
+// subprocess env (trusted sources only), a call timeout, tool
+// include/exclude allowlist, and an approval-category override.
+type MCPToolOptions struct {
+	Env              map[string]string
+	Timeout          time.Duration
+	IncludeTools     []string
+	ExcludeTools     []string
+	ApprovalCategory string
+}
+
+// filterMCPTools applies include/exclude patterns to loaded tools. A pattern
+// matches the remote tool name, the wire name (mcp__server__tool), or the
+// legacy alias (mcp_server_tool). Include (when non-empty) keeps only
+// matches; exclude always drops matches.
+func filterMCPTools(tools []Tool, include, exclude []string) []Tool {
+	if len(include) == 0 && len(exclude) == 0 {
+		return tools
+	}
+	matches := func(t *MCPTool, patterns []string) bool {
+		names := []string{t.remoteName, t.toolName}
+		names = append(names, t.aliases...)
+		for _, p := range patterns {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			for _, n := range names {
+				if strings.EqualFold(p, n) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	var out []Tool
+	for _, tool := range tools {
+		mt, ok := tool.(*MCPTool)
+		if !ok {
+			out = append(out, tool)
+			continue
+		}
+		if len(include) > 0 && !matches(mt, include) {
+			continue
+		}
+		if matches(mt, exclude) {
+			continue
+		}
+		out = append(out, tool)
+	}
+	return out
+}
+
+func applyMCPToolOptions(tools []Tool, opts MCPToolOptions) {
+	for _, tool := range tools {
+		if mt, ok := tool.(*MCPTool); ok {
+			mt.timeout = opts.Timeout
+			if opts.ApprovalCategory != "" {
+				mt.approvalCategory = opts.ApprovalCategory
+			}
+		}
+	}
+}
+
 // LoadMCPTools connects to an MCP server over stdio and returns reflect tools
 // for all its tools.
 func LoadMCPTools(ctx context.Context, name, command string, args ...string) ([]Tool, error) {
-	server, err := mcp.Connect(ctx, name, command, args...)
+	return LoadMCPToolsWithOptions(ctx, name, command, MCPToolOptions{}, args...)
+}
+
+// LoadMCPToolsWithOptions is LoadMCPTools with per-server env/timeout and
+// include/exclude filtering.
+func LoadMCPToolsWithOptions(ctx context.Context, name, command string, opts MCPToolOptions, args ...string) ([]Tool, error) {
+	server, err := mcp.ConnectWithOptions(ctx, name, command, mcp.ConnectOptions{Env: opts.Env, Timeout: opts.Timeout}, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -136,6 +255,8 @@ func LoadMCPTools(ctx context.Context, name, command string, args ...string) ([]
 	for _, t := range mcpTools {
 		tools = append(tools, NewMCPTool(name, server, t))
 	}
+	tools = filterMCPTools(tools, opts.IncludeTools, opts.ExcludeTools)
+	applyMCPToolOptions(tools, opts)
 	return tools, nil
 }
 
@@ -147,6 +268,18 @@ func LoadRemoteMCPTools(
 	ctx context.Context,
 	name, serverType, url string,
 	headers map[string]string,
+) ([]Tool, error) {
+	return LoadRemoteMCPToolsWithOptions(ctx, name, serverType, url, headers, MCPToolOptions{})
+}
+
+// LoadRemoteMCPToolsWithOptions is LoadRemoteMCPTools with per-server
+// timeout and include/exclude filtering. Env does not apply to remote
+// transports (headers carry credentials instead).
+func LoadRemoteMCPToolsWithOptions(
+	ctx context.Context,
+	name, serverType, url string,
+	headers map[string]string,
+	opts MCPToolOptions,
 ) ([]Tool, error) {
 	var (
 		server   mcpClient
@@ -189,6 +322,8 @@ func LoadRemoteMCPTools(
 	for _, t := range mcpTools {
 		tools = append(tools, NewMCPTool(name, server, t))
 	}
+	tools = filterMCPTools(tools, opts.IncludeTools, opts.ExcludeTools)
+	applyMCPToolOptions(tools, opts)
 	return tools, nil
 }
 

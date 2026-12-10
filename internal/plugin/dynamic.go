@@ -226,6 +226,15 @@ func (dm *DynamicPluginManager) Activate(name string) error {
 	// Year 0 PACK-04: export plugin root/data for hook and tool processes.
 	_ = ensurePluginDataDir(dp.Path, name)
 
+	// Explicit activation is a consent moment: record the approved
+	// capability hash. Session-load paths (InstalledTools/Runtime) gate
+	// on this record and withhold the plugin if its manifest changed
+	// since activation.
+	if err := approvePackageConsent(dp.Path, dp.ManifestV2); err != nil {
+		dm.setFailed(name, err)
+		return err
+	}
+
 	// Start daemon process if mode is "daemon"
 	if dp.ManifestV2 != nil && dp.ManifestV2.Mode == "daemon" {
 		if err := dm.startDaemon(dp); err != nil {

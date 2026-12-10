@@ -97,6 +97,27 @@ func ValidateSettings(s Settings) ValidationResult {
 			})
 		}
 	}
+	// Per-MCP-server hardening fields.
+	validApprovalCategories := map[string]bool{
+		"": true, "untrusted": true, "read-only": true, "destructive": true,
+		"network": true, "execute": true, "filesystem": true, "other": true,
+	}
+	for _, srv := range s.MCPServers {
+		if srv.TimeoutSeconds < 0 || srv.TimeoutSeconds > 600 {
+			errors = append(errors, ValidationError{
+				Field:   "mcpServers.timeout_seconds",
+				Message: fmt.Sprintf("MCP server %q timeout_seconds must be 0 (default) to 600", srv.Name),
+				Value:   fmt.Sprintf("%d", srv.TimeoutSeconds),
+			})
+		}
+		if !validApprovalCategories[strings.ToLower(strings.TrimSpace(srv.ApprovalCategory))] {
+			errors = append(errors, ValidationError{
+				Field:   "mcpServers.approval_category",
+				Message: fmt.Sprintf("MCP server %q has unknown approval_category %q", srv.Name, srv.ApprovalCategory),
+				Value:   srv.ApprovalCategory,
+			})
+		}
+	}
 
 	return ValidationResult{
 		Errors: errors,

@@ -32,9 +32,24 @@ MCP servers are configured under the `mcp_servers` array in `settings.json`
 | `url` | string | remote only | URL for remote transports |
 | `headers` | map | No | Custom HTTP headers for remote transports |
 | `client_id` | string | No | Pre-registered OAuth client id |
+| `env` | map | No | Explicit env for a stdio server process (trusted settings only; values may use `{env:VAR}`) |
+| `include_tools` | string[] | No | Keep only matching tools (remote name, `mcp__server__tool`, or legacy alias) |
+| `exclude_tools` | string[] | No | Drop matching tools after inclusion |
+| `timeout_seconds` | int | No | Per-call timeout for this server (0 = default, max 600) |
+| `approval_category` | string | No | `untrusted` (default), `read-only`, `destructive`, `network`, `execute`, `filesystem`, `other` — recorded metadata; MCP tools always require approval |
 
-There is no `enabled` or `env` field. A stdio server inherits Reflect's process
-environment, so export credentials before starting Reflect.
+There is no `enabled` field. A stdio server does **not** inherit Reflect's full
+process environment — only an allowlist (`PATH`, `HOME`, locale vars, …) plus
+the explicit `env` entries above, so provider keys and `REFLECT_*` variables
+never leak into server processes. Export per-server credentials via `env`
+(or `{env:VAR}` references into Reflect's own environment) instead.
+
+MCP server definitions are consent-gated: Reflect records the approved
+command/env/filter set per server in user state, and a server whose
+definition changes is withheld until consent is renewed
+(`REFLECT_EXTENSION_CONSENT=allow-new` approves declaratively). Project
+`.reflect/settings.json` cannot declare MCP servers; plugin-supplied
+servers with `env` are skipped fail-closed.
 
 ## Transports
 

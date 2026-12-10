@@ -32,8 +32,20 @@ type request struct {
 
 // Factory creates a graph provider backed by a trusted absolute executable.
 // Non-nil stopArgs enables a second invocation on teardown, even if the
-// process started but never returned a valid service value.
+// process started but never returned a valid service value. The child
+// inherits the parent environment.
 func Factory(executable string, args, requires, stopArgs []string) services.Factory {
+	return factory(executable, args, requires, stopArgs, nil)
+}
+
+// FactoryWithEnv is Factory with an explicit child environment. Plugin
+// package services use it with env.ExtensionEnv() so parent provider keys
+// and REFLECT_* control vars never leak into plugin executables.
+func FactoryWithEnv(executable string, args, requires, stopArgs, env []string) services.Factory {
+	return factory(executable, args, requires, stopArgs, env)
+}
+
+func factory(executable string, args, requires, stopArgs, env []string) services.Factory {
 	args, requires, stopArgs = slices.Clone(args), slices.Clone(requires), slices.Clone(stopArgs)
 	return func(ctx context.Context, scope *services.Scope) (any, error) {
 		if !filepath.IsAbs(executable) {
@@ -61,7 +73,7 @@ func Factory(executable string, args, requires, stopArgs []string) services.Fact
 				if req.Value == nil {
 					req.Value = json.RawMessage("null")
 				}
-				_, _, err := run(context.WithoutCancel(ctx), executable, stopArgs, req)
+				_, _, err := run(context.WithoutCancel(ctx), executable, stopArgs, req, env)
 				return err
 			}); err != nil {
 				return nil, err
@@ -69,7 +81,7 @@ func Factory(executable string, args, requires, stopArgs []string) services.Fact
 		}
 		var output json.RawMessage
 		var err error
-		output, started, err = run(ctx, executable, args, req)
+		output, started, err = run(ctx, executable, args, req, env)
 		if err != nil {
 			return nil, err
 		}
@@ -94,7 +106,7 @@ func (w *cappedOutput) Write(p []byte) (int, error) {
 	return w.data.Write(p)
 }
 
-func run(parent context.Context, executable string, args []string, req request) (json.RawMessage, bool, error) {
+func run(parent context.Context, executable string, args []string, req request, env []string) (json.RawMessage, bool, error) {
 	data, err := json.Marshal(req)
 	if err != nil {
 		return nil, false, fmt.Errorf("encode service %s request: %w", req.Phase, err)
@@ -104,6 +116,9 @@ func run(parent context.Context, executable string, args []string, req request) 
 	// #nosec G204 -- the operator activates a trusted installation and selects its provider.
 	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = filepath.Dir(executable)
+	if env != nil {
+		cmd.Env = env
+	}
 	cmd.Stdin = bytes.NewReader(data)
 	out, diagnostic := cappedOutput{limit: maxOutput}, cappedOutput{limit: maxDiagnostic}
 	cmd.Stdout, cmd.Stderr = &out, &diagnostic
