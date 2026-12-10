@@ -67,8 +67,8 @@ func (NoopEmitter) Close() error   { return nil }
 // minimal OTLP-JSON-style span record (name + attributes + timestamps),
 // not OTLP protobuf/wire. It exists so local file/stdout export needs no
 // new dependency and no network: go.opentelemetry.io/otel and its SDK are
-// already in go.mod (see SafeSpanExporter), and this emitter sits behind
-// the same Emitter interface.
+// already in go.mod (the OTLP network path in otel_sdk.go), and this
+// emitter sits behind the same Emitter interface.
 type JSONLEmitter struct {
 	mu     sync.Mutex
 	w      io.Writer

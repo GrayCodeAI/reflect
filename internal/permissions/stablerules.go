@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/GrayCodeAI/reflect/internal/filelock"
 	"github.com/GrayCodeAI/reflect/internal/permissions/stableid"
 	"github.com/GrayCodeAI/reflect/internal/storage"
-	"github.com/gofrs/flock"
 )
 
 // StableRuleStore persists exact, stable-id permission rules (ports fx's
@@ -136,16 +136,15 @@ func (s *StableRuleStore) Save() error {
 // lockStableRulesFile serializes read/modify/write mutations across reflect
 // processes. The lock file is intentionally retained; flock ownership, not
 // its presence, provides exclusion and the kernel releases it on crash.
+// Acquisition is internal/filelock.Lock (MkdirAll 0750 + fresh handle +
+// blocking lock), identical in shape to the hand-rolled version it
+// replaced.
 func lockStableRulesFile(path string) (func(), error) {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return nil, fmt.Errorf("create stable rules directory: %w", err)
-	}
-	lock := flock.New(path + ".lock")
-	if err := lock.Lock(); err != nil {
+	unlock, err := filelock.Lock(path + ".lock")
+	if err != nil {
 		return nil, fmt.Errorf("lock stable rules: %w", err)
 	}
-	return func() { _ = lock.Unlock() }, nil
+	return unlock, nil
 }
 
 // Remember upserts an exact rule and returns its stable id. ok=false when the
