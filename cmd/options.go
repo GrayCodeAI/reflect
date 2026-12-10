@@ -580,6 +580,7 @@ func usageLimitsFromSettings(settings reflectconfig.Settings, effectiveBudgetUSD
 		limits.ProjectCostQuotaUSD = u.ProjectCostQuotaUSD
 		limits.AgentTokenQuota = u.AgentTokenQuota
 		limits.AgentCostQuotaUSD = u.AgentCostQuotaUSD
+		limits.QuotaWindow = time.Duration(u.QuotaWindowSeconds) * time.Second
 	}
 	return limits
 }

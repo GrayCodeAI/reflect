@@ -136,6 +136,7 @@ func ValidateSettings(s Settings) ValidationResult {
 			{"usage_limits.max_turns", u.MaxTurns},
 			{"usage_limits.project_token_quota", u.ProjectTokenQuota},
 			{"usage_limits.agent_token_quota", u.AgentTokenQuota},
+			{"usage_limits.quota_window_seconds", u.QuotaWindowSeconds},
 		} {
 			if lim.value < 0 {
 				errors = append(errors, ValidationError{

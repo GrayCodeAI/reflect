@@ -186,9 +186,11 @@ func migratePolicySettings(s *Settings) {
 // max_budget_usd value feeds the same engine cap (cmd/options.go), so the
 // two names never denote different budgets.
 //
-// Project/agent quota fields are cumulative soft ceilings over persisted
+// Project/agent quota fields are soft ceilings over persisted
 // per-project/per-agent counters (alerts at 80%/100%, local only); the
-// per-run hard ceilings are the fields above them.
+// per-run hard ceilings are the fields above them. QuotaWindowSeconds
+// buckets those counters into epoch-aligned fixed windows (0/unset =
+// cumulative counters, the pre-window behaviour).
 type UsageLimitsConfig struct {
 	MaxSteps            int     `json:"max_steps,omitempty"`
 	MaxRequests         int     `json:"max_requests,omitempty"`
@@ -201,6 +203,7 @@ type UsageLimitsConfig struct {
 	ProjectCostQuotaUSD float64 `json:"project_cost_quota_usd,omitempty"`
 	AgentTokenQuota     int     `json:"agent_token_quota,omitempty"`
 	AgentCostQuotaUSD   float64 `json:"agent_cost_quota_usd,omitempty"`
+	QuotaWindowSeconds  int     `json:"quota_window_seconds,omitempty"`
 }
 
 // EffectiveMaxSteps mirrors engine.UsageLimits: max_steps wins, else the
@@ -727,6 +730,9 @@ func mergeUsageLimitsConfig(base, override *UsageLimitsConfig) *UsageLimitsConfi
 	if override.AgentCostQuotaUSD > 0 {
 		out.AgentCostQuotaUSD = override.AgentCostQuotaUSD
 	}
+	if override.QuotaWindowSeconds > 0 {
+		out.QuotaWindowSeconds = override.QuotaWindowSeconds
+	}
 	return &out
 }
 
@@ -800,7 +806,8 @@ func SettingValue(s Settings, key string) (string, bool) {
 		return strconv.Itoa(s.SessionTokenLimit), true
 	case "usagelimits.maxsteps", "usagelimits.maxrequests", "usagelimits.tokenbudget",
 		"usagelimits.wallclockseconds", "usagelimits.wallclock", "usagelimits.maxtoolcalls",
-		"usagelimits.maxturns", "usagelimits.projecttokenquota", "usagelimits.agenttokenquota":
+		"usagelimits.maxturns", "usagelimits.projecttokenquota", "usagelimits.agenttokenquota",
+		"usagelimits.quotawindowseconds":
 		return strconv.Itoa(usageLimitsIntField(s.UsageLimits, normalized)), true
 	case "usagelimits.maxcostusd", "usagelimits.projectcostquotausd", "usagelimits.agentcostquotausd":
 		if v := usageLimitsFloatField(s.UsageLimits, normalized); v != 0 {
@@ -985,7 +992,8 @@ func SetGlobalSetting(key, value string) error {
 		}
 	case "usagelimits.maxsteps", "usagelimits.maxrequests", "usagelimits.tokenbudget",
 		"usagelimits.wallclockseconds", "usagelimits.wallclock", "usagelimits.maxtoolcalls",
-		"usagelimits.maxturns", "usagelimits.projecttokenquota", "usagelimits.agenttokenquota":
+		"usagelimits.maxturns", "usagelimits.projecttokenquota", "usagelimits.agenttokenquota",
+		"usagelimits.quotawindowseconds":
 		n, err := strconv.Atoi(strings.TrimSpace(value))
 		if err != nil || n < 0 {
 			return fmt.Errorf("invalid %s: must be a non-negative integer (0 = unlimited)", normalized)
@@ -1159,6 +1167,8 @@ func usageLimitsIntField(c *UsageLimitsConfig, normalized string) int {
 		return c.ProjectTokenQuota
 	case "usagelimits.agenttokenquota":
 		return c.AgentTokenQuota
+	case "usagelimits.quotawindowseconds":
+		return c.QuotaWindowSeconds
 	}
 	return 0
 }
@@ -1204,6 +1214,8 @@ func setUsageLimitsIntField(s *Settings, normalized string, n int) {
 		c.ProjectTokenQuota = n
 	case "usagelimits.agenttokenquota":
 		c.AgentTokenQuota = n
+	case "usagelimits.quotawindowseconds":
+		c.QuotaWindowSeconds = n
 	}
 }
 

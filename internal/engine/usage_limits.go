@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -59,6 +60,13 @@ type UsageLimits struct {
 	ProjectCostQuotaUSD float64 `json:"project_cost_quota_usd,omitempty"`
 	AgentTokenQuota     int     `json:"agent_token_quota,omitempty"`
 	AgentCostQuotaUSD   float64 `json:"agent_cost_quota_usd,omitempty"`
+	// QuotaWindow buckets the persisted project/agent counters into
+	// epoch-aligned fixed windows of this length (see QuotaStore): usage
+	// counts against the current window only and resets automatically
+	// when the window rolls over. 0/unset = cumulative counters (the
+	// pre-window behaviour). Only meaningful together with a quota
+	// field above; a window alone enables nothing.
+	QuotaWindow time.Duration `json:"quota_window,omitempty"`
 	// QuotaPath overrides the persisted quota-counter file location
 	// (default: storage.StateDir()/usage_quotas.json). Hosts/tests only;
 	// never loaded from settings files.
@@ -92,6 +100,9 @@ func (l UsageLimits) Validate() error {
 	if l.WallClock < 0 {
 		return fmt.Errorf("usage limits: wall_clock must be >= 0 (0 = unlimited), got %s", l.WallClock)
 	}
+	if l.QuotaWindow < 0 {
+		return fmt.Errorf("usage limits: quota_window must be >= 0 (0 = cumulative), got %s", l.QuotaWindow)
+	}
 	for _, f := range []struct {
 		name string
 		v    float64
@@ -111,7 +122,8 @@ func (l UsageLimits) HardEnabled() bool {
 		l.WallClock > 0 || l.MaxToolCalls > 0 || l.MaxCostUSD > 0 || l.MaxContinuations > 0
 }
 
-// QuotaEnabled reports whether any cumulative project/agent quota is set.
+// QuotaEnabled reports whether any project/agent quota is set (windowed
+// when QuotaWindow > 0, cumulative otherwise).
 func (l UsageLimits) QuotaEnabled() bool {
 	return l.ProjectTokenQuota > 0 || l.ProjectCostQuotaUSD > 0 || l.AgentTokenQuota > 0 || l.AgentCostQuotaUSD > 0
 }
@@ -400,6 +412,7 @@ func (s *Session) SetUsageLimits(limits UsageLimits) error {
 		s.quota = NewQuotaStore(path, QuotaLimits{
 			ProjectTokens: limits.ProjectTokenQuota, ProjectCostUSD: limits.ProjectCostQuotaUSD,
 			AgentTokens: limits.AgentTokenQuota, AgentCostUSD: limits.AgentCostQuotaUSD,
+			Window: limits.QuotaWindow,
 		})
 	} else {
 		s.quota = nil
@@ -454,12 +467,16 @@ func (s *Session) recordUsageAudit(eventType, detail string) {
 
 // --- Per-project / per-agent quotas (persisted counters + alerts) --------
 
-// QuotaLimits are the cumulative soft ceilings for project/agent counters.
+// QuotaLimits are the soft ceilings for project/agent counters. With
+// Window unset the counters are cumulative; with Window > 0 they are
+// bucketed into epoch-aligned fixed windows of that length (see
+// QuotaStore for bucketing/rotation semantics).
 type QuotaLimits struct {
-	ProjectTokens  int     `json:"project_token_quota,omitempty"`
-	ProjectCostUSD float64 `json:"project_cost_quota_usd,omitempty"`
-	AgentTokens    int     `json:"agent_token_quota,omitempty"`
-	AgentCostUSD   float64 `json:"agent_cost_quota_usd,omitempty"`
+	ProjectTokens  int           `json:"project_token_quota,omitempty"`
+	ProjectCostUSD float64       `json:"project_cost_quota_usd,omitempty"`
+	AgentTokens    int           `json:"agent_token_quota,omitempty"`
+	AgentCostUSD   float64       `json:"agent_cost_quota_usd,omitempty"`
+	Window         time.Duration `json:"quota_window,omitempty"`
 }
 
 // Enabled reports whether any quota ceiling is configured.
@@ -468,7 +485,8 @@ func (l QuotaLimits) Enabled() bool {
 }
 
 // QuotaAlert fires once per scope/axis/threshold crossing (80% warning,
-// 100% limit_reached).
+// 100% limit_reached) per quota window: with windows enabled the same
+// crossing fires again in the next window.
 type QuotaAlert struct {
 	Scope  string  // "project" or "agent"
 	Key    string  // project path or agent type
@@ -478,14 +496,41 @@ type QuotaAlert struct {
 	Used   float64
 	Limit  float64
 	Detail string
+	// WindowStart is the UTC start of the window bucket the alert fired
+	// in; zero for cumulative counters. Window is the configured quota
+	// window (0 = cumulative).
+	WindowStart time.Time
+	Window      time.Duration
 }
 
-type quotaCounter struct {
+// quotaWindowCounter is one (scope, key, window bucket) counter. Alerted
+// lives here so threshold dedupe is naturally per-window.
+type quotaWindowCounter struct {
 	Tokens   int             `json:"tokens"`
 	CostUSD  float64         `json:"cost_usd"`
 	Requests int             `json:"requests"`
 	Alerted  map[string]bool `json:"alerted,omitempty"`
 }
+
+// quotaCounter is the persisted per-scope-key entry. The flat fields are
+// the v1 shape and, in files written by this version, mirror the current
+// window bucket (see syncCounterLocked) so older builds still see the
+// current-window values; Windows holds the authoritative bucketed
+// counters keyed by bucket-start Unix-nanos ("0" = cumulative bucket).
+type quotaCounter struct {
+	Tokens   int             `json:"tokens"`
+	CostUSD  float64         `json:"cost_usd"`
+	Requests int             `json:"requests"`
+	Alerted  map[string]bool `json:"alerted,omitempty"`
+	// WindowStart mirrors the current bucket start (Unix nanos, UTC);
+	// 0 for cumulative counters.
+	WindowStart int64                          `json:"window_start,omitempty"`
+	Windows     map[string]*quotaWindowCounter `json:"windows,omitempty"`
+}
+
+// quotaFileVersion is the current persisted format. Version 1 files had
+// only the flat cumulative fields; version 2 adds per-window buckets.
+const quotaFileVersion = 2
 
 type quotaFile struct {
 	Version  int                      `json:"version"`
@@ -493,17 +538,28 @@ type quotaFile struct {
 	Agents   map[string]*quotaCounter `json:"agents,omitempty"`
 }
 
-// QuotaStore persists cumulative per-project (keyed by project path) and
-// per-agent-type counters as local JSON. It performs no network I/O;
-// alert delivery is the caller's (TUI/stderr notice + audit log), with the
-// pre-existing completion-notify webhook reusable by hosts that forward
-// QuotaAlert details through notify.SendCompletion.
+// QuotaStore persists per-project (keyed by project path) and
+// per-agent-type counters as local JSON. With limits.Window unset the
+// counters are cumulative (pre-window behaviour, bucket "0"); with a
+// window set, counters are keyed by (scope, key, window bucket) where a
+// bucket is the epoch-aligned fixed window containing the current time,
+// and rotation is automatic on read and write: once the clock passes a
+// bucket boundary the next Record/Counter for a scope prunes its expired
+// buckets and starts the new bucket at zero (alert state included, so
+// alerts re-fire once per scope/axis/window). Expired buckets are
+// discarded, not archived, keeping the file bounded to the current
+// window — history remains in the usage ledger/security log. It
+// performs no network I/O; alert delivery is the caller's (TUI/stderr
+// notice + audit log), with the pre-existing completion-notify webhook
+// reusable by hosts that forward QuotaAlert details through
+// notify.SendCompletion.
 type QuotaStore struct {
 	mu     sync.Mutex
 	path   string
 	limits QuotaLimits
 	data   *quotaFile
 	loaded bool
+	now    func() time.Time
 }
 
 // DefaultQuotaPath returns the default persisted quota-counter location.
@@ -514,16 +570,179 @@ func DefaultQuotaPath() string {
 // NewQuotaStore creates a store over the JSON file at path. A disabled
 // (all-zero) limit set records nothing and writes no file.
 func NewQuotaStore(path string, limits QuotaLimits) *QuotaStore {
-	return &QuotaStore{path: path, limits: limits}
+	return &QuotaStore{path: path, limits: limits, now: time.Now}
+}
+
+// NewQuotaStoreWithClock is NewQuotaStore with an injectable clock (tests
+// and hosts that need deterministic window boundaries); nil means
+// time.Now. The clock is consulted on every Record/Counter/load, so a
+// single store rotates buckets as the returned time advances.
+func NewQuotaStoreWithClock(path string, limits QuotaLimits, now func() time.Time) *QuotaStore {
+	if now == nil {
+		now = time.Now
+	}
+	return &QuotaStore{path: path, limits: limits, now: now}
+}
+
+func (q *QuotaStore) clockNow() time.Time {
+	if q.now != nil {
+		return q.now()
+	}
+	return time.Now()
+}
+
+func (q *QuotaStore) windowDuration() time.Duration {
+	if q.limits.Window > 0 {
+		return q.limits.Window
+	}
+	return 0
+}
+
+// quotaBucketStart returns the epoch-aligned bucket start (Unix nanos,
+// UTC) containing now for the given window, or (0, zero time) for
+// cumulative counters. Bucketing by Unix nanos keeps sub-second windows
+// exact and makes every process agree on boundaries for a given clock.
+func quotaBucketStart(now time.Time, window time.Duration) (int64, time.Time) {
+	if window <= 0 {
+		return 0, time.Time{}
+	}
+	w := int64(window)
+	n := now.UnixNano()
+	r := n % w
+	if r < 0 {
+		r += w
+	}
+	start := n - r
+	return start, time.Unix(0, start).UTC()
+}
+
+// currentBucketLocked reports the bucket key ("0" for cumulative, else
+// bucket-start Unix nanos as a decimal string), its start nanos, and its
+// start time for the store's configured window at the current clock time.
+func (q *QuotaStore) currentBucketLocked() (string, int64, time.Time) {
+	window := q.windowDuration()
+	if window <= 0 {
+		return "0", 0, time.Time{}
+	}
+	start, startTime := quotaBucketStart(q.clockNow(), window)
+	return strconv.FormatInt(start, 10), start, startTime
+}
+
+func cloneAlerted(m map[string]bool) map[string]bool {
+	if len(m) == 0 {
+		return map[string]bool{}
+	}
+	out := make(map[string]bool, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func quotaWindowCounterFromFlat(c *quotaCounter) *quotaWindowCounter {
+	return &quotaWindowCounter{
+		Tokens: c.Tokens, CostUSD: c.CostUSD, Requests: c.Requests,
+		Alerted: cloneAlerted(c.Alerted),
+	}
+}
+
+// normalizeCounterLocked seeds a loaded counter's bucket map from whichever
+// persisted shape was loaded, applying the v1->v2 migration rules:
+//   - no buckets (v1 cumulative file): the flat counters become the
+//     current bucket's counters (bucket "0" when cumulative), alert
+//     state included — pre-window usage therefore counts against the
+//     first window instead of being forgiven or re-alerted;
+//   - only the cumulative "0" bucket, now opened windowed: that bucket
+//     migrates into the current window the same way;
+//   - real buckets present but none current: nothing is seeded, so an
+//     expired window never resurrects into the new one;
+//   - real buckets present, opened cumulatively: bucket "0" is seeded
+//     from the flat mirror (the last synced current window).
+func normalizeCounterLocked(c *quotaCounter, bucketKey string) {
+	if c == nil {
+		return
+	}
+	if c.Windows == nil {
+		c.Windows = map[string]*quotaWindowCounter{}
+	}
+	if len(c.Windows) == 0 {
+		c.Windows[bucketKey] = quotaWindowCounterFromFlat(c)
+		return
+	}
+	if _, ok := c.Windows[bucketKey]; ok {
+		return
+	}
+	if bucketKey == "0" {
+		c.Windows["0"] = quotaWindowCounterFromFlat(c)
+		return
+	}
+	if legacy, ok := c.Windows["0"]; ok && len(c.Windows) == 1 {
+		c.Windows[bucketKey] = legacy
+		delete(c.Windows, "0")
+	}
+}
+
+// bucketLocked returns the counter's bucket for bucketKey, creating it
+// when absent. With windows enabled it first prunes every other bucket
+// (rotation on write): expired windows are discarded, alert state with
+// them, so thresholds can fire again in the new window.
+func (q *QuotaStore) bucketLocked(c *quotaCounter, bucketKey string) *quotaWindowCounter {
+	if c.Windows == nil {
+		c.Windows = map[string]*quotaWindowCounter{}
+	}
+	if q.windowDuration() > 0 {
+		for k := range c.Windows {
+			if k != bucketKey {
+				delete(c.Windows, k)
+			}
+		}
+	}
+	b, ok := c.Windows[bucketKey]
+	if !ok {
+		b = &quotaWindowCounter{}
+		c.Windows[bucketKey] = b
+	}
+	if b.Alerted == nil {
+		b.Alerted = map[string]bool{}
+	}
+	return b
+}
+
+// syncCounterLocked mirrors the current bucket into the flat v1 fields
+// (and prunes expired buckets when windowed) before persisting, so the
+// file stays readable by older builds as "current window values".
+func (q *QuotaStore) syncCounterLocked(c *quotaCounter, bucketKey string, bucketStart int64) {
+	if c == nil {
+		return
+	}
+	if q.windowDuration() > 0 {
+		for k := range c.Windows {
+			if k != bucketKey {
+				delete(c.Windows, k)
+			}
+		}
+	}
+	b := c.Windows[bucketKey]
+	if b == nil {
+		c.Tokens, c.CostUSD, c.Requests = 0, 0, 0
+		c.Alerted = nil
+		c.WindowStart = bucketStart
+		return
+	}
+	c.Tokens, c.CostUSD, c.Requests = b.Tokens, b.CostUSD, b.Requests
+	c.Alerted = b.Alerted
+	c.WindowStart = bucketStart
 }
 
 // Limits returns the configured quota ceilings.
 func (q *QuotaStore) Limits() QuotaLimits { return q.limits }
 
-// Record adds one request's usage to the project (and agent, when agentType
-// is the subagent type from UsageAttribution) counters, persists them, and
-// returns any threshold alerts newly crossed. With quotas disabled it is a
-// no-op (no file write).
+// Record adds one request's usage to the current window bucket of the
+// project (and agent, when agentType is the subagent type from
+// UsageAttribution) counters, persists them, and returns any threshold
+// alerts newly crossed in this window. Crossing into a new window
+// rotates the affected counters to the new bucket before adding. With
+// quotas disabled it is a no-op (no file write).
 func (q *QuotaStore) Record(projectPath, agentType string, tokens int, costUSD float64) ([]QuotaAlert, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -533,20 +752,24 @@ func (q *QuotaStore) Record(projectPath, agentType string, tokens int, costUSD f
 	if err := q.loadLocked(); err != nil {
 		return nil, err
 	}
+	bucketKey, _, bucketStart := q.currentBucketLocked()
+	window := q.windowDuration()
 	var alerts []QuotaAlert
 	if strings.TrimSpace(projectPath) != "" {
 		c := q.counterLocked(q.data.Projects, projectPath)
-		c.Tokens += tokens
-		c.CostUSD += costUSD
-		c.Requests++
-		alerts = append(alerts, checkQuotaAlerts("project", projectPath, c, float64(q.limits.ProjectTokens), q.limits.ProjectCostUSD)...)
+		b := q.bucketLocked(c, bucketKey)
+		b.Tokens += tokens
+		b.CostUSD += costUSD
+		b.Requests++
+		alerts = append(alerts, checkQuotaAlerts("project", projectPath, b, float64(q.limits.ProjectTokens), q.limits.ProjectCostUSD, bucketStart, window)...)
 	}
 	if strings.TrimSpace(agentType) != "" {
 		c := q.counterLocked(q.data.Agents, agentType)
-		c.Tokens += tokens
-		c.CostUSD += costUSD
-		c.Requests++
-		alerts = append(alerts, checkQuotaAlerts("agent", agentType, c, float64(q.limits.AgentTokens), q.limits.AgentCostUSD)...)
+		b := q.bucketLocked(c, bucketKey)
+		b.Tokens += tokens
+		b.CostUSD += costUSD
+		b.Requests++
+		alerts = append(alerts, checkQuotaAlerts("agent", agentType, b, float64(q.limits.AgentTokens), q.limits.AgentCostUSD, bucketStart, window)...)
 	}
 	if err := q.saveLocked(); err != nil {
 		return alerts, err
@@ -554,7 +777,13 @@ func (q *QuotaStore) Record(projectPath, agentType string, tokens int, costUSD f
 	return alerts, nil
 }
 
-// Counter returns a copy of the persisted counter for a scope key.
+// Counter returns a copy of the current window bucket's counter for a
+// scope key (the cumulative counter when windows are disabled; the flat
+// fields and WindowStart mirror that bucket). Reading rotates lazily:
+// if the persisted buckets all belong to expired windows, the current
+// bucket is empty and Counter reports false (in memory only — nothing
+// is written until the next Record/Reset). It reports false likewise
+// when the scope key has no persisted counter at all.
 func (q *QuotaStore) Counter(scope, key string) (quotaCounter, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -572,17 +801,30 @@ func (q *QuotaStore) Counter(scope, key string) (quotaCounter, bool) {
 	if !ok {
 		return quotaCounter{}, false
 	}
-	cp := *c
-	if c.Alerted != nil {
-		cp.Alerted = make(map[string]bool, len(c.Alerted))
-		for k, v := range c.Alerted {
-			cp.Alerted[k] = v
+	bucketKey, bucketStart, _ := q.currentBucketLocked()
+	if q.windowDuration() > 0 {
+		for k := range c.Windows {
+			if k != bucketKey {
+				delete(c.Windows, k)
+			}
 		}
+	}
+	b, ok := c.Windows[bucketKey]
+	if !ok || b == nil {
+		return quotaCounter{}, false
+	}
+	cp := quotaCounter{
+		Tokens: b.Tokens, CostUSD: b.CostUSD, Requests: b.Requests,
+		Alerted: cloneAlerted(b.Alerted), WindowStart: bucketStart,
+		Windows: map[string]*quotaWindowCounter{
+			bucketKey: {Tokens: b.Tokens, CostUSD: b.CostUSD, Requests: b.Requests, Alerted: cloneAlerted(b.Alerted)},
+		},
 	}
 	return cp, true
 }
 
-// Reset drops the persisted counter for a scope key (host/test maintenance).
+// Reset drops the persisted counter for a scope key in every window
+// bucket (host/test maintenance).
 func (q *QuotaStore) Reset(scope, key string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -603,17 +845,24 @@ func (q *QuotaStore) Reset(scope, key string) error {
 func (q *QuotaStore) counterLocked(m map[string]*quotaCounter, key string) *quotaCounter {
 	c, ok := m[key]
 	if !ok {
-		c = &quotaCounter{Alerted: map[string]bool{}}
+		c = &quotaCounter{Alerted: map[string]bool{}, Windows: map[string]*quotaWindowCounter{}}
 		m[key] = c
 	}
 	if c.Alerted == nil {
 		c.Alerted = map[string]bool{}
 	}
+	if c.Windows == nil {
+		c.Windows = map[string]*quotaWindowCounter{}
+	}
 	return c
 }
 
-func checkQuotaAlerts(scope, key string, c *quotaCounter, tokenLimit, costLimit float64) []QuotaAlert {
+func checkQuotaAlerts(scope, key string, c *quotaWindowCounter, tokenLimit, costLimit float64, windowStart time.Time, window time.Duration) []QuotaAlert {
 	var alerts []QuotaAlert
+	windowSuffix := ""
+	if window > 0 {
+		windowSuffix = fmt.Sprintf(" (window starting %s)", windowStart.Format(time.RFC3339))
+	}
 	for _, axis := range []struct {
 		name  string
 		used  float64
@@ -634,7 +883,8 @@ func checkQuotaAlerts(scope, key string, c *quotaCounter, tokenLimit, costLimit 
 			alerts = append(alerts, QuotaAlert{
 				Scope: scope, Key: key, Axis: axis.name, Level: "limit_reached", Pct: pct,
 				Used: axis.used, Limit: axis.limit,
-				Detail: fmt.Sprintf("%s %s usage quota reached (%.0f%% of limit)", scope, axis.name, pct),
+				Detail:      fmt.Sprintf("%s %s usage quota reached (%.0f%% of limit)%s", scope, axis.name, pct, windowSuffix),
+				WindowStart: windowStart, Window: window,
 			})
 			continue
 		}
@@ -643,7 +893,8 @@ func checkQuotaAlerts(scope, key string, c *quotaCounter, tokenLimit, costLimit 
 			alerts = append(alerts, QuotaAlert{
 				Scope: scope, Key: key, Axis: axis.name, Level: "warning", Pct: pct,
 				Used: axis.used, Limit: axis.limit,
-				Detail: fmt.Sprintf("%s %s usage at %.0f%% of quota — 80%% warning", scope, axis.name, pct),
+				Detail:      fmt.Sprintf("%s %s usage at %.0f%% of quota — 80%% warning%s", scope, axis.name, pct, windowSuffix),
+				WindowStart: windowStart, Window: window,
 			})
 		}
 	}
@@ -654,7 +905,7 @@ func (q *QuotaStore) loadLocked() error {
 	if q.loaded {
 		return nil
 	}
-	q.data = &quotaFile{Version: 1, Projects: map[string]*quotaCounter{}, Agents: map[string]*quotaCounter{}}
+	q.data = &quotaFile{Version: quotaFileVersion, Projects: map[string]*quotaCounter{}, Agents: map[string]*quotaCounter{}}
 	q.loaded = true
 	if q.path == "" {
 		return nil
@@ -670,11 +921,24 @@ func (q *QuotaStore) loadLocked() error {
 	if err := json.Unmarshal(data, &f); err != nil {
 		return fmt.Errorf("quota store: parse %s: %w", q.path, err)
 	}
+	if f.Version > quotaFileVersion {
+		return fmt.Errorf("quota store: %s has unsupported version %d (newest supported %d)", q.path, f.Version, quotaFileVersion)
+	}
 	if f.Projects == nil {
 		f.Projects = map[string]*quotaCounter{}
 	}
 	if f.Agents == nil {
 		f.Agents = map[string]*quotaCounter{}
+	}
+	// Migrate v1 (and cumulative-bucket) counters into bucketed form;
+	// see normalizeCounterLocked for the rules. The file itself is only
+	// rewritten (as version 2) on the next Record/Reset.
+	bucketKey, _, _ := q.currentBucketLocked()
+	for _, c := range f.Projects {
+		normalizeCounterLocked(c, bucketKey)
+	}
+	for _, c := range f.Agents {
+		normalizeCounterLocked(c, bucketKey)
 	}
 	q.data = &f
 	return nil
@@ -683,6 +947,14 @@ func (q *QuotaStore) loadLocked() error {
 func (q *QuotaStore) saveLocked() error {
 	if q.path == "" || q.data == nil {
 		return nil
+	}
+	q.data.Version = quotaFileVersion
+	bucketKey, bucketStart, _ := q.currentBucketLocked()
+	for _, c := range q.data.Projects {
+		q.syncCounterLocked(c, bucketKey, bucketStart)
+	}
+	for _, c := range q.data.Agents {
+		q.syncCounterLocked(c, bucketKey, bucketStart)
 	}
 	data, err := json.MarshalIndent(q.data, "", "  ")
 	if err != nil {
@@ -722,7 +994,12 @@ func (q *QuotaStore) saveLocked() error {
 // local-only default channel; TUI surfacing happens via the stream event
 // the caller emits alongside this call.
 func warnQuotaAlert(alert QuotaAlert) {
-	slog.Warn("usage quota alert",
+	args := []any{
 		"scope", alert.Scope, "key", alert.Key, "axis", alert.Axis,
-		"level", alert.Level, "pct", alert.Pct, "detail", alert.Detail)
+		"level", alert.Level, "pct", alert.Pct, "detail", alert.Detail,
+	}
+	if alert.Window > 0 {
+		args = append(args, "window", alert.Window.String(), "window_start", alert.WindowStart.Format(time.RFC3339))
+	}
+	slog.Warn("usage quota alert", args...)
 }
