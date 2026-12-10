@@ -63,6 +63,69 @@ type Task struct {
 	Checkpoint map[string]any `json:"checkpoint,omitempty"`
 }
 
+// DeclaredPathsMetadataKey is the Task.Metadata key carrying the
+// repo-relative paths/globs a task expects to touch. `mission --from-tasks`
+// turns these into Feature.DeclaredPaths so the multi-agent pre-claim can
+// reserve them before dispatch (mirrors the planner JSON declared_paths).
+const DeclaredPathsMetadataKey = "declared_paths"
+
+// DeclaredPaths returns the task's declared paths from Metadata (the
+// "declared_paths" or "declaredPaths" key), normalized: trimmed,
+// de-duplicated, order-preserving. Tasks persisted to disk reload Metadata
+// values as []any, so string, []string, and []any-of-string shapes are all
+// accepted. A task with no declared paths returns nil — the mission
+// pre-claim is then a no-op for it (legacy behaviour).
+func (t *Task) DeclaredPaths() []string {
+	if t == nil || len(t.Metadata) == 0 {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool)
+	for _, key := range []string{DeclaredPathsMetadataKey, "declaredPaths"} {
+		v, ok := t.Metadata[key]
+		if !ok {
+			continue
+		}
+		for _, p := range declaredPathsFromValue(v) {
+			if p == "" || seen[p] {
+				continue
+			}
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func declaredPathsFromValue(v any) []string {
+	switch val := v.(type) {
+	case string:
+		if strings.TrimSpace(val) == "" {
+			return nil
+		}
+		return []string{strings.TrimSpace(val)}
+	case []string:
+		out := make([]string, 0, len(val))
+		for _, s := range val {
+			if s = strings.TrimSpace(s); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(val))
+		for _, item := range val {
+			if s, ok := item.(string); ok {
+				if s = strings.TrimSpace(s); s != "" {
+					out = append(out, s)
+				}
+			}
+		}
+		return out
+	}
+	return nil
+}
+
 // EffectiveMaxAttempts resolves the retry budget for a task.
 func (t *Task) EffectiveMaxAttempts() int {
 	if t.MaxAttempts > 0 {
@@ -242,6 +305,11 @@ type TaskCreateInput struct {
 	ParentID     string           `json:"parentId"`
 	Dependencies []TaskDependency `json:"dependencies"`
 	Metadata     map[string]any   `json:"metadata"`
+	// DeclaredPaths are the repo-relative paths/globs this task expects to
+	// touch. Stored in Metadata under DeclaredPathsMetadataKey (merged with
+	// any metadata declared_paths) so `mission --from-tasks` can pre-claim
+	// them, mirroring the planner JSON declared_paths field.
+	DeclaredPaths []string `json:"declared_paths,omitempty"`
 }
 
 func (TaskCreateTool) Name() string        { return "TaskCreate" }
@@ -265,7 +333,8 @@ func (TaskCreateTool) Schema() ToolSchema {
 					"type":     {Type: "string", Enum: []interface{}{"blocks", "related", "parent-child"}},
 				},
 			}, Description: "Typed dependencies"},
-			"metadata": {Type: "object", Description: "Arbitrary metadata to attach to the task"},
+			"metadata":       {Type: "object", Description: "Arbitrary metadata to attach to the task"},
+			"declared_paths": {Type: "array", Items: &SchemaProperty{Type: "string"}, Description: "Repo-relative paths/globs this task expects to touch (e.g. internal/api/*.go); pre-claimed by mission --from-tasks. Equivalent to metadata {\"declared_paths\": [...]}."},
 		},
 		Required: []string{"subject", "description"},
 	}
@@ -292,6 +361,22 @@ func (TaskCreateTool) Execute(ctx context.Context, input json.RawMessage) (strin
 	}
 	if p.Description == "" {
 		return "", fmt.Errorf("description is required")
+	}
+	if len(p.DeclaredPaths) > 0 {
+		if p.Metadata == nil {
+			p.Metadata = map[string]any{}
+		}
+		merged := append(declaredPathsFromValue(p.Metadata[DeclaredPathsMetadataKey]), p.DeclaredPaths...)
+		seen := make(map[string]bool, len(merged))
+		paths := make([]string, 0, len(merged))
+		for _, path := range merged {
+			if path == "" || seen[path] {
+				continue
+			}
+			seen[path] = true
+			paths = append(paths, path)
+		}
+		p.Metadata[DeclaredPathsMetadataKey] = paths
 	}
 	task := store.CreateWithParent(p.Subject, p.Description, p.ActiveForm, p.Metadata, p.ParentID)
 	if len(p.Dependencies) > 0 {
@@ -350,25 +435,27 @@ func (TaskGetTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 		out, _ := json.Marshal(map[string]any{"task": nil})
 		return string(out), nil
 	}
-	out, _ := json.Marshal(map[string]any{
-		"task": map[string]any{
-			"id":           task.ID,
-			"parentId":     task.ParentID,
-			"subject":      task.Subject,
-			"description":  task.Description,
-			"status":       task.Status,
-			"dependencies": task.Dependencies,
-			"attempts":     task.Attempts,
-			"maxAttempts":  task.EffectiveMaxAttempts(),
-			"lastError":    task.LastError,
-			"checkpoint":   task.Checkpoint,
-			"owner":        task.Owner,
-			"activeForm":   task.ActiveForm,
-			"createdAt":    task.CreatedAt,
-			"updatedAt":    task.UpdatedAt,
-			"retryBackoff": task.Metadata["retryBackoffTick"],
-		},
-	})
+	taskMap := map[string]any{
+		"id":           task.ID,
+		"parentId":     task.ParentID,
+		"subject":      task.Subject,
+		"description":  task.Description,
+		"status":       task.Status,
+		"dependencies": task.Dependencies,
+		"attempts":     task.Attempts,
+		"maxAttempts":  task.EffectiveMaxAttempts(),
+		"lastError":    task.LastError,
+		"checkpoint":   task.Checkpoint,
+		"owner":        task.Owner,
+		"activeForm":   task.ActiveForm,
+		"createdAt":    task.CreatedAt,
+		"updatedAt":    task.UpdatedAt,
+		"retryBackoff": task.Metadata["retryBackoffTick"],
+	}
+	if paths := task.DeclaredPaths(); len(paths) > 0 {
+		taskMap["declared_paths"] = paths
+	}
+	out, _ := json.Marshal(map[string]any{"task": taskMap})
 	return string(out), nil
 }
 

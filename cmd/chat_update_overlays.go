@@ -105,5 +105,7 @@ func (m *chatModel) closeSessionPicker() {
 	m.sessionPickerEntries = nil
 	m.sessionPickerFiltered = nil
 	m.sessionPickerSel = 0
+	m.sessionPickerFTSCacheQuery = ""
+	m.sessionPickerFTSCacheIDs = nil
 	m.viewDirty = true
 }

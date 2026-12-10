@@ -32,7 +32,9 @@ func formatHistory(entries []store.Entry) string {
 // SearchReport formats matching saved-session messages for a terminal client.
 // found is false when the query has no results.
 func SearchReport(query string, maxResults int) (report string, found bool, err error) {
-	results, err := store.SearchSessions(query, maxResults)
+	// Unified FTS5-first search (see search_fts.go); identical linear
+	// fallback when the index is unavailable or returns no matches.
+	results, err := SearchSessions(query, maxResults)
 	if err != nil {
 		return "", false, err
 	}

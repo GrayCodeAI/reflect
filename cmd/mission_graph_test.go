@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"reflect"
 	"testing"
 
 	mission "github.com/GrayCodeAI/reflect/internal/multiagent"
@@ -31,5 +32,33 @@ func TestMissionFeaturesFromTasks(t *testing.T) {
 	}
 	if features[0].Status != mission.FeaturePending {
 		t.Fatalf("status = %s, want pending", features[0].Status)
+	}
+}
+
+// Tasks carrying declared_paths (metadata) become feature DeclaredPaths so
+// the mission pre-claim reserves them; tasks without any keep nil (no-op).
+func TestMissionFeaturesFromTasksDeclaredPaths(t *testing.T) {
+	store := &tool.TaskStore{}
+	store.Reset()
+	root := store.Create("Root", "Root behavior", "", map[string]any{
+		tool.DeclaredPathsMetadataKey: []any{"internal/api/*.go"},
+	})
+	child := store.Create("Child", "Child behavior", "", nil)
+	store.Update(child.ID, func(task *tool.Task) {
+		task.Dependencies = []tool.TaskDependency{{TargetID: root.ID, Type: "blocks"}}
+	})
+
+	features, _, err := missionFeaturesFromTasks(store, "mission123")
+	if err != nil {
+		t.Fatalf("missionFeaturesFromTasks() error = %v", err)
+	}
+	if len(features) != 2 {
+		t.Fatalf("features = %d, want 2", len(features))
+	}
+	if !reflect.DeepEqual(features[0].DeclaredPaths, []string{"internal/api/*.go"}) {
+		t.Fatalf("root DeclaredPaths = %v, want [internal/api/*.go]", features[0].DeclaredPaths)
+	}
+	if features[1].DeclaredPaths != nil {
+		t.Fatalf("child DeclaredPaths = %v, want nil (legacy no-pre-claim)", features[1].DeclaredPaths)
 	}
 }
