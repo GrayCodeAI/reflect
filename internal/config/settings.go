@@ -124,6 +124,14 @@ type Settings struct {
 	// (P1-7/G19). Nil/unset = OFF (default). REFLECT_MEMORY_TOOL env
 	// overrides when set to 1/true/yes/on or 0/false/no/off.
 	MemoryTool *bool `json:"memory_tool,omitempty"`
+	// SkillDistillation enables the opt-in session-end skill distiller
+	// wired into SessionLifecycle (top20 follow-up). Nil/unset = OFF
+	// (default): no SkillStore is constructed and behaviour is unchanged.
+	// REFLECT_SKILL_DISTILLATION env overrides when set to a recognised
+	// boolean. Even when enabled, distilled skills are approval-gated
+	// (see cmd/skill_distillation.go): no interactive approver means the
+	// draft is quarantined, never activated.
+	SkillDistillation *bool `json:"skill_distillation,omitempty"`
 }
 
 // MemoryToolEnabled reports whether the model-callable memory tool is
@@ -142,6 +150,24 @@ func (s Settings) MemoryToolEnabled() bool {
 		}
 	}
 	return s.MemoryTool != nil && *s.MemoryTool
+}
+
+// SkillDistillationEnabled reports whether session-end skill distillation
+// is enabled. Default OFF; the REFLECT_SKILL_DISTILLATION env var wins
+// over the setting when set to a recognised boolean, and unrecognised
+// values fail closed (off).
+func (s Settings) SkillDistillationEnabled() bool {
+	if v := strings.TrimSpace(os.Getenv("REFLECT_SKILL_DISTILLATION")); v != "" {
+		switch strings.ToLower(v) {
+		case "1", "true", "yes", "on":
+			return true
+		case "0", "false", "no", "off":
+			return false
+		default:
+			return false
+		}
+	}
+	return s.SkillDistillation != nil && *s.SkillDistillation
 }
 
 // CurrentPolicySchemaVersion 2 is the collapsed three-mode encoding
@@ -474,6 +500,9 @@ func projectSafeSettings(project Settings) Settings {
 	// A cloned repo must not be able to opt itself into auto-shipping.
 	project.ShipAutoCommit = nil
 	project.MemoryTool = nil
+	// A cloned repo must not be able to opt itself into paying an LLM
+	// call at every complex session end and writing global skills.
+	project.SkillDistillation = nil
 	// Usage limits only restrict, but a repo-local file raising them would
 	// loosen the user's global ceilings; keep the section user-global only
 	// (per-project counters still key off the project path at runtime).
@@ -598,6 +627,9 @@ func MergeSettings(base, override Settings) Settings {
 	}
 	if override.MemoryTool != nil {
 		base.MemoryTool = override.MemoryTool
+	}
+	if override.SkillDistillation != nil {
+		base.SkillDistillation = override.SkillDistillation
 	}
 	if override.AutoCommit != nil {
 		base.AutoCommit = override.AutoCommit
@@ -832,6 +864,11 @@ func SettingValue(s Settings, key string) (string, bool) {
 			return "true", true
 		}
 		return "false", true
+	case "skilldistillation", "skilldistillationenabled":
+		if s.SkillDistillationEnabled() {
+			return "true", true
+		}
+		return "false", true
 	case "deploymentrouting":
 		return DeploymentRoutingLabel(s), true
 	case "glmthinking", "glmthinkingenabled":
@@ -982,6 +1019,17 @@ func SetGlobalSetting(key, value string) error {
 			s.MemoryTool = &enabled
 		default:
 			return fmt.Errorf("memory_tool must be true or false")
+		}
+	case "skilldistillation", "skilldistillationenabled":
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "1", "true", "yes", "on", "enable":
+			enabled := true
+			s.SkillDistillation = &enabled
+		case "0", "false", "no", "off", "disable":
+			enabled := false
+			s.SkillDistillation = &enabled
+		default:
+			return fmt.Errorf("skill_distillation must be true or false")
 		}
 	case "usagelimits.maxsteps", "usagelimits.maxrequests", "usagelimits.tokenbudget",
 		"usagelimits.wallclockseconds", "usagelimits.wallclock", "usagelimits.maxtoolcalls",

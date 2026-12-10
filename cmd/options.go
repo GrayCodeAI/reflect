@@ -494,9 +494,24 @@ func configureSessionStartup(sess *engine.Session, settings reflectconfig.Settin
 	}
 
 	// Session lifecycle: self-improvement loop (learn from sessions)
-	sess.LifecycleSvc().SetLifecycle(&lifecycle.SessionLifecycle{
+	lc := &lifecycle.SessionLifecycle{
 		Memory: &lifecycle.EvolvingMemoryAdapter{EM: memory.NewEvolvingMemory()},
-	})
+	}
+	// Skill distillation (top20 follow-up): opt-in via
+	// settings.skill_distillation (default OFF — no store is constructed
+	// and behaviour is unchanged). When enabled, complex successful
+	// sessions distill through the approval-gated adapter; the approver
+	// resolves the session's interactive AskUser callback at decision
+	// time, so headless runs (no AskUserFn) deny by default and drafts
+	// quarantine instead of auto-activating. Never wired for SSH
+	// workspaces, which are headless by construction (like auto-commit
+	// and hunk tracking above).
+	if p.Choice("tools") != "tools.ssh" {
+		if store := skillDistillationStore(sess, settings, skillApprovalFromAskUser(sess), nil); store != nil {
+			lc.SkillStore = store
+		}
+	}
+	sess.LifecycleSvc().SetLifecycle(lc)
 
 	// Reflector: verbal self-reflection on tool failures (Reflexion-style)
 	sess.LifecycleSvc().SetReflector(engine.NewReflector(sess, sess.Model()))
