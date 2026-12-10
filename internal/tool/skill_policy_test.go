@@ -12,6 +12,8 @@ import (
 )
 
 func TestSkillTool_PolicyAndRendering(t *testing.T) {
+	// Default-on curator recording must not touch real state in tests.
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
 	runtime := plugin.NewRuntimeSkillProvider("test-policy")
 	runtime.AddSkill(plugin.SkillEntry{
 		Name:         "allowed-skill",

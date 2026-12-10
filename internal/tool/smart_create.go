@@ -719,6 +719,10 @@ func (t *SmartCreateTool) Execute(ctx context.Context, input json.RawMessage) (s
 	if content == "" {
 		out = fmt.Sprintf("Created empty file: %s", params.Path)
 	}
+	// LSP format-on-edit after the guarded write (env-gated off by
+	// default; warning-only on failure), mirroring Write — the note
+	// lands in out before the hierarchy append below.
+	out += postWriteLSPFormat(ctx, params.Path)
 	// Hierarchy trigger: same plain-text, bounded-append seam as
 	// StructuredEdit. Reached only after a successful write, so every
 	// error return above (outside-root, template failure, already

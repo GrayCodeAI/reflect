@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path/filepath"
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/plugin"
@@ -42,12 +43,20 @@ var skillsQuarantinePromoteCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		yes, _ := cmd.Flags().GetBool("yes")
+		jsonOut, _ := cmd.Flags().GetBool("json")
 		path, err := promoteQuarantinedSkillCLI(args[0], yes, CanPrompt(), cmd.InOrStdin(), cmd.OutOrStdout())
 		if err != nil {
 			if path != "" {
 				return fmt.Errorf("%w (draft left at %s)", err, path)
 			}
 			return err
+		}
+		if jsonOut {
+			return writeQuarantineJSON(cmd.OutOrStdout(), quarantinePromoteJSON{
+				Name:     args[0],
+				Path:     path,
+				Promoted: true,
+			})
 		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Promoted quarantined skill %q to %s\n", args[0], path)
 		return nil
@@ -60,9 +69,24 @@ var skillsQuarantineRemoveCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		yes, _ := cmd.Flags().GetBool("yes")
+		jsonOut, _ := cmd.Flags().GetBool("json")
+		// Capture the draft identity before removal for the JSON
+		// result; a lookup miss here surfaces as the removal error.
+		name, draftPath := args[0], ""
+		if _, p, err := plugin.ReadQuarantinedSkill(args[0]); err == nil {
+			draftPath = p
+			name = filepath.Base(filepath.Dir(p))
+		}
 		removed, err := removeQuarantinedSkillCLI(args[0], yes, confirmDestructive)
 		if err != nil {
 			return err
+		}
+		if jsonOut {
+			return writeQuarantineJSON(cmd.OutOrStdout(), quarantineRemoveJSON{
+				Name:    name,
+				Path:    draftPath,
+				Removed: removed,
+			})
 		}
 		if !removed {
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), auditTint("Cancelled.", textMuted))
@@ -71,6 +95,35 @@ var skillsQuarantineRemoveCmd = &cobra.Command{
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\n", auditTint("Removed quarantined skill draft "+args[0]+".", textPrimary))
 		return nil
 	},
+}
+
+// quarantinePromoteJSON is the --json result shape for
+// `skills quarantine promote` (path is the activated skill's path).
+type quarantinePromoteJSON struct {
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	Promoted bool   `json:"promoted"`
+}
+
+// quarantineRemoveJSON is the --json result shape for
+// `skills quarantine remove`, mirroring the list record's name/path
+// for the draft that was (or, when declined, was not) removed. Path is
+// empty when no draft was found under the requested name.
+type quarantineRemoveJSON struct {
+	Name    string `json:"name"`
+	Path    string `json:"path,omitempty"`
+	Removed bool   `json:"removed"`
+}
+
+// writeQuarantineJSON emits v as indented JSON, the same shape list
+// uses.
+func writeQuarantineJSON(out io.Writer, v interface{}) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintln(out, string(data))
+	return nil
 }
 
 // printQuarantinedSkills renders the quarantine list (text or JSON)
@@ -96,10 +149,11 @@ func printQuarantinedSkills(out io.Writer, jsonOut bool) error {
 }
 
 // formatQuarantinedSkills renders one line per draft: name, draft
-// path, staged time (the draft's mtime — the only timestamp
-// recorded), and the reason the draft is still blocked. The
-// original quarantine cause is not recorded on disk, so a
-// lint-clean draft is labelled as awaiting approval instead of
+// path, staged time (the draft's mtime), and the quarantine reason.
+// The reason is the one recorded in the draft's meta.json sidecar
+// when present (with its source, when recorded); legacy drafts
+// without a sidecar carry the live-recomputed reason. A draft with
+// neither is lint-clean and labelled as awaiting approval instead of
 // inventing a history.
 func formatQuarantinedSkills(drafts []plugin.QuarantinedSkill) string {
 	if len(drafts) == 0 {
@@ -112,8 +166,14 @@ func formatQuarantinedSkills(drafts []plugin.QuarantinedSkill) string {
 			staged = d.StagedAt.Format(time.RFC3339)
 		}
 		reason := d.Reason
+		if reason == "" && d.ReasonKind != "" {
+			reason = string(d.ReasonKind)
+		}
 		if reason == "" {
 			reason = "lint-clean (awaiting approval)"
+		}
+		if d.Source != "" {
+			reason += fmt.Sprintf(" (source: %s)", d.Source)
 		}
 		out += fmt.Sprintf("%s  %s  staged %s  %s\n", d.Name, d.Path, staged, reason)
 	}
@@ -173,7 +233,9 @@ func removeQuarantinedSkillCLI(name string, yes bool, confirm func(prompt string
 func init() {
 	skillsQuarantineListCmd.Flags().Bool("json", false, "output as JSON")
 	skillsQuarantinePromoteCmd.Flags().Bool("yes", false, "approve promotion without the interactive prompt (still lint-gated)")
+	skillsQuarantinePromoteCmd.Flags().Bool("json", false, "output as JSON")
 	skillsQuarantineRemoveCmd.Flags().Bool("yes", false, "confirm removing the quarantined draft")
+	skillsQuarantineRemoveCmd.Flags().Bool("json", false, "output as JSON")
 
 	skillsQuarantineCmd.AddCommand(skillsQuarantineListCmd)
 	skillsQuarantineCmd.AddCommand(skillsQuarantinePromoteCmd)

@@ -133,6 +133,12 @@ reflect skills remove <name>                # uninstall
 reflect skills audit                        # security-scan installed skills
 ```
 
+Skill invocations are recorded for the skill curator by default (a small
+best-effort usage record, never blocking the invocation) so
+`reflect skills curator status/run` can archive cold agent-created skills
+with accurate usage data. To disable recording, set
+`REFLECT_SKILL_CURATOR=0` (`false`, `no`, and `off` also disable).
+
 ---
 
 ## Installing Skills

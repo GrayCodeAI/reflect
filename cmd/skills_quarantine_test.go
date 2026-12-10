@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -264,6 +265,12 @@ func TestSkillsQuarantineCommandWiring(t *testing.T) {
 	if byName["list"] != nil && byName["list"].Flags().Lookup("json") == nil {
 		t.Error("skills quarantine list is missing --json")
 	}
+	if byName["promote"] != nil && byName["promote"].Flags().Lookup("json") == nil {
+		t.Error("skills quarantine promote is missing --json")
+	}
+	if byName["remove"] != nil && byName["remove"].Flags().Lookup("json") == nil {
+		t.Error("skills quarantine remove is missing --json")
+	}
 }
 
 func TestSkillsQuarantineListRunE(t *testing.T) {
@@ -303,5 +310,101 @@ func TestSkillsQuarantinePromoteRunEHeadlessRefuses(t *testing.T) {
 	}
 	if _, statErr := os.Stat(draftPath); statErr != nil {
 		t.Fatalf("draft must stay quarantined: %v", statErr)
+	}
+}
+
+func TestSkillsQuarantineListShowsRecordedReason(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	if _, err := plugin.SaveNewSkillGated("tidy-skill", quarantineTestSkillBody, plugin.SkillGateOptions{
+		RequireApproval: true,
+		Source:          "test-source",
+		Approve:         func(plugin.SkillApprovalRequest) (bool, error) { return false, nil },
+	}); err == nil {
+		t.Fatal("expected denial")
+	}
+
+	drafts, err := plugin.ListQuarantinedSkills()
+	if err != nil || len(drafts) != 1 {
+		t.Fatalf("list = %+v, %v", drafts, err)
+	}
+	out := formatQuarantinedSkills(drafts)
+	for _, want := range []string{"was not approved", "(source: test-source)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("formatted list missing recorded reason %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "lint-clean (awaiting approval)") {
+		t.Errorf("recorded denial must not be labelled awaiting approval:\n%s", out)
+	}
+
+	var buf bytes.Buffer
+	if err := printQuarantinedSkills(&buf, true); err != nil {
+		t.Fatal(err)
+	}
+	var decoded []plugin.QuarantinedSkill
+	if err := json.Unmarshal(buf.Bytes(), &decoded); err != nil {
+		t.Fatalf("list --json output %q: %v", buf.String(), err)
+	}
+	if len(decoded) != 1 || decoded[0].ReasonKind != plugin.QuarantineReasonApprovalDenied || decoded[0].Source != "test-source" || decoded[0].QuarantinedAt.IsZero() {
+		t.Errorf("list --json record = %+v, want recorded denial fields", decoded)
+	}
+}
+
+func setQuarantineFlagsForTest(t *testing.T, cmd *cobra.Command, values map[string]string) {
+	t.Helper()
+	for name, value := range values {
+		if err := cmd.Flags().Set(name, value); err != nil {
+			t.Fatalf("set --%s=%s: %v", name, value, err)
+		}
+		name := name
+		t.Cleanup(func() { _ = cmd.Flags().Set(name, "false") })
+	}
+}
+
+func TestSkillsQuarantinePromoteRunEJSON(t *testing.T) {
+	setupQuarantineDraft(t, "tidy-skill", quarantineTestSkillBody)
+	setQuarantineFlagsForTest(t, skillsQuarantinePromoteCmd, map[string]string{"yes": "true", "json": "true"})
+
+	var buf bytes.Buffer
+	skillsQuarantinePromoteCmd.SetOut(&buf)
+	skillsQuarantinePromoteCmd.SetIn(strings.NewReader(""))
+	defer func() {
+		skillsQuarantinePromoteCmd.SetOut(os.Stdout)
+		skillsQuarantinePromoteCmd.SetIn(os.Stdin)
+	}()
+	if err := skillsQuarantinePromoteCmd.RunE(skillsQuarantinePromoteCmd, []string{"tidy-skill"}); err != nil {
+		t.Fatal(err)
+	}
+	var decoded quarantinePromoteJSON
+	if err := json.Unmarshal(buf.Bytes(), &decoded); err != nil {
+		t.Fatalf("promote --json output %q: %v", buf.String(), err)
+	}
+	if !decoded.Promoted || decoded.Name != "tidy-skill" || decoded.Path != quarantineActivePath("tidy-skill") {
+		t.Errorf("promote --json = %+v", decoded)
+	}
+	if _, err := os.Stat(quarantineActivePath("tidy-skill")); err != nil {
+		t.Fatalf("promoted skill not active: %v", err)
+	}
+}
+
+func TestSkillsQuarantineRemoveRunEJSON(t *testing.T) {
+	draftPath := setupQuarantineDraft(t, "tidy-skill", quarantineTestSkillBody)
+	setQuarantineFlagsForTest(t, skillsQuarantineRemoveCmd, map[string]string{"yes": "true", "json": "true"})
+
+	var buf bytes.Buffer
+	skillsQuarantineRemoveCmd.SetOut(&buf)
+	defer skillsQuarantineRemoveCmd.SetOut(os.Stdout)
+	if err := skillsQuarantineRemoveCmd.RunE(skillsQuarantineRemoveCmd, []string{"tidy-skill"}); err != nil {
+		t.Fatal(err)
+	}
+	var decoded quarantineRemoveJSON
+	if err := json.Unmarshal(buf.Bytes(), &decoded); err != nil {
+		t.Fatalf("remove --json output %q: %v", buf.String(), err)
+	}
+	if !decoded.Removed || decoded.Name != "tidy-skill" || decoded.Path != draftPath {
+		t.Errorf("remove --json = %+v, want removed draft path %q", decoded, draftPath)
+	}
+	if _, err := os.Stat(draftPath); !os.IsNotExist(err) {
+		t.Fatal("removed draft must be gone")
 	}
 }

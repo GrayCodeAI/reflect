@@ -1,7 +1,9 @@
 package plugin
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -181,12 +183,15 @@ func TestListQuarantinedSkills(t *testing.T) {
 			t.Errorf("draft %+v missing path/staged time", d)
 		}
 	}
-	if got := byName["tidy-skill"]; got.Reason != "" {
-		t.Errorf("lint-clean draft reason = %q, want empty", got.Reason)
+	if got := byName["tidy-skill"]; !strings.Contains(got.Reason, "was not approved") || got.ReasonKind != QuarantineReasonApprovalDenied {
+		t.Errorf("denied draft reason = %q kind = %q, want recorded denial", got.Reason, got.ReasonKind)
 	}
 	got := byName["bad-skill"]
 	if got.Reason == "" || !strings.Contains(got.Reason, "description") {
 		t.Errorf("lint-blocked draft reason = %q, want description finding", got.Reason)
+	}
+	if got.ReasonKind != QuarantineReasonLint {
+		t.Errorf("lint-blocked draft kind = %q, want %q", got.ReasonKind, QuarantineReasonLint)
 	}
 	if !got.StagedAt.Equal(staged) {
 		t.Errorf("staged = %v, want %v", got.StagedAt, staged)
@@ -282,6 +287,225 @@ func TestRemoveQuarantinedSkill(t *testing.T) {
 	}
 	if err := RemoveQuarantinedSkill("!!!"); err == nil {
 		t.Fatal("removing an invalid name must error")
+	}
+}
+
+// readDraftMetaForTest loads the meta.json sidecar beside a draft
+// SKILL.md path.
+func readDraftMetaForTest(t *testing.T, draftPath string) QuarantineMeta {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(draftPath), quarantineMetaFile))
+	if err != nil {
+		t.Fatalf("read sidecar: %v", err)
+	}
+	var meta QuarantineMeta
+	if err := json.Unmarshal(data, &meta); err != nil {
+		t.Fatalf("parse sidecar %q: %v", data, err)
+	}
+	return meta
+}
+
+func TestSaveNewSkillGated_WritesQuarantineMetaPerReasonKind(t *testing.T) {
+	bad := "---\nname: Not Kebab!\n---\nbody without description\n"
+	cases := []struct {
+		name       string
+		skillName  string
+		content    string
+		opts       SkillGateOptions
+		wantKind   QuarantineReasonKind
+		wantErrSub string
+	}{
+		{
+			name:       "lint",
+			skillName:  "Not Kebab!",
+			content:    bad,
+			opts:       SkillGateOptions{RequireApproval: true, Source: "lint-src", Approve: func(SkillApprovalRequest) (bool, error) { return true, nil }},
+			wantKind:   QuarantineReasonLint,
+			wantErrSub: "description",
+		},
+		{
+			name:       "oversize",
+			skillName:  "tidy-skill",
+			content:    gatedSkillBody + strings.Repeat("x", MaxAutoSkillBytes),
+			opts:       SkillGateOptions{Source: "oversize-src", Approve: func(SkillApprovalRequest) (bool, error) { return true, nil }},
+			wantKind:   QuarantineReasonOversize,
+			wantErrSub: "exceeds",
+		},
+		{
+			name:       "approval-denied",
+			skillName:  "tidy-skill",
+			content:    gatedSkillBody,
+			opts:       SkillGateOptions{RequireApproval: true, Source: "denied-src", Approve: func(SkillApprovalRequest) (bool, error) { return false, nil }},
+			wantKind:   QuarantineReasonApprovalDenied,
+			wantErrSub: "was not approved",
+		},
+		{
+			name:       "missing-approver",
+			skillName:  "tidy-skill",
+			content:    gatedSkillBody,
+			opts:       SkillGateOptions{RequireApproval: true, Source: "distiller"},
+			wantKind:   QuarantineReasonMissingApprover,
+			wantErrSub: "without an approver",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+			result, err := SaveNewSkillGated(tc.skillName, tc.content, tc.opts)
+			if err == nil || !result.Quarantined || result.Path == "" {
+				t.Fatalf("gated save = %+v, %v; want quarantined with error", result, err)
+			}
+			meta := readDraftMetaForTest(t, result.Path)
+			if meta.Reason != tc.wantKind {
+				t.Errorf("meta reason = %q, want %q", meta.Reason, tc.wantKind)
+			}
+			if !strings.Contains(meta.Error, tc.wantErrSub) {
+				t.Errorf("meta error = %q, want substring %q", meta.Error, tc.wantErrSub)
+			}
+			if meta.Source != tc.opts.Source {
+				t.Errorf("meta source = %q, want %q", meta.Source, tc.opts.Source)
+			}
+			if meta.StagedAt.IsZero() {
+				t.Error("meta staged_at must be recorded")
+			}
+			if strings.Contains(meta.Error, "# Tidy") || strings.Contains(meta.Error, "body without description") {
+				t.Errorf("meta error must not embed skill content: %q", meta.Error)
+			}
+			// List surfaces the recorded reason verbatim.
+			drafts, err := ListQuarantinedSkills()
+			if err != nil || len(drafts) != 1 {
+				t.Fatalf("list = %+v, %v; want one draft", drafts, err)
+			}
+			if drafts[0].Reason != meta.Error || drafts[0].ReasonKind != tc.wantKind || drafts[0].Source != tc.opts.Source || drafts[0].QuarantinedAt.IsZero() {
+				t.Errorf("listed draft = %+v, meta = %+v", drafts[0], meta)
+			}
+		})
+	}
+}
+
+func TestQuarantineMetaErrorBoundedAndRedacted(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	result, err := SaveNewSkillGated("tidy-skill", gatedSkillBody, SkillGateOptions{
+		RequireApproval: true,
+		Source:          "test",
+		Approve: func(SkillApprovalRequest) (bool, error) {
+			return false, fmt.Errorf("password=hunter2 %s", strings.Repeat("x", 2000))
+		},
+	})
+	if !errors.Is(err, ErrSkillApprovalDenied) || !result.Quarantined {
+		t.Fatalf("gated save = %+v, %v", result, err)
+	}
+	meta := readDraftMetaForTest(t, result.Path)
+	if meta.Reason != QuarantineReasonApprovalDenied {
+		t.Errorf("meta reason = %q, want approval-denied for approver errors", meta.Reason)
+	}
+	if n := len([]rune(meta.Error)); n > quarantineReasonMaxRunes {
+		t.Errorf("meta error = %d runes, want <= %d", n, quarantineReasonMaxRunes)
+	}
+	if strings.Contains(meta.Error, "hunter2") || !strings.Contains(meta.Error, "[REDACTED]") {
+		t.Errorf("meta error must redact credentials: %q", meta.Error)
+	}
+}
+
+func TestListQuarantinedSkills_PrefersSidecarAndPromoteRelints(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	result, err := SaveNewSkillGated("tidy-skill", gatedSkillBody, SkillGateOptions{
+		RequireApproval: true,
+		Source:          "test-deny",
+		Approve:         func(SkillApprovalRequest) (bool, error) { return false, nil },
+	})
+	if err == nil {
+		t.Fatal("expected denial")
+	}
+	// Rewrite the draft so it now fails lint: the recorded denial must
+	// still win in the list, but promotion must re-lint and refuse.
+	if err := os.WriteFile(result.Path, []byte("---\nname: Not Kebab!\n---\nbody without description\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	drafts, err := ListQuarantinedSkills()
+	if err != nil || len(drafts) != 1 {
+		t.Fatalf("list = %+v, %v", drafts, err)
+	}
+	if !strings.Contains(drafts[0].Reason, "was not approved") || drafts[0].ReasonKind != QuarantineReasonApprovalDenied {
+		t.Errorf("list must prefer sidecar, got %+v", drafts[0])
+	}
+	if strings.Contains(drafts[0].Reason, "description") {
+		t.Errorf("list must not recompute over the sidecar: %q", drafts[0].Reason)
+	}
+	if _, promoted, err := PromoteQuarantinedSkill("tidy-skill"); !errors.Is(err, ErrSkillQuarantined) || promoted {
+		t.Fatalf("promote of now-lint-blocked draft = promoted=%v err=%v, want lint refusal", promoted, err)
+	}
+	if _, statErr := os.Stat(result.Path); statErr != nil {
+		t.Fatalf("blocked promote must leave the draft: %v", statErr)
+	}
+	if _, statErr := os.Stat(activeSkillPath(t, "tidy-skill")); !os.IsNotExist(statErr) {
+		t.Fatal("blocked promote must not activate")
+	}
+}
+
+func TestListQuarantinedSkills_CorruptAndMissingMetaFallback(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	draftPath, err := QuarantineSkill("bad-skill", "---\nname: Not Kebab!\n---\nbody without description\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaPath := filepath.Join(filepath.Dir(draftPath), quarantineMetaFile)
+
+	checkFallback := func(step string, wantSidecarFields bool) {
+		t.Helper()
+		drafts, err := ListQuarantinedSkills()
+		if err != nil || len(drafts) != 1 {
+			t.Fatalf("%s: list = %+v, %v", step, drafts, err)
+		}
+		d := drafts[0]
+		if !strings.Contains(d.Reason, "description") || d.ReasonKind != QuarantineReasonLint {
+			t.Errorf("%s: reason = %q kind = %q, want lint", step, d.Reason, d.ReasonKind)
+		}
+		if wantSidecarFields && d.QuarantinedAt.IsZero() {
+			t.Errorf("%s: valid sidecar must surface quarantined_at: %+v", step, d)
+		}
+		if !wantSidecarFields && (!d.QuarantinedAt.IsZero() || d.Source != "") {
+			t.Errorf("%s: fallback must not surface sidecar fields: %+v", step, d)
+		}
+	}
+	checkFallback("valid sidecar (inferred lint)", true)
+
+	// Unknown kind is treated as corrupt.
+	if err := os.WriteFile(metaPath, []byte(`{"reason":"bogus","error":"handwritten"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkFallback("unknown-kind sidecar", false)
+
+	if err := os.WriteFile(metaPath, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkFallback("corrupt sidecar", false)
+
+	if err := os.Remove(metaPath); err != nil {
+		t.Fatal(err)
+	}
+	checkFallback("missing sidecar (legacy draft)", false)
+}
+
+func TestPromoteQuarantinedSkill_RemovesMetaSidecar(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	result, err := SaveNewSkillGated("tidy-skill", gatedSkillBody, SkillGateOptions{
+		RequireApproval: true,
+		Approve:         func(SkillApprovalRequest) (bool, error) { return false, nil },
+	})
+	if err == nil {
+		t.Fatal("expected denial")
+	}
+	draftDir := filepath.Dir(result.Path)
+	if _, err := os.Stat(filepath.Join(draftDir, quarantineMetaFile)); err != nil {
+		t.Fatalf("sidecar missing before promote: %v", err)
+	}
+	path, promoted, err := PromoteQuarantinedSkill("tidy-skill")
+	if err != nil || !promoted {
+		t.Fatalf("promote = %q promoted=%v err=%v", path, promoted, err)
+	}
+	if _, err := os.Stat(draftDir); !os.IsNotExist(err) {
+		t.Fatalf("draft dir (incl. meta.json) must be gone after promote, stat err=%v", err)
 	}
 }
 
