@@ -21,6 +21,7 @@ var ReadOnlyRetryTools = map[string]bool{
 	"goto_definition": true,
 	"find_references": true,
 	"symbols":         true,
+	"hover":           true,
 	"prepare_rename":  true,
 	"status":          true,
 }

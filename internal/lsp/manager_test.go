@@ -89,7 +89,7 @@ func TestManagerClose_Idempotent(t *testing.T) {
 
 func TestReadOnlyRetryTools(t *testing.T) {
 	// Verify retry-safe tools
-	safe := []string{"diagnostics", "goto_definition", "find_references", "symbols", "prepare_rename", "status"}
+	safe := []string{"diagnostics", "goto_definition", "find_references", "symbols", "hover", "prepare_rename", "status"}
 	for _, name := range safe {
 		if !ReadOnlyRetryTools[name] {
 			t.Errorf("expected %q to be retry-safe", name)

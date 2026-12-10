@@ -2,7 +2,6 @@ package tool
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,23 +123,39 @@ func TestMCPLSPRenameDelegatesAndApplies(t *testing.T) {
 	}
 }
 
-func TestMCPLSPHoverHonestError(t *testing.T) {
-	for _, tool := range []MCPLanguageServerTool{
-		{Manager: fakeEncodingManager(t, "")},
-		{},
-	} {
-		out, err := tool.Execute(testCtx(), mcpLSPInput(t, map[string]interface{}{
-			"action": "hover", "file": "main.go", "line": 3, "column": 1,
-		}))
-		if out != "" {
-			t.Fatalf("hover must return no result text, got %q", out)
-		}
-		if !errors.Is(err, errMCPLSPHoverUnsupported) {
-			t.Fatalf("hover error = %v, want errMCPLSPHoverUnsupported", err)
-		}
-		if !strings.Contains(err.Error(), "no hover backend") || !strings.Contains(err.Error(), "textDocument/hover") {
-			t.Fatalf("hover error must name the gap, got %q", err)
-		}
+// MCPLSP hover delegates to the real textDocument/hover backend (via
+// LSPTool.run): the result is the server's hover contents text.
+func TestMCPLSPHoverDelegates(t *testing.T) {
+	mgr := hoverShapeManager(t, "markup")
+	tool := MCPLanguageServerTool{Manager: mgr}
+	path := filepath.Join(t.TempDir(), "main.go")
+	mustWriteFile(t, path, mcpLSPFixture)
+
+	out, err := tool.Execute(testCtx(), mcpLSPInput(t, map[string]interface{}{
+		"action": "hover", "file": path, "line": 3, "column": 1,
+	}))
+	if err != nil {
+		t.Fatalf("hover delegate: %v", err)
+	}
+	assertNoAdviceText(t, out)
+	if out != "**alpha** documentation" {
+		t.Errorf("MCPLSP hover = %q, want the hover contents text from the server", out)
+	}
+}
+
+// Without a backend, MCPLSP hover fails closed with LSPTool's honest
+// requires-a-configured-server error (hover has no fallback), never
+// advice text and never the old errMCPLSPHoverUnsupported stub.
+func TestMCPLSPHoverNoServerHonestError(t *testing.T) {
+	tool := MCPLanguageServerTool{} // nil Manager
+	out, err := tool.Execute(testCtx(), mcpLSPInput(t, map[string]interface{}{
+		"action": "hover", "file": "main.go", "line": 3, "column": 1,
+	}))
+	if out != "" {
+		t.Fatalf("unbacked hover must return no result text, got %q", out)
+	}
+	if err == nil || !strings.Contains(err.Error(), "hover requires a configured language server") {
+		t.Fatalf("unbacked hover error = %v, want the missing-server gap named", err)
 	}
 }
 

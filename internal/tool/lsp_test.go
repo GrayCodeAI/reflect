@@ -51,7 +51,7 @@ func TestLSPToolSchemaIncludesRenameActions(t *testing.T) {
 		name, _ := v.(string)
 		seen[name] = true
 	}
-	for _, want := range []string{"diagnostics", "definition", "references", "implementations", "prepare_rename", "rename"} {
+	for _, want := range []string{"diagnostics", "definition", "references", "implementations", "prepare_rename", "rename", "hover"} {
 		if !seen[want] {
 			t.Errorf("action %q missing from enum %v", want, enum)
 		}
