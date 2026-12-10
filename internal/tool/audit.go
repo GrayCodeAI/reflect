@@ -68,11 +68,12 @@ func (a *AuditLog) Record(entry AuditEntry) {
 		return
 	}
 	// Single Write of line+\n (the rotate path above funnels here too):
-	// multiple AuditLog handles — one per ToolService — append to the same
-	// daily file under different per-instance mutexes, so two Writes could
-	// interleave across handles, merging lines that readers silently drop.
-	// One O_APPEND Write is atomic-ish for small writes on POSIX (mirrors
-	// the quota-history writer in internal/engine/usage_limits.go). Honest
+	// the engine shares one process-wide AuditLog (one mutex), but direct
+	// OpenAuditLog callers can still hold a second handle to the same
+	// daily file under a different mutex, so two Writes could interleave
+	// across handles, merging lines that readers silently drop. One
+	// O_APPEND Write is atomic-ish for small writes on POSIX (mirrors the
+	// quota-history writer in internal/engine/usage_limits.go). Honest
 	// limit: this does not fully serialize across processes for very large
 	// writes or non-local filesystems; audit lines are small, bounded by
 	// path length, so in practice they cannot interleave on a local fs.
@@ -105,6 +106,12 @@ func (a *AuditLog) Close() {
 		a.f = nil
 	}
 }
+
+// FileAuditEnabled reports whether guarded file mutations are recorded
+// (REFLECT_AUDIT_LOG=off spellings disable). Exported so the engine's
+// process-wide shared handle can re-check the gate before returning the
+// cached handle; OpenAuditLog applies the same predicate at open time.
+func FileAuditEnabled() bool { return fileAuditEnabled() }
 
 // fileAuditEnabled reports whether guarded file mutations are recorded.
 // Default ON, following the repo's default-on env-bool convention (cf.

@@ -40,6 +40,12 @@ const BlindSpotNotice = "Shadow checkpoints cover tracked working-tree files onl
 // Size guards for shadow storage. Files over MaxFileBytes, or snapshots that
 // would exceed MaxTotalBytes in a turn, are skipped and recorded in the
 // manifest instead of being copied (large-repo storage guard).
+//
+// Retention: BeginTurn wipes this tracker's prior turn dirs (see
+// wipePriorTurnsLocked), bounding a live session to the current turn.
+// Cross-session/cross-process pruning of sibling shadow dirs needs a
+// retention sign-off and is a documented follow-up
+// (docs/plans/top20-improve7-batch-b.md).
 const (
 	DefaultMaxFileBytes  = 10 << 20 // mirrors internal/tool/backup.go's 10 MiB cap
 	DefaultMaxTotalBytes = 256 << 20
@@ -99,6 +105,9 @@ type Tracker struct {
 	bytesCopied   int64
 	maxFileBytes  int64
 	maxTotalBytes int64
+	// closed is set terminally by Close: later hooks are no-ops so a
+	// racing goroutine cannot recreate the shadow tree after removal.
+	closed bool
 }
 
 // NewTracker creates a tracker for sessionID rooted at root ("" = discover
@@ -234,7 +243,12 @@ func (t *Tracker) discoverRoot(ctx context.Context) string {
 func (t *Tracker) BeginTurn(ctx context.Context) error {
 	root := t.discoverRoot(ctx)
 	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return nil
+	}
 	t.root = root
+	priorTurn := t.turn
 	t.turn++
 	t.head = ""
 	t.preDirty = map[string]bool{}
@@ -244,6 +258,10 @@ func (t *Tracker) BeginTurn(ctx context.Context) error {
 	t.decisions = map[string]string{}
 	t.skipped = nil
 	t.bytesCopied = 0
+	// Wipe prior turn dirs inside the same critical section that rolls
+	// the turn over, so no concurrent hook can write a prior-turn dir
+	// mid-wipe. Readers only ever use the current turn.
+	t.wipePriorTurnsLocked(priorTurn)
 	t.mu.Unlock()
 
 	if out, err := gitOutput(ctx, root, "rev-parse", "HEAD"); err == nil {
@@ -262,6 +280,126 @@ func (t *Tracker) BeginTurn(ctx context.Context) error {
 		}
 	}
 	_ = t.saveManifestLocked()
+	return nil
+}
+
+// parseTurnDirName reports whether name is exactly "turn-<n>" in canonical
+// decimal form (no sign, no leading zeros) and returns n.
+func parseTurnDirName(name string) (int, bool) {
+	suffix, ok := strings.CutPrefix(name, "turn-")
+	if !ok || suffix == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(suffix)
+	if err != nil || n < 1 || strconv.Itoa(n) != suffix {
+		return 0, false
+	}
+	return n, true
+}
+
+// ownedTurnDir reports whether dir is a turn dir this tracker created for
+// sessionID. dir must be a real (non-symlink) directory; when a manifest
+// is present it must match sessionID and the turn number, and a missing
+// manifest is accepted only when n <= maxTurn, i.e. the turn was begun by
+// this tracker instance in this process (manifest save is best-effort).
+func ownedTurnDir(dir, sessionID string, n, maxTurn int) bool {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	manifestPath := filepath.Join(dir, "manifest.json")
+	minfo, err := os.Lstat(manifestPath)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist) && n >= 1 && n <= maxTurn
+	}
+	if minfo.Mode()&os.ModeSymlink != 0 || minfo.IsDir() {
+		return false
+	}
+	data, err := os.ReadFile(manifestPath) // #nosec G304 -- path built from internal shadow root + verified turn name
+	if err != nil {
+		return false
+	}
+	var m Manifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		return false
+	}
+	return m.SessionID == sessionID && m.Turn == n
+}
+
+// shadowRootClean returns the cleaned shadow root when it is safe to act
+// on at all (non-empty, not "." and not the filesystem root).
+func (t *Tracker) shadowRootClean() (string, bool) {
+	if t.shadowRoot == "" {
+		return "", false
+	}
+	clean := filepath.Clean(t.shadowRoot)
+	if clean == "." || clean == string(filepath.Separator) {
+		return "", false
+	}
+	return clean, true
+}
+
+// wipePriorTurnsLocked deletes turn dirs 1..prior owned by this tracker.
+// Caller holds t.mu. Best-effort: unverifiable entries are left in place,
+// never guessed at, and nothing outside the shadow root is touched.
+func (t *Tracker) wipePriorTurnsLocked(prior int) {
+	root, ok := t.shadowRootClean()
+	if !ok || prior < 1 {
+		return
+	}
+	for n := 1; n <= prior; n++ {
+		name := fmt.Sprintf("turn-%d", n)
+		dir := filepath.Join(root, name)
+		if filepath.Dir(dir) != root {
+			continue
+		}
+		if !ownedTurnDir(dir, t.sessionID, n, prior) {
+			continue
+		}
+		_ = os.RemoveAll(dir)
+	}
+}
+
+// Close is terminal: it marks the tracker closed (later hooks, BeginTurn
+// and SaveManifest become no-ops so nothing recreates the tree) and
+// removes the whole session shadow root, but only when ownership
+// verifies for every entry. The root's base name must equal the session
+// ID (a bare path element), and every entry must be a non-symlink
+// turn-<n> dir owned per ownedTurnDir with n <= the current turn. Any
+// unverifiable entry aborts the removal entirely — nothing is deleted.
+// Callers decide whether a tracker is dead; the daemon only calls Close
+// for ephemeral session-<nano> trackers it minted per request.
+func (t *Tracker) Close() error {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.closed = true
+	root, ok := t.shadowRootClean()
+	if !ok || t.sessionID == "" || filepath.Base(t.sessionID) != t.sessionID {
+		return fmt.Errorf("hunkreview: refusing to remove shadow root %q for session %q", t.shadowRoot, t.sessionID)
+	}
+	if filepath.Base(root) != t.sessionID {
+		return fmt.Errorf("hunkreview: refusing to remove shadow root %q: base does not match session %q", root, t.sessionID)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("hunkreview: read shadow root %q: %w", root, err)
+	}
+	for _, e := range entries {
+		n, isTurn := parseTurnDirName(e.Name())
+		dir := filepath.Join(root, e.Name())
+		if !isTurn || filepath.Dir(dir) != root || !ownedTurnDir(dir, t.sessionID, n, t.turn) {
+			return fmt.Errorf("hunkreview: refusing to remove shadow root %q: unverifiable entry %q", root, e.Name())
+		}
+	}
+	if err := os.RemoveAll(root); err != nil {
+		return fmt.Errorf("hunkreview: remove shadow root %q: %w", root, err)
+	}
 	return nil
 }
 
@@ -305,6 +443,9 @@ func (t *Tracker) afterPath(rel string) string {
 // Returns true when copied. Symlinks, directories, oversize files, and
 // budget overflow are recorded in skipped and return false.
 func (t *Tracker) copyCapped(src, dst, rel string) bool {
+	if t.closed {
+		return false
+	}
 	info, err := os.Lstat(src)
 	if err != nil {
 		return false
@@ -343,6 +484,9 @@ func (t *Tracker) copyCapped(src, dst, rel string) bool {
 func (t *Tracker) captureBaselineLocked(abs string, _ bool) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.closed {
+		return false
+	}
 	return t.captureBaselineLockedInner(abs)
 }
 
@@ -368,6 +512,9 @@ func (t *Tracker) BeforeMutate(path string) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.closed {
+		return
+	}
 	rel := t.rel(path)
 	if rel == "" {
 		return
@@ -385,6 +532,9 @@ func (t *Tracker) AfterMutate(path string) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.closed {
+		return
+	}
 	rel := t.rel(path)
 	if rel == "" {
 		return
@@ -405,6 +555,9 @@ func (t *Tracker) SnapshotAfterTool() {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.closed {
+		return
+	}
 	for rel := range t.agentFiles {
 		abs := filepath.Join(t.root, filepath.FromSlash(rel))
 		if _, err := os.Lstat(abs); err == nil {
@@ -471,6 +624,10 @@ func (t *Tracker) RecordToolResult(ctx context.Context, toolName string, args ma
 	// Tools wired through BeforeMutate already captured the true baseline;
 	// only fill it from HEAD when missing.
 	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return
+	}
 	rel := t.rel(p)
 	if rel == "" {
 		t.mu.Unlock()
@@ -483,7 +640,7 @@ func (t *Tracker) RecordToolResult(ctx context.Context, toolName string, args ma
 	if needBaseline {
 		if headContent, err := gitShowFile(ctx, root, rel); err == nil {
 			t.mu.Lock()
-			if !t.baselineDone[rel] {
+			if !t.closed && !t.baselineDone[rel] {
 				t.baselineDone[rel] = true
 				dst := t.baselinePath(rel)
 				if int64(len(headContent)) <= t.maxFileBytes && t.bytesCopied+int64(len(headContent)) <= t.maxTotalBytes {
@@ -530,6 +687,9 @@ func (t *Tracker) Manifest() Manifest {
 }
 
 func (t *Tracker) saveManifestLocked() error {
+	if t.closed {
+		return nil
+	}
 	m := Manifest{
 		SessionID:    t.sessionID,
 		Root:         t.root,
