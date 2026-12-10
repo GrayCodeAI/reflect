@@ -422,6 +422,12 @@ func nodeKindMatches(qtype string, node ast.Node) bool {
 	case "fallthrough_statement":
 		st, ok := node.(*ast.BranchStmt)
 		return ok && st.Tok == token.FALLTHROUGH
+	case "goto_statement":
+		st, ok := node.(*ast.BranchStmt)
+		return ok && st.Tok == token.GOTO
+	case "labeled_statement":
+		_, ok := node.(*ast.LabeledStmt)
+		return ok
 	case "expression_list", "argument_list", "literal_value", "literal_element", "import_spec_list", "var_spec_list":
 		syn, ok := node.(*syntheticListNode)
 		return ok && syn.kind == qtype
@@ -443,7 +449,9 @@ func nodeKindMatches(qtype string, node ast.Node) bool {
 	case "field_declaration_list", "parameter_list":
 		_, ok := node.(*ast.FieldList)
 		return ok
-	case "identifier", "type_identifier", "field_identifier":
+	case "identifier", "type_identifier", "field_identifier", "label_name":
+		// label_name is positionally restricted by candidateNodes /
+		// childCandidates (label idents only), like the other ident kinds.
 		_, ok := node.(*ast.Ident)
 		return ok
 	case "true", "false", "nil", "iota":
@@ -559,6 +567,22 @@ func candidateNodes(qtype string, file *ast.File) []ast.Node {
 							out = append(out, name)
 						}
 					}
+				}
+			}
+			return true
+		})
+		return out
+	case "label_name":
+		// Only idents in label position: a labeled statement's label and
+		// the optional label of goto/break/continue branch statements.
+		// (Without this, the default walk would match every *ast.Ident.)
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.LabeledStmt:
+				out = append(out, x.Label)
+			case *ast.BranchStmt:
+				if x.Label != nil {
+					out = append(out, x.Label)
 				}
 			}
 			return true
@@ -1181,6 +1205,12 @@ func fieldTargets(qtype string, node ast.Node, field string) []ast.Node {
 			return []ast.Node{recv}
 		}
 		return nil
+	case "labeled_statement":
+		ls, ok := node.(*ast.LabeledStmt)
+		if !ok || field != "label" {
+			return nil
+		}
+		return []ast.Node{ls.Label}
 	}
 	return nil
 }
@@ -1482,12 +1512,20 @@ func childCandidates(parentType string, node ast.Node, child *queryNode) []ast.N
 			return nil
 		}
 		return []ast.Node{st.X}
-	case "break_statement", "continue_statement":
+	case "break_statement", "continue_statement", "goto_statement":
 		st, ok := node.(*ast.BranchStmt)
 		if !ok || st.Label == nil {
 			return nil
 		}
 		return []ast.Node{st.Label}
+	case "labeled_statement":
+		ls, ok := node.(*ast.LabeledStmt)
+		if !ok {
+			return nil
+		}
+		// Bundled grammar: label: is fielded, the statement child is not;
+		// unfielded child patterns may match either direct child.
+		return []ast.Node{ls.Label, ls.Stmt}
 	}
 	// Descendant fallback (excludes node itself). Synthetic nodes have no
 	// go/ast descendants to walk; their elements are the candidates.

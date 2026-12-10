@@ -208,6 +208,8 @@ func applyPatch(ctx context.Context, patch *FilePatch) error {
 			return err
 		}
 		notifyAfterFileMutate(ctx, patch.Path)
+		// Best-effort accountability record; never fails the delete.
+		recordFileAudit(ctx, patch.Path, "delete", 0)
 		return nil
 	}
 

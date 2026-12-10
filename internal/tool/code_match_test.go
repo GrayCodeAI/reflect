@@ -371,6 +371,50 @@ func TestCodeMatchGoControlFlowParity(t *testing.T) {
 			pattern: `(block (break_statement) @b) @blk`,
 			want:    1,
 		},
+		{
+			name:    "goto with unfielded label_name",
+			src:     "package demo\n\nfunc run() {\n\tgoto done\n\t_ = 1\ndone:\n\t_ = 2\n}\n",
+			pattern: `(goto_statement (label_name) @l) @g`,
+			want:    1,
+		},
+		{
+			name:    "labeled statement label field and statement child",
+			src:     "package demo\n\nfunc run() {\ndone:\n\t_ = 2\n}\n",
+			pattern: `(labeled_statement label: (label_name) @l (assignment_statement) @s) @ls`,
+			want:    1,
+		},
+		{
+			name:    "break with label_name",
+			src:     "package demo\n\nfunc run() {\nouter:\n\tfor {\n\t\tbreak outer\n\t}\n}\n",
+			pattern: `(break_statement (label_name) @l) @b`,
+			want:    1,
+		},
+		{
+			name:    "continue with label_name",
+			src:     "package demo\n\nfunc run() {\nouter:\n\tfor {\n\t\tcontinue outer\n\t}\n}\n",
+			pattern: `(continue_statement (label_name) @l) @c`,
+			want:    1,
+		},
+		{
+			name:    "labeled for with labeled break inside",
+			src:     "package demo\n\nfunc run() {\nouter:\n\tfor {\n\t\tbreak outer\n\t}\n}\n",
+			pattern: `(labeled_statement label: (label_name) @l (for_statement body: (block (break_statement (label_name) @bl) @bb) @f) @ls)`,
+			want:    1,
+		},
+		{
+			// Root label_name collects label positions only (labeled
+			// statements + goto/break/continue labels), never every ident.
+			name:    "root label_name collects label positions only",
+			src:     "package demo\n\nfunc run() {\nouter:\n\tfor {\n\t\tbreak outer\n\t}\n\tgoto done\n\t_ = 1\ndone:\n\t_ = 2\n\tfor {\n\t\tcontinue done\n\t}\n}\n",
+			pattern: `(label_name) @l`,
+			want:    5,
+		},
+		{
+			name:    "unfielded break without label does not match label_name child",
+			src:     "package demo\n\nfunc run() {\n\tfor {\n\t\tbreak\n\t}\n}\n",
+			pattern: `(break_statement (label_name) @l) @b`,
+			want:    0,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -161,13 +161,22 @@ func writeGuardedFile(ctx context.Context, path string, data []byte, perm os.Fil
 	notifyBeforeFileMutate(ctx, path)
 	root, name, err := guardedRootPath(ctx, path)
 	if err != nil {
+		// Denied/unwritable paths are not audit-logged: the AuditEntry
+		// schema has no outcome field and /audit counts modifications;
+		// denials are already recorded in the securitylog.
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	action := "write"
+	if _, serr := root.Stat(name); serr != nil {
+		action = "create"
+	}
 	if err := root.WriteFile(name, data, perm); err != nil {
 		return err
 	}
 	notifyAfterFileMutate(ctx, path)
+	// Best-effort accountability record; never fails the write.
+	recordFileAudit(ctx, path, action, len(data))
 	return nil
 }
 

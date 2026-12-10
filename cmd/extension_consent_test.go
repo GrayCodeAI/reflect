@@ -198,7 +198,7 @@ func TestTUIConsentPrompter_PreProgramAndNonInteractivePaths(t *testing.T) {
 	// Before the Bubble Tea program exists the prompter uses the terminal
 	// line prompt; a "yes" there approves.
 	origTerminal := terminalConsentPrompt
-	terminalConsentPrompt = func(got extensionconsent.Request) (bool, error) {
+	terminalConsentPrompt = func(_ context.Context, got extensionconsent.Request) (bool, error) {
 		if got.ID != req.ID {
 			t.Errorf("terminal prompt request = %+v", got)
 		}
@@ -217,7 +217,7 @@ func TestTUIConsentPrompter_PreProgramAndNonInteractivePaths(t *testing.T) {
 	stdinIsTerminal = func() bool { return false }
 	quietFlag = false
 	t.Cleanup(func() { stdinIsTerminal, quietFlag = origTTY, origQuiet })
-	ok, err = origTerminal(req)
+	ok, err = origTerminal(context.Background(), req)
 	if err != nil || ok {
 		t.Fatalf("non-interactive terminal prompt must deny: ok=%v err=%v", ok, err)
 	}
