@@ -40,6 +40,11 @@ type Record struct {
 	TaskType   string `json:"task_type,omitempty"`   // engine request classification ("tool", "question", "code")
 	SubagentID string `json:"subagent_id,omitempty"` // spawned helper identity (subagent type, mission worker, validator)
 	MissionID  string `json:"mission_id,omitempty"`  // multi-agent mission run the helper belongs to
+	// SessionID is the session persist id that ran the generation
+	// (additive, schema version 1 stays). Empty for records written before
+	// this field existed or when no persist id had been assigned yet, so
+	// session-filtered reports simply exclude unattributed records.
+	SessionID string `json:"session_id,omitempty"`
 	// ProjectKey is the canonical per-project quota key when the session
 	// carries one (mission workers charge the source repo, not their
 	// ephemeral worktree); empty for WorkingDir()-keyed main sessions.
@@ -221,9 +226,13 @@ func Summarize(records []Record, since int64) Summary {
 		m.CacheReadTokens += r.CacheReadTokens
 		m.CacheWriteTokens += r.CacheWriteTokens
 		m.ReasoningTokens += r.ReasoningTokens
-		m.TotalTokens += r.InputTokens + r.OutputTokens + r.CacheReadTokens + r.CacheWriteTokens + r.ReasoningTokens
+		// Cache and reasoning tokens are subsets of the input/output totals
+		// (Relay PromptTokens includes cache; CompletionTokens includes
+		// thinking), so TotalTokens counts input+output only — adding the
+		// subset fields again would double-count.
+		m.TotalTokens += r.InputTokens + r.OutputTokens
 		m.TotalCostUSD += r.TotalCost
-		totalTokens += r.InputTokens + r.OutputTokens + r.CacheReadTokens + r.CacheWriteTokens + r.ReasoningTokens
+		totalTokens += r.InputTokens + r.OutputTokens
 		totalCost += r.TotalCost
 
 		if key := HelperKey(r); key != "" {
@@ -235,7 +244,7 @@ func Summarize(records []Record, since int64) Summary {
 			h.Generations++
 			h.InputTokens += r.InputTokens
 			h.OutputTokens += r.OutputTokens
-			h.TotalTokens += r.InputTokens + r.OutputTokens + r.CacheReadTokens + r.CacheWriteTokens + r.ReasoningTokens
+			h.TotalTokens += r.InputTokens + r.OutputTokens
 			h.TotalCostUSD += r.TotalCost
 		}
 	}

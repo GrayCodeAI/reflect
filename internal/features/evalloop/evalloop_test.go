@@ -168,8 +168,9 @@ func TestScriptedTrialKeepsLargeFileInline(t *testing.T) {
 }
 
 // splitUsageClient reports one known usage record (123 prompt / 45
-// completion / 30 cache-read) so split threading can be asserted against
-// exact numbers rather than the mock client's defaults.
+// completion / 30 cache-read / 12 cache-creation / 7 thinking) so split
+// threading can be asserted against exact numbers rather than the mock
+// client's defaults.
 type splitUsageClient struct {
 	engine.ChatClient
 }
@@ -177,7 +178,7 @@ type splitUsageClient struct {
 func (splitUsageClient) StreamChatContinue(ctx context.Context, messages []types.RelayMessage, opts types.ChatOptions, cfg types.ContinuationConfig) (*types.StreamResult, error) {
 	ch := make(chan types.RelayStreamEvent, 3)
 	ch <- types.RelayStreamEvent{Type: "content", Content: "Split usage complete."}
-	ch <- types.RelayStreamEvent{Type: "done", StopReason: "end_turn", Usage: &types.RelayUsage{PromptTokens: 123, CompletionTokens: 45, CacheReadTokens: 30}}
+	ch <- types.RelayStreamEvent{Type: "done", StopReason: "end_turn", Usage: &types.RelayUsage{PromptTokens: 123, CompletionTokens: 45, CacheReadTokens: 30, CacheCreationTokens: 12, ThinkingTokens: 7}}
 	close(ch)
 	return &types.StreamResult{Events: ch}, nil
 }
@@ -200,6 +201,10 @@ func TestATIFTrialExportCarriesTokenSplits(t *testing.T) {
 		t.Fatalf("result splits = prompt %d completion %d total %d, want 123/45/168",
 			result.PromptTokens, result.CompletionTokens, result.TokensUsed)
 	}
+	if result.CachedTokens != 30 || result.CacheWriteTokens != 12 {
+		t.Fatalf("result cache splits = read %d write %d, want 30/12 (snapshot counters fed)",
+			result.CachedTokens, result.CacheWriteTokens)
+	}
 
 	trial, err := RunTrial(t.Context(), client, "test", "split-model", "Report your usage splits", nil, t.TempDir(), nil)
 	if err != nil {
@@ -208,6 +213,10 @@ func TestATIFTrialExportCarriesTokenSplits(t *testing.T) {
 	if trial.PromptTokens != 123 || trial.CompletionTokens != 45 || trial.TokensUsed != 168 {
 		t.Fatalf("trial splits = prompt %d completion %d total %d, want 123/45/168",
 			trial.PromptTokens, trial.CompletionTokens, trial.TokensUsed)
+	}
+	if trial.CachedTokens != 30 || trial.CacheWriteTokens != 12 {
+		t.Fatalf("trial cache splits = read %d write %d, want 30/12",
+			trial.CachedTokens, trial.CacheWriteTokens)
 	}
 	if trial.TrajectoryPath == "" {
 		t.Fatal("trial must record a trajectory path")
@@ -228,8 +237,14 @@ func TestATIFTrialExportCarriesTokenSplits(t *testing.T) {
 		fm.TotalCompletionTokens == nil || *fm.TotalCompletionTokens != 45 {
 		t.Fatalf("final_metrics splits = %+v, want 123 prompt / 45 completion", fm)
 	}
+	if fm.TotalCachedTokens == nil || *fm.TotalCachedTokens != 30 {
+		t.Fatalf("final_metrics cached = %v, want 30 (cache-bearing usage fed end-to-end)", fm.TotalCachedTokens)
+	}
 	if got, ok := traj.Agent.Extra["reflect_tokens_used_total"]; !ok || got != float64(168) {
 		t.Fatalf("combined extra reflect_tokens_used_total = %v (present %v), want 168", got, ok)
+	}
+	if got, ok := traj.Agent.Extra["reflect_cache_write_tokens"]; !ok || got != float64(12) {
+		t.Fatalf("cache-write extra = %v (present %v), want 12", got, ok)
 	}
 }
 

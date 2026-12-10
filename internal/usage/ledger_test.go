@@ -95,6 +95,47 @@ func TestAppendRoundTripAttribution(t *testing.T) {
 	}
 }
 
+func TestAppendRoundTripCacheThinkingSession(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage.jsonl")
+	rec := Record{
+		CreatedAtMS:      1700000000000,
+		Model:            "acme/m1",
+		Provider:         "acme",
+		InputTokens:      1000,
+		OutputTokens:     60,
+		CacheReadTokens:  800,
+		CacheWriteTokens: 100,
+		ReasoningTokens:  50,
+		TotalCost:        0.0012,
+		SessionID:        "ses-42",
+	}
+	if err := appendTo(path, rec); err != nil {
+		t.Fatalf("appendTo: %v", err)
+	}
+
+	got, err := ReadFrom(path)
+	if err != nil {
+		t.Fatalf("ReadFrom: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("ReadFrom returned %d records, want 1", len(got))
+	}
+	r := got[0]
+	if r.CacheReadTokens != 800 || r.CacheWriteTokens != 100 || r.ReasoningTokens != 50 {
+		t.Errorf("cache/thinking lost in round trip: %+v", r)
+	}
+	if r.SessionID != "ses-42" {
+		t.Errorf("session id lost in round trip: %+v", r)
+	}
+	// Subset semantics: totals count input+output only.
+	sum := Summarize(got, 0)
+	if len(sum.ByModel) != 1 || sum.ByModel[0].TotalTokens != 1060 ||
+		sum.ByModel[0].CacheReadTokens != 800 || sum.ByModel[0].CacheWriteTokens != 100 ||
+		sum.ByModel[0].ReasoningTokens != 50 {
+		t.Errorf("summary = %+v, want total 1060 with 800/100/50 subsets", sum.ByModel)
+	}
+}
+
 func TestReadFromParsesPreAttributionLedger(t *testing.T) {
 	// A ledger written before the attribution fields existed must keep
 	// parsing with empty attribution (schema version 1 compatibility).
@@ -137,8 +178,10 @@ func TestSummarize(t *testing.T) {
 	if m.InputTokens != 150 || m.OutputTokens != 15 || m.CacheReadTokens != 20 || m.Generations != 2 {
 		t.Errorf("a/m usage = %+v, want in=150 out=15 cache_read=20 gens=2", m)
 	}
-	if m.TotalTokens != 150+15+20 {
-		t.Errorf("TotalTokens = %d, want %d", m.TotalTokens, 150+15+20)
+	// CacheReadTokens (20) is a subset of InputTokens under Relay
+	// semantics, so it must not inflate TotalTokens.
+	if m.TotalTokens != 150+15 {
+		t.Errorf("TotalTokens = %d, want %d (cache is a subset of input)", m.TotalTokens, 150+15)
 	}
 	if sum.TotalCostUSD != 0.015 {
 		t.Errorf("TotalCostUSD = %v, want 0.015", sum.TotalCostUSD)
