@@ -26,6 +26,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine/planning"
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
 	"github.com/GrayCodeAI/reflect/internal/hooks"
+	"github.com/GrayCodeAI/reflect/internal/hunkreview"
 	"github.com/GrayCodeAI/reflect/internal/observability/logger"
 	"github.com/GrayCodeAI/reflect/internal/observability/metrics"
 	"github.com/GrayCodeAI/reflect/internal/observability/oteltrace"
@@ -991,6 +992,45 @@ func (s *Session) SetAutoCommit(enabled bool) {
 	if s != nil && s.tools != nil {
 		s.tools.SetAutoCommit(enabled)
 	}
+}
+
+// EnableHunkTracking installs the P1-4 agent-hunk tracker and shadow
+// snapshots for this session.
+func (s *Session) EnableHunkTracking() {
+	if s != nil && s.tools != nil {
+		s.tools.EnableHunkTracking()
+	}
+}
+
+// HunkTracker returns the session's P1-4 hunk tracker, or nil when disabled.
+func (s *Session) HunkTracker() *hunkreview.Tracker {
+	if s == nil || s.tools == nil {
+		return nil
+	}
+	return s.tools.HunkTracker()
+}
+
+// SetHunkTracker installs an explicit P1-4 hunk tracker.
+func (s *Session) SetHunkTracker(tr *hunkreview.Tracker) {
+	if s != nil && s.tools != nil {
+		s.tools.SetHunkTracker(tr)
+	}
+}
+
+// SetShipAutoCommit toggles P1-4 auto-ship at successful turn end (opt-in,
+// default off; see settings.ship_auto_commit).
+func (s *Session) SetShipAutoCommit(enabled bool) {
+	if s != nil && s.tools != nil {
+		s.tools.SetShipAutoCommit(enabled)
+	}
+}
+
+// ShipAutoCommit reports the P1-4 auto-ship opt-in.
+func (s *Session) ShipAutoCommit() bool {
+	if s == nil || s.tools == nil {
+		return false
+	}
+	return s.tools.ShipAutoCommit()
 }
 
 // AutoCommit reports whether write tools auto-commit.

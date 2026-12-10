@@ -183,6 +183,12 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 	if limits := s.LifecycleSvc().Limits(); limits != nil && ctx.Err() == nil {
 		limits.BeginRequest()
 	}
+	// P1-4: fresh agent patch set + shadow baseline per turn; opt-in
+	// auto-ship (default off) runs when this loop returns.
+	if s.tools != nil {
+		s.tools.beginHunkTurn(ctx)
+		defer s.tools.maybeAutoShip(ctx)
+	}
 
 	// Start session-level trace span
 	var sessionSpan *oteltrace.Span

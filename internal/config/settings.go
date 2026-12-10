@@ -52,9 +52,14 @@ type Settings struct {
 	// RepoMap is tri-state: nil (unset) auto-injects a small churn-weighted
 	// repo map for qualifying repos, false opts out entirely, true forces the
 	// legacy hierarchical summary map.
-	RepoMap                 *bool                `json:"repo_map,omitempty"`
-	RepoMapMaxTokens        int                  `json:"repo_map_max_tokens,omitempty"`
-	AutoCommit              *bool                `json:"auto_commit,omitempty"`                // auto-commit file changes
+	RepoMap          *bool `json:"repo_map,omitempty"`
+	RepoMapMaxTokens int   `json:"repo_map_max_tokens,omitempty"`
+	AutoCommit       *bool `json:"auto_commit,omitempty"` // auto-commit file changes
+	// ShipAutoCommit is the P1-4 opt-in: at end of a successful turn, ship
+	// agent changes (dirty-user commit first, then agent commit with the
+	// Reflect-Session trailer). Nil/false = off (default); /commit always
+	// ships manually regardless of this setting.
+	ShipAutoCommit          *bool                `json:"ship_auto_commit,omitempty"`
 	Autonomy                int                  `json:"autonomy,omitempty"`                   // autonomy level 0-4
 	AutonomyExplicit        bool                 `json:"autonomy_explicit,omitempty"`          // distinguishes persisted Supervised (0) from unset
 	AutonomyOverrides       map[string]bool      `json:"autonomy_overrides,omitempty"`         // per-flag overrides (e.g. "auto_execute_bash": false)
@@ -279,6 +284,8 @@ func projectSafeSettings(project Settings) Settings {
 	project.DeploymentRouting = nil
 	project.ModelThinking = nil
 	project.GLMThinkingEnabled = nil
+	// A cloned repo must not be able to opt itself into auto-shipping.
+	project.ShipAutoCommit = nil
 	return project
 }
 
@@ -388,6 +395,9 @@ func MergeSettings(base, override Settings) Settings {
 	}
 	if override.AutoCommit != nil {
 		base.AutoCommit = override.AutoCommit
+	}
+	if override.ShipAutoCommit != nil {
+		base.ShipAutoCommit = override.ShipAutoCommit
 	}
 	if override.AutonomyExplicit || override.Autonomy != 0 {
 		base.Autonomy = override.Autonomy
@@ -512,6 +522,14 @@ func SettingValue(s Settings, key string) (string, bool) {
 			return "true", true
 		}
 		return "false", true
+	case "shipautocommit":
+		if s.ShipAutoCommit == nil {
+			return "false", true
+		}
+		if *s.ShipAutoCommit {
+			return "true", true
+		}
+		return "false", true
 	case "tuimouse":
 		if s.TuiMouse == nil {
 			return "default (on)", true
@@ -597,6 +615,19 @@ func SetGlobalSetting(key, value string) error {
 			s.GLMThinkingEnabled = nil
 		default:
 			return fmt.Errorf("glm_thinking must be true, false, or default")
+		}
+	case "shipautocommit":
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "1", "true", "yes", "on":
+			enabled := true
+			s.ShipAutoCommit = &enabled
+		case "0", "false", "no", "off":
+			enabled := false
+			s.ShipAutoCommit = &enabled
+		case "default", "null", "nil", "":
+			s.ShipAutoCommit = nil
+		default:
+			return fmt.Errorf("ship_auto_commit must be true, false, or default")
 		}
 	case "tuimouse":
 		switch strings.ToLower(strings.TrimSpace(value)) {

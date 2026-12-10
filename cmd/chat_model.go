@@ -412,6 +412,7 @@ type chatModel struct {
 	autonomyPicker *AutonomyPicker
 	specPicker     *SpecPicker
 	themePicker    *ThemePicker
+	hunkPicker     *HunkPicker
 
 	// Input history search (Ctrl+R) — overlay for searching through
 	// previous inputs, similar to bash reverse-i-search.

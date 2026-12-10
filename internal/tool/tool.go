@@ -280,6 +280,27 @@ type ToolContext struct {
 	// return (granted, denyMessage). Nil means "no check" (preserves legacy
 	// unit-test behaviour).
 	PermissionCheck func(ctx context.Context, name string, args map[string]interface{}) (bool, string)
+	// BeforeFileMutate, when set, runs immediately before a file-mutating
+	// tool writes a file (P1-4 hunk attribution: the engine wires this to
+	// capture the pre-agent baseline for the shadow patch set). Nil-safe.
+	BeforeFileMutate func(path string)
+	// AfterFileMutate, when set, runs after a file-mutating tool successfully
+	// writes a file (shadow after/ snapshot). Nil-safe.
+	AfterFileMutate func(path string)
+}
+
+// notifyBeforeFileMutate / notifyAfterFileMutate invoke the ToolContext
+// file-mutation hooks when present.
+func notifyBeforeFileMutate(ctx context.Context, path string) {
+	if tc := GetToolContext(ctx); tc != nil && tc.BeforeFileMutate != nil {
+		tc.BeforeFileMutate(path)
+	}
+}
+
+func notifyAfterFileMutate(ctx context.Context, path string) {
+	if tc := GetToolContext(ctx); tc != nil && tc.AfterFileMutate != nil {
+		tc.AfterFileMutate(path)
+	}
 }
 
 // ctxKey is the context key for ToolContext.

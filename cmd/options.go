@@ -423,6 +423,14 @@ func configureSessionStartup(sess *engine.Session, settings reflectconfig.Settin
 		autoCommit = *settings.AutoCommit
 	}
 	sess.SetAutoCommit(autoCommit && p.Choice("tools") != "tools.ssh")
+	// P1-4: agent-hunk attribution + shadow snapshots (per-turn, size-capped;
+	// see hunkreview.BlindSpotNotice). Auto-ship stays opt-in, default off.
+	if p.Choice("tools") != "tools.ssh" {
+		sess.EnableHunkTracking()
+	}
+	if settings.ShipAutoCommit != nil && *settings.ShipAutoCommit && p.Choice("tools") != "tools.ssh" {
+		sess.SetShipAutoCommit(true)
+	}
 
 	allowSpecs := append(append([]string{}, settings.AutoAllow...), settings.AllowedTools...)
 	allowSpecs = append(allowSpecs, parseToolListFromCLI(allowedToolsFlag)...)

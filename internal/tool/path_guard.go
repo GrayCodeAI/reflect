@@ -156,12 +156,19 @@ func readGuardedFile(ctx context.Context, path string) ([]byte, error) {
 }
 
 func writeGuardedFile(ctx context.Context, path string, data []byte, perm os.FileMode) error {
+	// P1-4: capture the pre-write baseline and post-write shadow copy for
+	// agent-hunk attribution when the engine has wired the hooks.
+	notifyBeforeFileMutate(ctx, path)
 	root, name, err := guardedRootPath(ctx, path)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	return root.WriteFile(name, data, perm)
+	if err := root.WriteFile(name, data, perm); err != nil {
+		return err
+	}
+	notifyAfterFileMutate(ctx, path)
+	return nil
 }
 
 // readPinnedFile and writePinnedFile are for lower-level tool APIs that do not

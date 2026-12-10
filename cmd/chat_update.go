@@ -317,6 +317,15 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+		// Hunk picker (/hunks) — intercept all input when open
+		if m.hunkPicker != nil && m.hunkPicker.IsOpen() {
+			if m.hunkPicker.Update(msg) {
+				m.viewDirty = true
+				m.updateViewportContent()
+				return m, nil
+			}
+		}
+
 		// Theme picker (/theme) — intercept all input when open
 		if m.themePicker != nil && m.themePicker.IsOpen() {
 			chosen, handled := m.themePicker.Update(msg)
