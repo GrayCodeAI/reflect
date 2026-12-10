@@ -385,7 +385,7 @@ func SQLiteInventory(ctx context.Context, dir string) (map[string]Entry, error) 
 }
 
 func sqliteEntries(ctx context.Context, db *sql.DB) (map[string]Entry, error) {
-	rows, err := db.QueryContext(ctx, "SELECT id,revision,updated_ns,preview,model,cwd,coalesce(json_extract(header,'$.name'),''),coalesce(json_extract(header,'$.parent_session_id'),''),header IS NULL FROM sessions")
+	rows, err := db.QueryContext(ctx, "SELECT id,revision,updated_ns,preview,model,cwd,coalesce(json_extract(header,'$.name'),''),coalesce(json_extract(header,'$.parent_session_id'),''),coalesce(json_extract(header,'$.space'),''),header IS NULL FROM sessions")
 	if err != nil {
 		return nil, err
 	}
@@ -394,7 +394,7 @@ func sqliteEntries(ctx context.Context, db *sql.DB) (map[string]Entry, error) {
 	for rows.Next() {
 		var e Entry
 		var ns int64
-		if err := rows.Scan(&e.ID, &e.Revision, &ns, &e.Preview, &e.Model, &e.CWD, &e.Name, &e.ParentSessionID, &e.Deleted); err != nil {
+		if err := rows.Scan(&e.ID, &e.Revision, &ns, &e.Preview, &e.Model, &e.CWD, &e.Name, &e.ParentSessionID, &e.Space, &e.Deleted); err != nil {
 			return nil, err
 		}
 		e.UpdatedAt = time.Unix(0, ns)

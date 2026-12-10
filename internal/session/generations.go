@@ -465,6 +465,7 @@ func generationEntries(ctx context.Context, dir string) (map[string]Entry, error
 		if s := st.session; s != nil {
 			e.UpdatedAt = s.UpdatedAt
 			e.Model, e.CWD, e.Name = s.Model, s.CWD, s.Name
+			e.Space = s.Space
 			e.ParentSessionID = s.ParentSessionID
 			e.Preview = sessionPreview(s.Messages)
 		}

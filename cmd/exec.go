@@ -46,6 +46,7 @@ var (
 	execJSON         bool
 	execSteerFile    string
 	execRecipePath   string
+	execSpace        string
 )
 
 // ExitCodeError wraps a non-zero exit code so it can be returned from RunE
@@ -133,6 +134,7 @@ func init() {
 	execCmd.Flags().BoolVarP(&execJSON, "json", "j", false, "JSON output (alias for --output-format json)")
 	execCmd.Flags().StringVar(&execSteerFile, "steer-file", "", "Feed steering guidance from a file ('-' for live stdin lines): each non-empty line splices into the run between tool batches")
 	execCmd.Flags().StringVar(&execRecipePath, "recipe", "", "Run a versioned recipe YAML file (instructions, mcp_servers, skills, params)")
+	execCmd.Flags().StringVar(&execSpace, "space", "", "Assign this session to a local Space group (e.g. --space work)")
 }
 
 func runExec(command *cobra.Command, args []string) error {
@@ -145,6 +147,9 @@ func runExec(command *cobra.Command, args []string) error {
 		return err
 	}
 	if err := validateExecRecipeCombo(execRecipePath, execFanout); err != nil {
+		return err
+	}
+	if err := validateExecSpace(execSpace, execFanout); err != nil {
 		return err
 	}
 	var recipe *Recipe
@@ -241,6 +246,7 @@ func runExec(command *cobra.Command, args []string) error {
 		return err
 	}
 	defer writer.Release()
+	applyExecSpace(record, execSpace)
 	var settings reflectconfig.Settings
 	if workspace.remote == nil {
 		if record.CWD != "" && record.CWD != cwd {
