@@ -170,7 +170,23 @@ func (FileReadTool) Execute(ctx context.Context, input json.RawMessage) (string,
 		return minify.File(resolved, view).Content, nil
 	}
 	if startLine == 0 && endLine == 0 {
-		return string(data), nil
+		// ACI shaping: short files return verbatim; long files are a
+		// windowed, line-numbered view instead of an unbounded dump.
+		text := string(data)
+		lines := strings.Split(text, "\n")
+		// Split leaves a trailing "" element for a final newline; drop
+		// it when counting so a 100-line file ending in \n is not
+		// mistaken for 101 lines.
+		if n := len(lines); n > 0 && lines[n-1] == "" {
+			lines = lines[:n-1]
+		}
+		if len(lines) == 0 {
+			return ACISuccessNoOutput, nil
+		}
+		if len(lines) <= ACIWindowLines {
+			return text, nil
+		}
+		return FormatLineWindow(path, lines, 1, 0), nil
 	}
 	lines := strings.Split(string(data), "\n")
 	start := max(1, startLine) - 1
@@ -181,11 +197,7 @@ func (FileReadTool) Execute(ctx context.Context, input json.RawMessage) (string,
 	if start >= len(lines) {
 		return "", fmt.Errorf("start_line %d exceeds file length %d", startLine, len(lines))
 	}
-	var b strings.Builder
-	for i := start; i < end; i++ {
-		_, _ = fmt.Fprintf(&b, "%4d | %s\n", i+1, lines[i])
-	}
-	return b.String(), nil
+	return FormatLineWindow(path, lines, start+1, end), nil
 }
 
 // suggestSimilar finds a similar file in the same directory.

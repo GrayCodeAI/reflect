@@ -104,11 +104,11 @@ func extractRegex(lang string, data []byte) ([]Symbol, []string) {
 	var symbols []Symbol
 	seen := make(map[string]struct{})
 	for _, sp := range spec.symbols {
-		for _, m := range sp.re.FindAllStringSubmatch(src, -1) {
-			if len(m) < 2 {
+		for _, m := range sp.re.FindAllStringSubmatchIndex(src, -1) {
+			if len(m) < 4 || m[2] < 0 {
 				continue
 			}
-			name := m[1]
+			name := src[m[2]:m[3]]
 			key := sp.kind + ":" + name
 			if _, dup := seen[key]; dup {
 				continue
@@ -117,6 +117,7 @@ func extractRegex(lang string, data []byte) ([]Symbol, []string) {
 			symbols = append(symbols, Symbol{
 				Name:     name,
 				Kind:     sp.kind,
+				Line:     1 + strings.Count(src[:m[0]], "\n"),
 				Exported: isExportedName(lang, name, src),
 			})
 		}

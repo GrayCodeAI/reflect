@@ -1,19 +1,26 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/GrayCodeAI/reflect/internal/mention"
-	"github.com/GrayCodeAI/reflect/internal/tool"
 )
 
-// handleMentions processes @-prefixed file mentions in user input.
-// Mentioned files are read and appended to the session context.
-// Returns the cleaned input with mentions resolved.
+// handleMentions processes typed @-mentions in user input
+// (@file/@symbol/@diff/@url plus legacy bare @path). Mentioned content
+// is expanded (bounded, see mentions_expand.go) and appended to the
+// session context; the mention tokens are removed from the prompt.
+// Failed expansions (missing file, unknown symbol, refused URL, ...)
+// surface as error notices and never silently drop the mention's
+// intent. Called from submitUserMessage — the composer/input layer.
 func (m *chatModel) handleMentions(text string) string {
+	return m.handleMentionsContext(context.Background(), text)
+}
+
+func (m *chatModel) handleMentionsContext(ctx context.Context, text string) string {
 	if !strings.Contains(text, "@") {
 		return text
 	}
@@ -23,59 +30,41 @@ func (m *chatModel) handleMentions(text string) string {
 		return text
 	}
 
-	result := mention.ParseMentions(text, cwd)
-	if len(result.MentionedFiles) == 0 {
+	mentions := mention.ParseTypedMentions(text)
+	if len(mentions) == 0 {
 		return text
 	}
 
-	// Read each mentioned file and append to session context.
 	var contextParts []string
-	for _, path := range result.MentionedFiles {
-		// Enforce the same sensitive-path block the Read/Write tools use.
-		// Otherwise `@~/.ssh/id_rsa` or `@/etc/passwd` would sidestep the
-		// security boundary and inject secrets into the LLM context.
-		if reason := tool.IsSensitivePath(path); reason != "" {
-			m.messages = append(m.messages, displayMsg{
-				role:    "error",
-				content: fmt.Sprintf("Refused to read @%s: %s", path, reason),
-			})
-			continue
-		}
-		content, err := os.ReadFile(path) // #nosec G304 -- path is user-mentioned file, already checked against sensitive-path list above
+	var raws []string
+	for _, mt := range mentions {
+		raws = append(raws, "@"+mt.Raw)
+		part, err := expandMention(ctx, mt, cwd)
 		if err != nil {
 			m.messages = append(m.messages, displayMsg{
 				role:    "error",
-				content: fmt.Sprintf("Could not read @%s: %s", path, err.Error()),
+				content: err.Error(),
 			})
 			continue
 		}
-
-		// Truncate very large files.
-		fileContent := string(content)
-		if len(fileContent) > 50000 {
-			trunc := fileContent[:50000]
-			// Back off to a valid UTF-8 boundary so a multi-byte rune is not split.
-			for len(trunc) > 0 && !utf8.ValidString(trunc) {
-				trunc = trunc[:len(trunc)-1]
-			}
-			fileContent = trunc + "\n... (truncated, file too large)"
-		}
-
-		contextParts = append(contextParts, fmt.Sprintf("--- File: %s ---\n%s\n--- End of %s ---", path, fileContent, path))
+		contextParts = append(contextParts, part)
 	}
 
 	if len(contextParts) > 0 {
-		fileContext := strings.Join(contextParts, "\n\n")
-		m.session.AppendSystemContext(fileContext)
+		if m.session != nil {
+			m.session.AppendSystemContext(strings.Join(contextParts, "\n\n"))
+		}
 		m.messages = append(m.messages, displayMsg{
 			role:    "system",
-			content: fmt.Sprintf("Added %d file(s) to context: %s", len(contextParts), strings.Join(result.RawMentions, ", ")),
+			content: fmt.Sprintf("Added %d mention(s) to context: %s", len(contextParts), strings.Join(raws, ", ")),
 		})
 	}
 
-	// Return the clean input without the @ tokens.
-	if result.CleanInput != "" {
-		return result.CleanInput
+	// Return the clean input without the @ tokens. If the prompt was
+	// only mentions, keep the original text (legacy behavior) so the
+	// model still sees what was referenced.
+	if clean := mention.RemoveMentions(text, mentions); clean != "" {
+		return clean
 	}
 	return text
 }

@@ -27,6 +27,10 @@ func extractGo(path string, data []byte) ([]Symbol, []string, bool) {
 		}
 	}
 
+	lineOf := func(pos token.Pos) int {
+		return fset.Position(pos).Line
+	}
+
 	var symbols []Symbol
 	for _, decl := range file.Decls {
 		switch d := decl.(type) {
@@ -39,6 +43,7 @@ func extractGo(path string, data []byte) ([]Symbol, []string, bool) {
 			symbols = append(symbols, Symbol{
 				Name:     name,
 				Kind:     kind,
+				Line:     lineOf(d.Name.Pos()),
 				Exported: ast.IsExported(name),
 			})
 		case *ast.GenDecl:
@@ -48,6 +53,7 @@ func extractGo(path string, data []byte) ([]Symbol, []string, bool) {
 					symbols = append(symbols, Symbol{
 						Name:     s.Name.Name,
 						Kind:     "type",
+						Line:     lineOf(s.Name.Pos()),
 						Exported: ast.IsExported(s.Name.Name),
 					})
 				case *ast.ValueSpec:
@@ -62,6 +68,7 @@ func extractGo(path string, data []byte) ([]Symbol, []string, bool) {
 						symbols = append(symbols, Symbol{
 							Name:     n.Name,
 							Kind:     kind,
+							Line:     lineOf(n.Pos()),
 							Exported: ast.IsExported(n.Name),
 						})
 					}

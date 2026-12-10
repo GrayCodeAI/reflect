@@ -2,22 +2,21 @@ package repomap
 
 import (
 	"path"
+	"sort"
 	"strings"
 )
 
 // linkEdges resolves each file's raw imports into edges to other scanned files.
 // Both Go module-path imports and relative file references are handled.
 func (g *Graph) linkEdges() {
-	// Index Go packages by their directory so module-path imports can be mapped
+	// Index packages by their directory so module-path imports can be mapped
 	// back to scanned files. We approximate the module path by the directory
 	// suffix: any import path whose tail matches a scanned directory links to
-	// every Go file in that directory.
+	// every file in that directory.
 	dirFiles := make(map[string][]string)
-	for rel, n := range g.Nodes {
+	for rel := range g.Nodes {
 		dir := path.Dir(rel)
-		if n.Lang == "go" {
-			dirFiles[dir] = append(dirFiles[dir], rel)
-		}
+		dirFiles[dir] = append(dirFiles[dir], rel)
 	}
 
 	for src, n := range g.Nodes {
@@ -57,13 +56,50 @@ func (g *Graph) resolveImport(src, imp string, dirFiles map[string][]string) []s
 		if dir == "." {
 			continue
 		}
+		// Also match the directory's base name so multi-root labels
+		// (e.g. "rootA/hub") still resolve "example.com/m/hub".
+		dirBase := path.Base(dir)
 		if (strings.HasSuffix(impSlash, "/"+dir) || impSlash == dir ||
-			strings.HasSuffix(imp, "/"+dir) || imp == dir) && len(dir) > len(best) {
+			strings.HasSuffix(imp, "/"+dir) || imp == dir ||
+			strings.HasSuffix(impSlash, "/"+dirBase)) && len(dir) > len(best) {
 			best = dir
 			bestFiles = files
 		}
 	}
-	return bestFiles
+	if len(bestFiles) > 0 {
+		return bestFiles
+	}
+
+	// Fall back to matching the import's final segment against file stems
+	// (no extension): "hub" -> hub.py, "pkg.util" -> util.py, JS
+	// `import './util'` without a leading-dot relative hit above. Prefer
+	// files in the importer's own directory.
+	base := impSlash
+	if i := strings.LastIndex(base, "/"); i >= 0 {
+		base = base[i+1:]
+	}
+	if ext := path.Ext(base); ext != "" {
+		base = strings.TrimSuffix(base, ext)
+	}
+	if base == "" || base == "." {
+		return nil
+	}
+	srcDir := path.Dir(src)
+	var sameDir, otherDir []string
+	for rel := range g.Nodes {
+		stem := strings.TrimSuffix(path.Base(rel), path.Ext(rel))
+		if stem == base {
+			if path.Dir(rel) == srcDir {
+				sameDir = append(sameDir, rel)
+			} else {
+				otherDir = append(otherDir, rel)
+			}
+		}
+	}
+	if len(sameDir) > 0 {
+		return sameDir
+	}
+	return otherDir
 }
 
 // candidateFiles expands a path stem into likely file paths.
@@ -150,6 +186,69 @@ func (g *Graph) Rank() {
 	for k, n := range g.Nodes {
 		n.Rank = rank[k]
 	}
+}
+
+// RankSymbols scores each symbol by how often its name is referenced from
+// other scanned files, then reorders each file's symbols by descending
+// score (ties keep source order). This is the symbol-level half of the
+// definition/reference graph: files are ranked by Rank (PageRank over the
+// import graph), symbols within a file by cross-file references. It needs
+// the retained contents from scan; a hand-built graph without contents is
+// left in source order.
+func (g *Graph) RankSymbols() {
+	if len(g.contents) == 0 {
+		return
+	}
+	for _, node := range g.Nodes {
+		for i := range node.Symbols {
+			name := node.Symbols[i].Name
+			if len(name) < 2 {
+				continue
+			}
+			var refs int
+			for p, content := range g.contents {
+				if p == node.Path {
+					continue
+				}
+				refs += strings.Count(content, name)
+			}
+			node.Symbols[i].Rank = float64(refs)
+		}
+		sortSymbolsByRank(node.Symbols)
+	}
+}
+
+func sortSymbolsByRank(syms []Symbol) {
+	sort.SliceStable(syms, func(i, j int) bool {
+		return syms[i].Rank > syms[j].Rank
+	})
+}
+
+// SymbolLocation is one definition site found in the graph.
+type SymbolLocation struct {
+	Path string
+	Line int
+	Kind string
+}
+
+// FindSymbol returns every definition location for name in the graph,
+// ordered by file path. Used by @symbol mention expansion.
+func (g *Graph) FindSymbol(name string) []SymbolLocation {
+	var out []SymbolLocation
+	for p, n := range g.Nodes {
+		for _, s := range n.Symbols {
+			if s.Name == name {
+				out = append(out, SymbolLocation{Path: p, Line: s.Line, Kind: s.Kind})
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Path != out[j].Path {
+			return out[i].Path < out[j].Path
+		}
+		return out[i].Line < out[j].Line
+	})
+	return out
 }
 
 func abs(x float64) float64 {

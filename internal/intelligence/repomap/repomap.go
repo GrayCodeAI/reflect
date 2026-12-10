@@ -45,7 +45,15 @@ var defaultIgnorePatterns = []string{
 	".idea", ".vscode", ".DS_Store",
 }
 
-// Generate scans dir and produces a RepoMap with symbols from supported files.
+// Generate scans dir and produces a RepoMap with symbols from supported
+// files, ordered by the canonical internal/context/repomap graph rank.
+//
+// Deprecated: for prompt injection, use internal/context/repomap.RepoMap
+// (or RepoMapRoots for multi-root/chat-file builds). Generate remains as
+// the symbol-extraction substrate for this package's deep analyses
+// (symbol graph, hierarchy, search) and orders its output by the
+// canonical rank so legacy prompt callers get the same ordering. See
+// docs/plans/top20-p1-repomap-context.md.
 func Generate(dir string, opts Options) (*RepoMap, error) {
 	if opts.MaxFiles <= 0 {
 		opts.MaxFiles = 500
@@ -103,11 +111,15 @@ func Generate(dir string, opts Options) (*RepoMap, error) {
 		rm.Files = append(rm.Files, fm)
 	}
 
+	orderByCanonicalRank(rm, dir)
 	rm.TokenEst = estimateTokens(rm)
 	return rm, nil
 }
 
 // Format renders the repo map as a text block, truncated to fit maxTokens.
+//
+// Deprecated: use internal/context/repomap's Render (via RepoMap) for
+// prompt injection; Format is kept for existing deep-engine callers.
 func (rm *RepoMap) Format(maxTokens int) string {
 	if rm == nil || len(rm.Files) == 0 {
 		return ""

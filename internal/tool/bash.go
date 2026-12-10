@@ -473,7 +473,9 @@ func (b BashTool) Execute(ctx context.Context, input json.RawMessage) (string, e
 
 func bashExecutionResult(ctx context.Context, output string, err error) (string, error) {
 	if err == nil {
-		return output, nil
+		// ACI: a successful command that printed nothing says so
+		// explicitly instead of returning an empty string.
+		return ShapeEmptyOutput(output), nil
 	}
 	if ctx.Err() != nil {
 		return output, ctx.Err()
