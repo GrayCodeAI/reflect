@@ -5,6 +5,8 @@ import (
 	"math"
 	"sort"
 	"strings"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // PackingStrategy determines how the context packer selects messages to keep.
@@ -505,7 +507,7 @@ func extractTopic(content string) string {
 		line = content[:idx]
 	}
 	if len(line) > 50 {
-		line = line[:50]
+		line = toolsafety.TruncateToUTF8Boundary(line, 50)
 	}
 
 	line = strings.TrimSpace(line)

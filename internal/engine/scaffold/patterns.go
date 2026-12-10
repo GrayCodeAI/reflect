@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // PromptPattern represents a composable, reusable prompt pattern for common tasks.
@@ -442,7 +444,7 @@ func patternTruncate(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max-3] + "..."
+	return toolsafety.TruncateToUTF8Boundary(s, max-3) + "..."
 }
 
 // ListByTag returns all patterns that have the specified tag.

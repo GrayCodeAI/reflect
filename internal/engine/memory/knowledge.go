@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/safewrite"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // KnowledgeEntry represents a single piece of distilled knowledge.
@@ -656,7 +657,7 @@ func extractTitle(msg, fallback string) string {
 
 	// Truncate to ~80 chars
 	if len(msg) > 80 {
-		return msg[:78] + "..."
+		return toolsafety.TruncateToUTF8Boundary(msg, 78) + "..."
 	}
 	return msg
 }

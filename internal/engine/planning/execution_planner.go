@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // ExecutionPlan represents the full plan for executing a batch of tool calls,
@@ -505,7 +507,7 @@ func planFormatTarget(args map[string]interface{}) string {
 			s := fmt.Sprintf("%v", v)
 			// Truncate long values
 			if len(s) > 30 {
-				s = s[:27] + "..."
+				s = toolsafety.TruncateToUTF8Boundary(s, 27) + "..."
 			}
 			return s
 		}

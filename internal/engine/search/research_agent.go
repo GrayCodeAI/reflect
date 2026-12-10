@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // ResearchAgent gathers information from multiple sources in parallel,
@@ -297,7 +299,7 @@ func (ra *ResearchAgent) Synthesize(findings []ResearchFinding, query string) st
 		}
 		content := f.Content
 		if len(content) > 200 {
-			content = content[:200] + "..."
+			content = toolsafety.TruncateToUTF8Boundary(content, 200) + "..."
 		}
 		sb.WriteString(fmt.Sprintf("%d. [%s] (relevance: %.2f, confidence: %.2f)\n   %s\n\n",
 			i+1, f.Source, f.Relevance, f.Confidence, content))
@@ -330,7 +332,7 @@ func (ra *ResearchAgent) FormatResult(result *ResearchResult) string {
 		f := result.Findings[i]
 		content := f.Content
 		if len(content) > 60 {
-			content = content[:60] + "..."
+			content = toolsafety.TruncateToUTF8Boundary(content, 60) + "..."
 		}
 		sb.WriteString(fmt.Sprintf("%d. %s (confidence: %.2f)\n", i+1, content, f.Confidence))
 	}

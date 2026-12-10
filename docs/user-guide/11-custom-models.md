@@ -127,14 +127,8 @@ ollama pull llama-3.1-70b
 
 ## Deployment-Aware Routing
 
-Enable deployment-aware routing to use Relay's model catalog:
-
-```bash
-export REFLECT_DEPLOYMENT_ROUTING=true
-reflect
-```
-
-Or in settings:
+Enable deployment-aware routing to use Relay's model catalog by setting
+`deployment_routing` in settings (it is not an environment variable):
 
 ```json
 {

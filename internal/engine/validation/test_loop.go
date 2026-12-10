@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/fsutil"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // TestLoop implements an auto-test loop similar to Aider's auto_test feature.
@@ -312,7 +313,7 @@ func FilterRelevantOutput(output string, maxChars int) string {
 	result := strings.Join(relevant, "\n")
 
 	if maxChars > 0 && len(result) > maxChars {
-		result = result[:maxChars]
+		result = toolsafety.TruncateToUTF8Boundary(result, maxChars)
 		// Try to break at a newline to avoid cutting mid-line
 		lastNewline := strings.LastIndex(result, "\n")
 		if lastNewline > maxChars/2 {

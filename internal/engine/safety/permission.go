@@ -15,6 +15,7 @@ import (
 	contracts "github.com/GrayCodeAI/reflect/internal/contracts/policy"
 	"github.com/GrayCodeAI/reflect/internal/permissions"
 	"github.com/GrayCodeAI/reflect/internal/tool"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 var permissionANSIRe = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))`)
@@ -429,7 +430,7 @@ func toolSummary(name string, args map[string]interface{}) string {
 	identity := inv.identity
 	canonical := inv.name
 	if (canonical == "Bash" || canonical == "PowerShell") && len(identity) > 120 {
-		return identity[:120] + "..."
+		return toolsafety.TruncateToUTF8Boundary(identity, 120) + "..."
 	}
 	return identity
 }

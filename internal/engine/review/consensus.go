@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/token"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // ConsensusSampler implements the multi-sample consensus pattern inspired by
@@ -459,12 +460,12 @@ func summarizeSample(content string) string {
 		}
 		// Truncate if too long
 		if len(trimmed) > 50 {
-			trimmed = trimmed[:47] + "..."
+			trimmed = toolsafety.TruncateToUTF8Boundary(trimmed, 47) + "..."
 		}
 		return trimmed
 	}
 	if len(content) > 50 {
-		return content[:47] + "..."
+		return toolsafety.TruncateToUTF8Boundary(content, 47) + "..."
 	}
 	return content
 }

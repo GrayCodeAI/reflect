@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/compression"
 	"github.com/GrayCodeAI/reflect/internal/engine/control"
@@ -728,7 +729,7 @@ func truncateString(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen-3] + "..."
+	return toolsafety.TruncateToUTF8Boundary(s, maxLen-3) + "..."
 }
 
 // buildSummaryText generates a human-readable session summary.

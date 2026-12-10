@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // BranchMessage represents a single message within a conversation branch.
@@ -233,7 +235,7 @@ func (bm *BranchManager) CompareBranches(branchA, branchB string) string {
 	if forkIdx > 0 && forkIdx <= len(a.Messages) {
 		divergeMsg := a.Messages[forkIdx-1].Content
 		if len(divergeMsg) > 60 {
-			divergeMsg = divergeMsg[:60] + "..."
+			divergeMsg = toolsafety.TruncateToUTF8Boundary(divergeMsg, 60) + "..."
 		}
 		sb.WriteString(fmt.Sprintf("Diverged at message %d: %q\n", forkIdx, divergeMsg))
 	} else {
@@ -247,7 +249,7 @@ func (bm *BranchManager) CompareBranches(branchA, branchB string) string {
 		lastA := a.Messages[len(a.Messages)-1]
 		summary := lastA.Content
 		if len(summary) > 80 {
-			summary = summary[:80] + "..."
+			summary = toolsafety.TruncateToUTF8Boundary(summary, 80) + "..."
 		}
 		sb.WriteString(fmt.Sprintf("%s: %s\n", a.Name, summary))
 	} else {
@@ -258,7 +260,7 @@ func (bm *BranchManager) CompareBranches(branchA, branchB string) string {
 		lastB := b.Messages[len(b.Messages)-1]
 		summary := lastB.Content
 		if len(summary) > 80 {
-			summary = summary[:80] + "..."
+			summary = toolsafety.TruncateToUTF8Boundary(summary, 80) + "..."
 		}
 		sb.WriteString(fmt.Sprintf("%s: %s\n", b.Name, summary))
 	} else {

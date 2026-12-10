@@ -150,8 +150,10 @@ done
 ```bash
 export XAI_API_KEY="xai-..."     # API key
 export REFLECT_HOME="/path"          # Custom config location
-export REFLECT_LOG_FILE="/tmp/reflect.log"  # Log file
 ```
+
+There is no log-file environment variable; the daemon writes its log to a
+fixed `daemon.log` under its run directory (`DaemonRunDir()/daemon.log`).
 
 ---
 

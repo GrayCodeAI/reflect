@@ -54,6 +54,42 @@ func TestMemorySubcommandListAndShow(t *testing.T) {
 	}
 }
 
+func TestMemorySubcommandListShowsUnindexedOrphan(t *testing.T) {
+	store := setupMemoryHome(t)
+	// Hand-created topic file with no index line.
+	orphanPath := store.TopicPath("hand-made")
+	if err := os.MkdirAll(filepath.Dir(orphanPath), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(orphanPath, []byte("# Hand Made\n\norphan body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sub := &memorySubcommand{}
+	ml := &chatModel{}
+	sub.Handle(ml, []string{"list"}, "/memory list")
+	got := lastMessage(ml)
+	if !strings.Contains(got, "deploy-notes") {
+		t.Fatalf("list should still show indexed entries:\n%s", got)
+	}
+	if !strings.Contains(got, "hand-made") || !strings.Contains(got, "(unindexed)") {
+		t.Fatalf("list should show the orphan marked unindexed:\n%s", got)
+	}
+
+	// Empty index + orphan only: the orphan still surfaces.
+	emptyStore := automemory.NewStore(t.TempDir())
+	p := emptyStore.TopicPath("lone-orphan")
+	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("# Lone\n\nbody\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got = memoryListText(emptyStore, false)
+	if !strings.Contains(got, "lone-orphan") || !strings.Contains(got, "(unindexed)") {
+		t.Fatalf("empty-index list should show the orphan:\n%s", got)
+	}
+}
+
 func TestMemorySubcommandEditReturnsExecCmd(t *testing.T) {
 	store := setupMemoryHome(t)
 	t.Setenv("EDITOR", "true") // harmless editor; ExecProcess is not run here

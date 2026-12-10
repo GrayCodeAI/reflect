@@ -19,6 +19,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/prompts"
 	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/tool"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // WireAgentTool sets up typed sub-agent spawning via SpawnController.
@@ -74,7 +75,7 @@ func (s *Session) spawnSubAgentRequest(ctx context.Context, req agentcontracts.S
 		SubagentType: string(norm.SubagentType),
 		DurationMs:   time.Since(start).Milliseconds(),
 		Output:       out,
-		Summary:      truncateSummary(out, 200),
+		Summary:      toolsafety.TruncateToUTF8Boundary(out, 200),
 		WorktreePath: wtPath,
 	}
 	if err != nil {
@@ -317,7 +318,7 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 			Depth:         depth,
 			Mode:          "one-shot",
 			Provider:      "reflect",
-			Label:         truncateSummary(norm.Prompt, 200),
+			Label:         toolsafety.TruncateToUTF8Boundary(norm.Prompt, 200),
 			AgentProvider: sub.Provider(),
 			AgentModel:    sub.Model(),
 		})
@@ -382,9 +383,6 @@ func (s *Session) resolveSubAgentTools(mode engagent.SubAgentMode) *tool.Registr
 	}
 }
 
-func truncateSummary(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n]
-}
+// (Former truncateSummary byte-cut helper migrated to
+// toolsafety.TruncateToUTF8Boundary at its two call sites — improve8-batch-d
+// Item 1; the helper had no other callers or tests.)

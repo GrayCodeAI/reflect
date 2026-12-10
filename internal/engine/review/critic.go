@@ -3,6 +3,8 @@ package review
 import (
 	"fmt"
 	"strings"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // PatchVerdict is the result of a critic's pre-screening of a patch.
@@ -163,11 +165,9 @@ func (c *Critic) ShouldBlock(verdict *PatchVerdict) bool {
 }
 
 // truncateForPrompt truncates content to fit within a prompt size limit,
-// keeping the beginning and end for context.
+// keeping the beginning and end for context. Thin wrapper over the shared
+// toolsafety head+tail helper (improve8-batch-d Item 1): this copy was
+// verbatim-identical logic to engine's truncateForReview.
 func truncateForPrompt(content string, maxLen int) string {
-	if len(content) <= maxLen {
-		return content
-	}
-	half := maxLen / 2
-	return content[:half] + "\n... (truncated) ...\n" + content[len(content)-half:]
+	return toolsafety.TruncateHeadTail(content, maxLen)
 }

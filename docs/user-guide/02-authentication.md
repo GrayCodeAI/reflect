@@ -69,11 +69,8 @@ For deployment-aware routing, set in `.reflect/settings.json`:
 }
 ```
 
-Or export:
-
-```bash
-export REFLECT_DEPLOYMENT_ROUTING=true
-```
+`deployment_routing` is a settings field only — there is no
+`REFLECT_DEPLOYMENT_ROUTING` environment variable.
 
 Reflect will route canonical model IDs through Relay's deployment catalog. Refresh the catalog with:
 
@@ -107,73 +104,6 @@ Reflect discovers endpoints via `{issuer}/.well-known/openid-configuration`, ope
 - `profile`
 - `email`
 - `offline_access` (enables silent token refresh)
-
----
-
-## External Auth Provider
-
-When browser-based login isn't possible — for example, on sandboxed VMs, CI runners, or air-gapped networks — delegate authentication to an external binary or script.
-
-### How It Works
-
-1. Reflect runs your command via `sh -c "<command>"`
-2. Your binary runs whatever auth flow it needs
-3. **stdout** is captured and parsed as an access token
-4. **stderr** carries human-readable output surfaced to the user
-5. Exit 0 = success; exit non-zero = falls back to TUI config
-
-### Token Format
-
-Bare string (just the raw token):
-
-```
-eyJhbGciOiJSUzI1NiIs...
-```
-
-JSON with optional refresh token:
-
-```json
-{"access_token": "eyJhbGciOi...", "refresh_token": "ref-refresh", "expires_in": 3600}
-```
-
-### Configuration
-
-```json
-// .reflect/settings.json
-{
-  "auth_provider_command": "/usr/local/bin/my-auth-provider",
-  "auth_provider_label": "Acme Corp"
-}
-```
-
-Or via environment variables:
-
-```bash
-export REFLECT_AUTH_PROVIDER_COMMAND="/usr/local/bin/my-auth-provider"
-export REFLECT_AUTH_PROVIDER_LABEL="Acme Corp"
-```
-
-### Token Refresh
-
-When Reflect needs to refresh an expired token, it re-runs your binary with `REFLECT_AUTH_EXPIRED=1` set in the environment:
-
-```bash
-#!/bin/sh
-if [ "$REFLECT_AUTH_EXPIRED" = "1" ]; then
-    echo "Refreshing token..." >&2
-    TOKEN=$(my-company-auth --refresh --silent)
-else
-    echo "Authenticating via Acme Corp SSO..." >&2
-    TOKEN=$(my-company-auth --login --interactive)
-fi
-
-if [ -z "$TOKEN" ]; then
-    echo "Authentication failed" >&2
-    exit 1
-fi
-
-echo "{\"access_token\": \"$TOKEN\", \"expires_in\": 3600}"
-```
 
 ---
 

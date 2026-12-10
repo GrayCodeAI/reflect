@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
@@ -72,10 +73,10 @@ func (s *Session) generateTitleLLM(ctx context.Context) (string, error) {
 	}
 
 	if len(userMsg) > 500 {
-		userMsg = userMsg[:500]
+		userMsg = toolsafety.TruncateToUTF8Boundary(userMsg, 500)
 	}
 	if len(assistantMsg) > 500 {
-		assistantMsg = assistantMsg[:500]
+		assistantMsg = toolsafety.TruncateToUTF8Boundary(assistantMsg, 500)
 	}
 
 	titlePrompt := fmt.Sprintf(

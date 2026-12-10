@@ -19,7 +19,6 @@ type AuditEntry struct {
 	Tool         string    `json:"tool"`
 	Action       string    `json:"action"` // "create", "edit", "write", "delete"
 	Path         string    `json:"path"`
-	BackupRef    string    `json:"backup_ref,omitempty"`
 	LinesChanged int       `json:"lines_changed,omitempty"`
 	BytesWritten int       `json:"bytes_written,omitempty"`
 }

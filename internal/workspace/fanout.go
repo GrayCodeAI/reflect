@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -475,15 +474,4 @@ func orDash(s string) string {
 		return "-"
 	}
 	return s
-}
-
-// SortedCandidateAttempts is a tiny helper kept for callers that need a
-// stable attempt order after map-based collection.
-func SortedCandidateAttempts(cs []CandidateReport) []int {
-	out := make([]int, 0, len(cs))
-	for _, c := range cs {
-		out = append(out, c.Attempt)
-	}
-	sort.Ints(out)
-	return out
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestReviewBeforeWrite_Approved(t *testing.T) {
@@ -263,6 +264,23 @@ func TestTruncateForReview_ShortContent(t *testing.T) {
 	result := truncateForReview(content, 1000)
 	if result != content {
 		t.Errorf("short content should not be truncated, got %q", result)
+	}
+}
+
+// Astral runes straddling both the head cut (byte 50 of a 100-byte cap) and
+// the tail window start must not tear: the result stays valid UTF-8 with the
+// marker between one-rune head and tail pieces.
+func TestTruncateForReview_UTF8Boundary(t *testing.T) {
+	content := strings.Repeat("😀", 100) // 400 bytes, 4-byte runes
+	result := truncateForReview(content, 100)
+	if !utf8.ValidString(result) {
+		t.Fatalf("truncateForReview tore a rune: %q", result)
+	}
+	// head: 50 bytes snapped back to 48 (12 runes); tail: last 50 bytes
+	// snapped forward to 48 (12 runes).
+	want := strings.Repeat("😀", 12) + "\n... (truncated) ...\n" + strings.Repeat("😀", 12)
+	if result != want {
+		t.Fatalf("truncateForReview = %q (%d bytes), want %q (%d bytes)", result, len(result), want, len(want))
 	}
 }
 

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // WorkspaceDiffReport contains the full report of all workspace changes made during a session.
@@ -205,7 +207,7 @@ func FormatAsTerminal(report *WorkspaceDiffReport) string {
 
 		displayPath := f.Path
 		if len(displayPath) > 50 {
-			displayPath = "..." + displayPath[len(displayPath)-47:]
+			displayPath = "..." + toolsafety.TruncateTailToUTF8Boundary(displayPath, 47)
 		}
 
 		// Change bar visualization

@@ -55,6 +55,39 @@ func TestTruncateToUTF8BoundaryHeadCut(t *testing.T) {
 	}
 }
 
+func TestTruncateHeadTail(t *testing.T) {
+	// 10 astral runes = 40 bytes; maxLen 10 -> half 5, the head cut lands
+	// one byte into the 2nd rune and the tail window starts mid-rune.
+	astrals := strings.Repeat(truncAstral, 10)
+	// CJK straddling both cuts: 3+3 repeating, maxLen 8 -> half 4 (one byte
+	// into the 2nd rune at the head; tail window starts mid-rune).
+	cjkRun := strings.Repeat(truncCJK, 10)
+	cases := []struct {
+		name   string
+		s      string
+		maxLen int
+		want   string
+	}{
+		{"short unchanged", "hello", 100, "hello"},
+		{"exactly at cap unchanged", "hello", 5, "hello"},
+		{"ascii head+tail", strings.Repeat("x", 100), 10, strings.Repeat("x", 5) + HeadTailMarker + strings.Repeat("x", 5)},
+		{"astral straddles both cuts", astrals, 10, truncAstral + HeadTailMarker + truncAstral},
+		{"cjk straddles both cuts", cjkRun, 8, truncCJK + HeadTailMarker + truncCJK},
+		{"odd cap", astrals, 9, truncAstral + HeadTailMarker + truncAstral},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := TruncateHeadTail(tc.s, tc.maxLen)
+			if got != tc.want {
+				t.Fatalf("TruncateHeadTail(%d bytes, %d) = %q, want %q", len(tc.s), tc.maxLen, got, tc.want)
+			}
+			if !utf8.ValidString(got) {
+				t.Fatalf("result %q is not valid UTF-8", got)
+			}
+		})
+	}
+}
+
 func TestTruncateTailToUTF8BoundaryTailCut(t *testing.T) {
 	// Layout: a(1) 😀(4) b(1) 界(3) c(1) = 10 bytes; rune starts at 0,1,5,6,9.
 	mixed := "a" + truncAstral + "b" + truncCJK + "c"

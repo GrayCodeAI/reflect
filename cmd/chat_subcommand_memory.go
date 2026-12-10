@@ -35,9 +35,11 @@ func (m *memorySubcommand) Name() string { return "memory" }
 func (m *memorySubcommand) Aliases() []string {
 	return nil
 }
+
 func (m *memorySubcommand) Description() string {
 	return "view/edit bounded memory index and topics"
 }
+
 func (m *memorySubcommand) Usage() string {
 	return "[list|show <slug>|edit [slug]]"
 }
@@ -127,6 +129,7 @@ func memoryListText(store *automemory.Store, includeHint bool) string {
 	}
 	if len(entries) == 0 {
 		fmt.Fprintf(&b, "No bounded memory entries yet (index: %s).", store.IndexPath())
+		b.WriteString(unindexedTopicsText(store))
 		if automemory.IsEnabled() {
 			b.WriteString("\nThe model can add entries with the Memory tool; /memory edit opens the index in $EDITOR.")
 		} else {
@@ -138,6 +141,7 @@ func memoryListText(store *automemory.Store, includeHint bool) string {
 	for _, e := range entries {
 		fmt.Fprintf(&b, "- %s: %s — %s\n", e.Slug, e.Title, e.Summary)
 	}
+	b.WriteString(unindexedTopicsText(store))
 	if includeHint {
 		if automemory.IsEnabled() {
 			b.WriteString("\nMemory tool: ON (model may add/patch/remove; topics load via Memory get).")
@@ -147,6 +151,26 @@ func memoryListText(store *automemory.Store, includeHint bool) string {
 		b.WriteString("\n/memory edit [slug] opens $EDITOR. Index: " + store.IndexPath())
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// unindexedTopicsText renders on-disk topic files the index does not
+// reference (hand-created orphans) so they are discoverable from /memory
+// list even though only /memory show <slug> could reach them before. A read
+// error is surfaced as a note and never fails the whole listing.
+func unindexedTopicsText(store *automemory.Store) string {
+	orphans, err := store.UnindexedTopicSlugs()
+	if err != nil {
+		return fmt.Sprintf("\nUnindexed topic files: cannot read topics directory: %v\n", err)
+	}
+	if len(orphans) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\nUnindexed topic files (on disk but not in the index; /memory show <slug> can read them — add an index line via /memory edit to adopt):\n")
+	for _, slug := range orphans {
+		fmt.Fprintf(&b, "- %s (unindexed)\n", slug)
+	}
+	return b.String()
 }
 
 func memoryEditTarget(store *automemory.Store, rest []string) (string, error) {

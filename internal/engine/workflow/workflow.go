@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // Workflow represents a multi-step automated workflow definition.
@@ -670,7 +672,7 @@ func FormatResult(result *WorkflowResult) string {
 		for k, v := range result.Variables {
 			display := v
 			if len(display) > 80 {
-				display = display[:77] + "..."
+				display = toolsafety.TruncateToUTF8Boundary(display, 77) + "..."
 			}
 			sb.WriteString(fmt.Sprintf("  %s = %s\n", k, display))
 		}
