@@ -56,6 +56,28 @@ type ToolService struct {
 	// semanticMu guards semanticIdx, the lazily-built local code-search index.
 	semanticMu  sync.Mutex
 	semanticIdx *repomap.SemanticIndex
+
+	// hierarchyMu guards hierarchySeen, the per-session set of
+	// instruction-hierarchy files already delivered to the model via the
+	// Read hook (P1-3). ToolService is per-Session, so this dedups within
+	// one session only.
+	hierarchyMu   sync.Mutex
+	hierarchySeen map[string]bool
+}
+
+// claimHierarchyInstruction reports (and records) whether a hierarchy file
+// should be emitted now: true the first time per ToolService instance.
+func (s *ToolService) claimHierarchyInstruction(instructionPath string) bool {
+	s.hierarchyMu.Lock()
+	defer s.hierarchyMu.Unlock()
+	if s.hierarchySeen == nil {
+		s.hierarchySeen = make(map[string]bool)
+	}
+	if s.hierarchySeen[instructionPath] {
+		return false
+	}
+	s.hierarchySeen[instructionPath] = true
+	return true
 }
 
 // semanticIndex returns the cached TF-IDF code-search index, building it from
@@ -551,6 +573,7 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		AgentSpawnFn:        s.deps.agentSpawn,
 		AskUserFn:           s.deps.askUser,
 		AskUserQuestionFn:   askQuestion,
+		HierarchyClaim:      s.claimHierarchyInstruction,
 		CommitMessageChatFn: commitChat,
 		SpecSlugGet:         func() string { return s.deps.permissions.SpecSlug() },
 		SpecSlugSet:         func(slug string) { s.deps.permissions.SetSpecSlug(slug) },

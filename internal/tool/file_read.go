@@ -167,10 +167,10 @@ func (FileReadTool) Execute(ctx context.Context, input json.RawMessage) (string,
 			}
 			view = []byte(strings.Join(lines[start:end], "\n"))
 		}
-		return minify.File(resolved, view).Content, nil
+		return appendHierarchyInstructions(ctx, resolved, minify.File(resolved, view).Content), nil
 	}
 	if startLine == 0 && endLine == 0 {
-		return string(data), nil
+		return appendHierarchyInstructions(ctx, resolved, string(data)), nil
 	}
 	lines := strings.Split(string(data), "\n")
 	start := max(1, startLine) - 1
@@ -185,7 +185,7 @@ func (FileReadTool) Execute(ctx context.Context, input json.RawMessage) (string,
 	for i := start; i < end; i++ {
 		_, _ = fmt.Fprintf(&b, "%4d | %s\n", i+1, lines[i])
 	}
-	return b.String(), nil
+	return appendHierarchyInstructions(ctx, resolved, b.String()), nil
 }
 
 // suggestSimilar finds a similar file in the same directory.

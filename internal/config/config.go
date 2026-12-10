@@ -141,8 +141,16 @@ func BuildDeferredContextWithDirs(addDirs []string) string {
 	if git := GitContext(); git != "" {
 		parts = append(parts, git)
 	}
-	if md := LoadAgentsMDFrom(cwd); md != "" {
+	// P1-3 hook: a paths:-scoped primary AGENTS.md is kept out of the
+	// startup prompt and delivered on demand (HierarchyForPath) when a
+	// matching file is accessed. Unscoped primaries load exactly as before.
+	if md := LoadAgentsMDFrom(cwd); md != "" && !PrimaryAgentsMDPathScoped(cwd) {
 		parts = append(parts, "Project instructions (AGENTS.md):\n"+md)
+	}
+	// P1-3 hook: unscoped .reflect/rules/*.md load at startup; scoped rules
+	// load on demand via the Read-tool hierarchy hook.
+	if rules := GlobalRules(cwd, HierarchyOptions{}); rules.Text != "" {
+		parts = append(parts, rules.Text)
 	}
 	parts = append(parts, loadCrossAgentInstructions(cwd)...)
 	for _, dir := range extras {
@@ -192,15 +200,30 @@ func WorkspaceContextDirs(cwd string, addDirs []string) (string, []string) {
 }
 
 func loadCrossAgentInstructions(cwd string) []string {
-	crossAgentFiles := []string{
-		"CLAUDE.md", "CLAUDE.local.md",
-		"GEMINI.md",
-		".cursorrules",
-		".github/copilot-instructions.md",
-		"crush.md", "CRUSH.md",
+	return loadCrossAgentInstructionsWithSettings(cwd, LoadSettings())
+}
+
+// loadCrossAgentInstructionsWithSettings is the settings-aware variant:
+// formats disabled via Settings.InstructionFormats are skipped entirely.
+// MERGE NOTE (P0-2): the file table below is the per-format gate site;
+// fold it into the rewritten loader's format registry when rebasing.
+func loadCrossAgentInstructionsWithSettings(cwd string, s Settings) []string {
+	crossAgentFiles := []struct {
+		name   string
+		format string
+	}{
+		{"CLAUDE.md", "claude"}, {"CLAUDE.local.md", "claude"},
+		{"GEMINI.md", "gemini"},
+		{".cursorrules", "cursor"},
+		{".github/copilot-instructions.md", "copilot"},
+		{"crush.md", "crush"}, {"CRUSH.md", "crush"},
 	}
 	var parts []string
-	for _, name := range crossAgentFiles {
+	for _, file := range crossAgentFiles {
+		if !FormatEnabled(s, file.format) {
+			continue
+		}
+		name := file.name
 		data, err := os.ReadFile(filepath.Join(cwd, name)) // #nosec G304 -- cwd is the process working directory; name is drawn from a fixed constant list
 		if err != nil {
 			continue

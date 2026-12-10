@@ -108,8 +108,20 @@ func expandRecursive(content, baseDir, root string, depth int, state *refState) 
 }
 
 // parseReferenceLine returns (path, true) when the line is a reference
-// (`@` + a non-empty path without spaces), else (_, false).
+// (`@` + a non-empty path without spaces, or `@import <path>`), else
+// (_, false). P1-3: the `@import` spelling is accepted here; resolution
+// stays bounded by resolveReference (in-git-root only, external imports
+// denied). The approval-gated external path lives in hierarchy.go's
+// expandHierarchyImports for hierarchy-loaded files; the primary loader
+// has no approver to consult, so it stays fail-closed.
 func parseReferenceLine(trimmed string) (string, bool) {
+	if strings.HasPrefix(trimmed, "@import ") || strings.HasPrefix(trimmed, "@import\t") {
+		ref := strings.TrimSpace(strings.TrimPrefix(trimmed, "@import"))
+		if ref == "" || strings.ContainsAny(ref, " \t") {
+			return "", false
+		}
+		return ref, true
+	}
 	if !strings.HasPrefix(trimmed, "@") {
 		return "", false
 	}
