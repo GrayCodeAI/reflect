@@ -16,6 +16,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/harness/profile"
 	"github.com/GrayCodeAI/reflect/internal/sshworkspace"
 	"github.com/GrayCodeAI/reflect/internal/tool"
+	"github.com/GrayCodeAI/reflect/internal/verifyloop"
 )
 
 func sshProfile() profile.Layer {
@@ -148,5 +149,6 @@ func disableLocalWorkspaceAutomation(sess *engine.Session) {
 	p.ErrorRecovery = nil
 	p.LintLoop.Enabled = false
 	p.TestLoop.Enabled = false
+	sess.SetVerifyLoopConfig(verifyloop.Config{})
 	sess.SetSkillInvocationsEnabled(false)
 }

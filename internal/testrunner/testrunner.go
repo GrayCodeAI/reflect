@@ -106,6 +106,19 @@ func Detect(root string) ([]Check, error) {
 			Kind:      KindTest,
 			Framework: FrameworkGo,
 		})
+		// Cheap, always-available lint for Go projects: `go vet` needs only
+		// the toolchain that go.mod already implies. Heavier linters
+		// (golangci-lint via `make lint`) are deliberately not discovered
+		// here — `reflect verify` must not fail on projects that lack them.
+		// A project that wants a different lint command declares it
+		// explicitly (settings lint_command / verifyloop config).
+		checks = append(checks, Check{
+			ID:        "go.vet",
+			Name:      "Go vet",
+			Command:   []string{"go", "vet", "./..."},
+			Kind:      KindLint,
+			Framework: FrameworkGo,
+		})
 	}
 	checks = append(checks, detectPackageChecks(resolvedRoot)...)
 	if detectsPytest(resolvedRoot) {

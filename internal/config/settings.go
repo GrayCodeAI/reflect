@@ -52,31 +52,43 @@ type Settings struct {
 	// RepoMap is tri-state: nil (unset) auto-injects a small churn-weighted
 	// repo map for qualifying repos, false opts out entirely, true forces the
 	// legacy hierarchical summary map.
-	RepoMap                 *bool                `json:"repo_map,omitempty"`
-	RepoMapMaxTokens        int                  `json:"repo_map_max_tokens,omitempty"`
-	AutoCommit              *bool                `json:"auto_commit,omitempty"`                // auto-commit file changes
-	Autonomy                int                  `json:"autonomy,omitempty"`                   // autonomy level 0-4
-	AutonomyExplicit        bool                 `json:"autonomy_explicit,omitempty"`          // distinguishes persisted Supervised (0) from unset
-	AutonomyOverrides       map[string]bool      `json:"autonomy_overrides,omitempty"`         // per-flag overrides (e.g. "auto_execute_bash": false)
-	NeverAllow              []string             `json:"never_allow,omitempty"`                // personal hard ceiling: deny rules even YOLO can't override
-	SpecAllowTests          bool                 `json:"spec_allow_tests,omitempty"`           // allow safe test commands during spec stage
-	ModelRoles              *routing.ModelRoles  `json:"model_roles,omitempty"`                // per-role model overrides
-	SmartRouting            *smartrouting.Config `json:"smart_routing,omitempty"`              // cheap-simple / strong turn routing (opt-in)
-	AutoCompactThresholdPct int                  `json:"auto_compact_threshold_pct,omitempty"` // token % to trigger auto-compact (default 85)
-	Frugal                  bool                 `json:"frugal,omitempty"`                     // aggressive cost optimization: cascade to cheap models, lower max_tokens, earlier compaction
-	Attribution             *Attribution         `json:"attribution,omitempty"`
-	DeploymentRouting       *bool                `json:"deployment_routing,omitempty"`       // use catalog deployment router when true / unset + provider.json qualifies
-	GLMThinkingEnabled      *bool                `json:"glm_thinking_enabled,omitempty"`     // global thinking fallback (Z.AI-era name); prefer ModelThinking / ThinkingEnabled
-	ModelThinking           map[string]bool      `json:"model_thinking,omitempty"`           // per-model thinking; missing = provider default
-	TuiMouse                *bool                `json:"tui_mouse,omitempty"`                // TUI mouse capture; false preserves native click-drag copy
-	ReplMode                *bool                `json:"repl_mode,omitempty"`                // Start in REPL mode instead of TUI
-	ScrollSpeed             int                  `json:"scroll_speed,omitempty"`             // scroll speed 1-100 (default 50)
-	ScrollMode              string               `json:"scroll_mode,omitempty"`              // auto, wheel, trackpad
-	InvertScroll            bool                 `json:"invert_scroll,omitempty"`            // natural scrolling invert
-	CompactMode             bool                 `json:"compact_mode,omitempty"`             // reduce outer padding
-	PaginatorLines          int                  `json:"paginator_lines,omitempty"`          // scrollback buffer lines (0 = unlimited)
-	Sandbox                 string               `json:"sandbox,omitempty"`                  // off | docker — isolated tool execution (Mirror-style)
-	PaginatorShowLineNums   *bool                `json:"paginator_show_line_nums,omitempty"` // show line numbers in scrollback
+	RepoMap          *bool `json:"repo_map,omitempty"`
+	RepoMapMaxTokens int   `json:"repo_map_max_tokens,omitempty"`
+	AutoCommit       *bool `json:"auto_commit,omitempty"` // auto-commit file changes
+	// Bounded post-edit verification (P1-5). Both default OFF: enabling
+	// auto_lint makes discovered lint/typecheck checks run automatically
+	// after edits within one hard-capped cycle; auto_test is a separate
+	// opt-in for the (slower) test suite. Caps below are ceilings the
+	// verifyloop package further clamps (rounds<=10, wall<=30m, tokens<=32k).
+	AutoLint                      *bool                `json:"auto_lint,omitempty"`                          // run discovered lint checks after edits
+	AutoTest                      *bool                `json:"auto_test,omitempty"`                          // run discovered tests after edits (opt-in)
+	AutoLintTestMaxRounds         int                  `json:"auto_lint_test_max_rounds,omitempty"`          // failing rounds before stop (default 3)
+	AutoLintTestMaxWallSeconds    int                  `json:"auto_lint_test_max_wall_seconds,omitempty"`    // cycle wall-clock budget seconds (default 300)
+	AutoLintTestMaxFeedbackTokens int                  `json:"auto_lint_test_max_feedback_tokens,omitempty"` // approx token budget for fed-back failures (default 8000)
+	LintCommand                   []string             `json:"lint_command,omitempty"`                       // explicit lint argv (overrides discovery; no shell)
+	TestCommand                   []string             `json:"test_command,omitempty"`                       // explicit test argv (overrides discovery; no shell)
+	Autonomy                      int                  `json:"autonomy,omitempty"`                           // autonomy level 0-4
+	AutonomyExplicit              bool                 `json:"autonomy_explicit,omitempty"`                  // distinguishes persisted Supervised (0) from unset
+	AutonomyOverrides             map[string]bool      `json:"autonomy_overrides,omitempty"`                 // per-flag overrides (e.g. "auto_execute_bash": false)
+	NeverAllow                    []string             `json:"never_allow,omitempty"`                        // personal hard ceiling: deny rules even YOLO can't override
+	SpecAllowTests                bool                 `json:"spec_allow_tests,omitempty"`                   // allow safe test commands during spec stage
+	ModelRoles                    *routing.ModelRoles  `json:"model_roles,omitempty"`                        // per-role model overrides
+	SmartRouting                  *smartrouting.Config `json:"smart_routing,omitempty"`                      // cheap-simple / strong turn routing (opt-in)
+	AutoCompactThresholdPct       int                  `json:"auto_compact_threshold_pct,omitempty"`         // token % to trigger auto-compact (default 85)
+	Frugal                        bool                 `json:"frugal,omitempty"`                             // aggressive cost optimization: cascade to cheap models, lower max_tokens, earlier compaction
+	Attribution                   *Attribution         `json:"attribution,omitempty"`
+	DeploymentRouting             *bool                `json:"deployment_routing,omitempty"`       // use catalog deployment router when true / unset + provider.json qualifies
+	GLMThinkingEnabled            *bool                `json:"glm_thinking_enabled,omitempty"`     // global thinking fallback (Z.AI-era name); prefer ModelThinking / ThinkingEnabled
+	ModelThinking                 map[string]bool      `json:"model_thinking,omitempty"`           // per-model thinking; missing = provider default
+	TuiMouse                      *bool                `json:"tui_mouse,omitempty"`                // TUI mouse capture; false preserves native click-drag copy
+	ReplMode                      *bool                `json:"repl_mode,omitempty"`                // Start in REPL mode instead of TUI
+	ScrollSpeed                   int                  `json:"scroll_speed,omitempty"`             // scroll speed 1-100 (default 50)
+	ScrollMode                    string               `json:"scroll_mode,omitempty"`              // auto, wheel, trackpad
+	InvertScroll                  bool                 `json:"invert_scroll,omitempty"`            // natural scrolling invert
+	CompactMode                   bool                 `json:"compact_mode,omitempty"`             // reduce outer padding
+	PaginatorLines                int                  `json:"paginator_lines,omitempty"`          // scrollback buffer lines (0 = unlimited)
+	Sandbox                       string               `json:"sandbox,omitempty"`                  // off | docker — isolated tool execution (Mirror-style)
+	PaginatorShowLineNums         *bool                `json:"paginator_show_line_nums,omitempty"` // show line numbers in scrollback
 }
 
 const CurrentPolicySchemaVersion = 1
@@ -389,6 +401,27 @@ func MergeSettings(base, override Settings) Settings {
 	if override.AutoCommit != nil {
 		base.AutoCommit = override.AutoCommit
 	}
+	if override.AutoLint != nil {
+		base.AutoLint = override.AutoLint
+	}
+	if override.AutoTest != nil {
+		base.AutoTest = override.AutoTest
+	}
+	if override.AutoLintTestMaxRounds > 0 {
+		base.AutoLintTestMaxRounds = override.AutoLintTestMaxRounds
+	}
+	if override.AutoLintTestMaxWallSeconds > 0 {
+		base.AutoLintTestMaxWallSeconds = override.AutoLintTestMaxWallSeconds
+	}
+	if override.AutoLintTestMaxFeedbackTokens > 0 {
+		base.AutoLintTestMaxFeedbackTokens = override.AutoLintTestMaxFeedbackTokens
+	}
+	if len(override.LintCommand) > 0 {
+		base.LintCommand = override.LintCommand
+	}
+	if len(override.TestCommand) > 0 {
+		base.TestCommand = override.TestCommand
+	}
 	if override.AutonomyExplicit || override.Autonomy != 0 {
 		base.Autonomy = override.Autonomy
 		base.AutonomyExplicit = true
@@ -520,9 +553,33 @@ func SettingValue(s Settings, key string) (string, bool) {
 			return "true", true
 		}
 		return "false", true
+	case "autolint":
+		return boolSettingLabel(s.AutoLint), true
+	case "autotest":
+		return boolSettingLabel(s.AutoTest), true
+	case "autolinttestmaxrounds":
+		return strconv.Itoa(s.AutoLintTestMaxRounds), true
+	case "autolinttestmaxwallseconds":
+		return strconv.Itoa(s.AutoLintTestMaxWallSeconds), true
+	case "autolinttestmaxfeedbacktokens":
+		return strconv.Itoa(s.AutoLintTestMaxFeedbackTokens), true
+	case "lintcommand":
+		return strings.Join(s.LintCommand, " "), true
+	case "testcommand":
+		return strings.Join(s.TestCommand, " "), true
 	default:
 		return "", false
 	}
+}
+
+func boolSettingLabel(v *bool) string {
+	if v == nil {
+		return "false"
+	}
+	if *v {
+		return "true"
+	}
+	return "false"
 }
 
 // SetGlobalSetting updates a supported scalar/list setting in Reflect user config.
@@ -649,6 +706,40 @@ func SetGlobalSetting(key, value string) error {
 			return fmt.Errorf("paginator_lines must be a non-negative number")
 		}
 		s.PaginatorLines = lines
+	case "autolint":
+		v, err := parseBoolSetting(value)
+		if err != nil {
+			return fmt.Errorf("auto_lint must be true or false")
+		}
+		s.AutoLint = &v
+	case "autotest":
+		v, err := parseBoolSetting(value)
+		if err != nil {
+			return fmt.Errorf("auto_test must be true or false")
+		}
+		s.AutoTest = &v
+	case "autolinttestmaxrounds":
+		n, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || n < 0 {
+			return fmt.Errorf("auto_lint_test_max_rounds must be a non-negative number")
+		}
+		s.AutoLintTestMaxRounds = n
+	case "autolinttestmaxwallseconds":
+		n, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || n < 0 {
+			return fmt.Errorf("auto_lint_test_max_wall_seconds must be a non-negative number")
+		}
+		s.AutoLintTestMaxWallSeconds = n
+	case "autolinttestmaxfeedbacktokens":
+		n, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || n < 0 {
+			return fmt.Errorf("auto_lint_test_max_feedback_tokens must be a non-negative number")
+		}
+		s.AutoLintTestMaxFeedbackTokens = n
+	case "lintcommand":
+		s.LintCommand = splitSettingList(value)
+	case "testcommand":
+		s.TestCommand = splitSettingList(value)
 	case "paginatorshowlinenumbers", "paginator_show_line_nums":
 		switch strings.ToLower(strings.TrimSpace(value)) {
 		case "1", "true", "yes", "on":
@@ -687,6 +778,17 @@ func apiKeyProviderFromSettingKey(normalized string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func parseBoolSetting(value string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true", "yes", "on":
+		return true, nil
+	case "0", "false", "no", "off":
+		return false, nil
+	default:
+		return false, fmt.Errorf("invalid boolean %q", value)
+	}
 }
 
 func splitSettingList(value string) []string {

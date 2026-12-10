@@ -38,6 +38,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/snapshot"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
+	"github.com/GrayCodeAI/reflect/internal/verifyloop"
 )
 
 // MemoryRecaller abstracts memory recall/remember so engine avoids importing memory directly.
@@ -184,6 +185,12 @@ type Session struct {
 
 	// Control plane (product modes) — orthogonal to SpecStage and shellmode.
 	workMode WorkMode
+
+	// verifyCfg is the bounded post-edit lint/test verification config
+	// (settings auto_lint/auto_test + caps). Zero value = disabled.
+	// verifyExec is a test seam; nil means verifyloop.DefaultExec.
+	verifyCfg  verifyloop.Config
+	verifyExec verifyloop.ExecFunc
 }
 
 // NewSession creates a conversation session through Relay's engine facade.

@@ -424,6 +424,16 @@ func configureSessionStartup(sess *engine.Session, settings reflectconfig.Settin
 	}
 	sess.SetAutoCommit(autoCommit && p.Choice("tools") != "tools.ssh")
 
+	// Bounded post-edit verification (P1-5): settings-driven and opt-in
+	// (auto_lint / auto_test, both default off). Never run local checks
+	// for an SSH-workspace session — the workspace is remote there.
+	verifyCfg := settings.VerifyLoopConfig()
+	if p.Choice("tools") == "tools.ssh" {
+		verifyCfg.AutoLint = false
+		verifyCfg.AutoTest = false
+	}
+	sess.SetVerifyLoopConfig(verifyCfg)
+
 	allowSpecs := append(append([]string{}, settings.AutoAllow...), settings.AllowedTools...)
 	allowSpecs = append(allowSpecs, parseToolListFromCLI(allowedToolsFlag)...)
 	denySpecs := append([]string{}, settings.DisallowedTools...)
