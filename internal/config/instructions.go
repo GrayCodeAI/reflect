@@ -37,6 +37,12 @@ type LoadedInstruction struct {
 	// User reports that this is the personal ~/.reflect/ZERO.md file,
 	// which has the lowest precedence.
 	User bool
+	// Kind classifies hierarchy-loaded files ("rule" for
+	// .reflect/rules/*.md, "agents" for AGENTS.md-family files). The
+	// primary loader leaves it empty; hierarchy.go sets it. This field
+	// unifies the P0-2 loader type with the P1-3 hierarchy type (both
+	// were named LoadedInstruction on their branches).
+	Kind string
 }
 
 type instructionLoadOptions struct {

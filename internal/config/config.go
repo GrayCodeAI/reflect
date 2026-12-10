@@ -105,14 +105,23 @@ func BuildDeferredContextWithDirs(addDirs []string) string {
 	if git := GitContext(); git != "" {
 		parts = append(parts, git)
 	}
-	if formatted := FormatInstructions(LoadInstructionFilesFrom(cwd)); formatted != "" {
+	// P0-2 multi-level loader, with the P1-3 hierarchy hook: a
+	// paths:-scoped instruction file is kept out of the startup prompt
+	// and delivered on demand (HierarchyForPath) when a matching file
+	// is accessed. Unscoped files load exactly as P0-2 merged them.
+	if formatted := FormatInstructions(excludePathScopedInstructions(LoadInstructionFilesFrom(cwd))); formatted != "" {
 		parts = append(parts, formatted)
+	}
+	// P1-3 hook: unscoped .reflect/rules/*.md load at startup; scoped rules
+	// load on demand via the Read-tool hierarchy hook.
+	if rules := GlobalRules(cwd, HierarchyOptions{}); rules.Text != "" {
+		parts = append(parts, rules.Text)
 	}
 	parts = append(parts, loadCrossAgentInstructions(cwd)...)
 	for _, dir := range extras {
 		// Additional directories contribute only their project files; the
 		// personal user file is already included once above.
-		files := loadInstructionFiles(dir, instructionLoadOptions{skipUser: true})
+		files := excludePathScopedInstructions(loadInstructionFiles(dir, instructionLoadOptions{skipUser: true}))
 		if formatted := FormatInstructions(files); formatted != "" {
 			parts = append(parts, "Additional directory instructions ("+dir+"):\n"+formatted)
 		}
@@ -159,15 +168,30 @@ func WorkspaceContextDirs(cwd string, addDirs []string) (string, []string) {
 }
 
 func loadCrossAgentInstructions(cwd string) []string {
-	crossAgentFiles := []string{
-		"CLAUDE.md", "CLAUDE.local.md",
-		"GEMINI.md",
-		".cursorrules",
-		".github/copilot-instructions.md",
-		"crush.md", "CRUSH.md",
+	return loadCrossAgentInstructionsWithSettings(cwd, LoadSettings())
+}
+
+// loadCrossAgentInstructionsWithSettings is the settings-aware variant:
+// formats disabled via Settings.InstructionFormats are skipped entirely.
+// MERGE NOTE (P0-2): the file table below is the per-format gate site;
+// fold it into the rewritten loader's format registry when rebasing.
+func loadCrossAgentInstructionsWithSettings(cwd string, s Settings) []string {
+	crossAgentFiles := []struct {
+		name   string
+		format string
+	}{
+		{"CLAUDE.md", "claude"}, {"CLAUDE.local.md", "claude"},
+		{"GEMINI.md", "gemini"},
+		{".cursorrules", "cursor"},
+		{".github/copilot-instructions.md", "copilot"},
+		{"crush.md", "crush"}, {"CRUSH.md", "crush"},
 	}
 	var parts []string
-	for _, name := range crossAgentFiles {
+	for _, file := range crossAgentFiles {
+		if !FormatEnabled(s, file.format) {
+			continue
+		}
+		name := file.name
 		data, err := os.ReadFile(filepath.Join(cwd, name)) // #nosec G304 -- cwd is the process working directory; name is drawn from a fixed constant list
 		if err != nil {
 			continue

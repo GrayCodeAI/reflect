@@ -280,6 +280,13 @@ type ToolContext struct {
 	// return (granted, denyMessage). Nil means "no check" (preserves legacy
 	// unit-test behaviour).
 	PermissionCheck func(ctx context.Context, name string, args map[string]interface{}) (bool, string)
+	// HierarchyClaim, when set, gates on-demand instruction-hierarchy
+	// delivery (P1-3): it returns true the first time a given hierarchy
+	// file is emitted within the session and false afterwards, so scoped
+	// rules / subtree AGENTS.md are injected once per session by the Read
+	// hook. Nil means "always emit" (direct tool calls, unit tests).
+	// Supplied per-session by engine.ToolService.
+	HierarchyClaim func(instructionPath string) bool
 }
 
 // ctxKey is the context key for ToolContext.

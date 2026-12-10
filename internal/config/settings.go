@@ -53,8 +53,14 @@ type Settings struct {
 	// RepoMap is tri-state: nil (unset) auto-injects a small churn-weighted
 	// repo map for qualifying repos, false opts out entirely, true forces the
 	// legacy hierarchical summary map.
-	RepoMap                 *bool                `json:"repo_map,omitempty"`
-	RepoMapMaxTokens        int                  `json:"repo_map_max_tokens,omitempty"`
+	RepoMap          *bool `json:"repo_map,omitempty"`
+	RepoMapMaxTokens int   `json:"repo_map_max_tokens,omitempty"`
+	// InstructionFormats toggles cross-agent instruction files
+	// (keys: claude, gemini, cursor, copilot, crush; absent = enabled).
+	// User-scope only: stripped from project settings in
+	// projectSafeSettings, so a repo cannot re-enable a format the user
+	// disabled globally. See hierarchy.go / FormatEnabled.
+	InstructionFormats      map[string]bool      `json:"instruction_formats,omitempty"`
 	AutoCommit              *bool                `json:"auto_commit,omitempty"`                // auto-commit file changes
 	Autonomy                int                  `json:"autonomy,omitempty"`                   // autonomy mode: 0=Manual, 2=Semi-auto, 4=YOLO (legacy 1/3 migrate on load)
 	AutonomyExplicit        bool                 `json:"autonomy_explicit,omitempty"`          // distinguishes persisted Supervised (0) from unset
@@ -314,6 +320,7 @@ func projectSafeSettings(project Settings) Settings {
 	// host execution under a user's global sandbox.
 	project.Sandbox = ""
 	project.SandboxPreset = ""
+	project.InstructionFormats = nil
 	return project
 }
 
@@ -421,6 +428,14 @@ func MergeSettings(base, override Settings) Settings {
 	if override.RepoMapMaxTokens > 0 {
 		base.RepoMapMaxTokens = override.RepoMapMaxTokens
 	}
+	if len(override.InstructionFormats) > 0 {
+		if base.InstructionFormats == nil {
+			base.InstructionFormats = make(map[string]bool, len(override.InstructionFormats))
+		}
+		for format, enabled := range override.InstructionFormats {
+			base.InstructionFormats[strings.ToLower(strings.TrimSpace(format))] = enabled
+		}
+	}
 	if override.AutoCommit != nil {
 		base.AutoCommit = override.AutoCommit
 	}
@@ -506,6 +521,9 @@ func SettingValue(s Settings, key string) (string, bool) {
 	if provider, ok := apiKeyProviderFromSettingKey(normalized); ok {
 		return EnvKeyStatus(provider), true
 	}
+	if format, ok := instructionFormatFromSettingKey(normalized); ok {
+		return strconv.FormatBool(FormatEnabled(s, format)), true
+	}
 	switch normalized {
 	case "model":
 		return ActiveModel(context.Background()), true
@@ -550,6 +568,12 @@ func SettingValue(s Settings, key string) (string, bool) {
 		return s.Sandbox, true
 	case "sandboxpreset":
 		return s.SandboxPreset, true
+	case "instructionformats":
+		var parts []string
+		for _, format := range InstructionFormatNames {
+			parts = append(parts, format+"="+strconv.FormatBool(FormatEnabled(s, format)))
+		}
+		return strings.Join(parts, ", "), true
 	case "deploymentrouting":
 		return DeploymentRoutingLabel(s), true
 	case "glmthinking", "glmthinkingenabled":
@@ -584,6 +608,14 @@ func SetGlobalSetting(key, value string) error {
 	}
 	if normalized == "apikey" {
 		return fmt.Errorf("API keys are not stored in settings.json. Save via /config (%s)", CredentialStoreName())
+	}
+	if format, ok := instructionFormatFromSettingKey(normalized); ok {
+		enabled, err := parseBoolSettingValue(value)
+		if err != nil {
+			return fmt.Errorf("instruction_formats.%s must be true or false", format)
+		}
+		s.InstructionFormats = mergeInstructionFormat(s.InstructionFormats, format, enabled)
+		return SaveGlobal(s)
 	}
 	switch normalized {
 	case "model":
@@ -752,6 +784,40 @@ func apiKeyProviderFromSettingKey(normalized string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// instructionFormatFromSettingKey extracts the format name from
+// "instructionformats.<name>" (normalizeSettingKey keeps the dot). The
+// "instruction_formats" spelling normalizes to the same prefix.
+func instructionFormatFromSettingKey(normalized string) (string, bool) {
+	const prefix = "instructionformats."
+	if !strings.HasPrefix(normalized, prefix) {
+		return "", false
+	}
+	format := strings.TrimSpace(strings.TrimPrefix(normalized, prefix))
+	if format == "" || !ValidInstructionFormat(format) {
+		return "", false
+	}
+	return strings.ToLower(format), true
+}
+
+func parseBoolSettingValue(value string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true", "yes", "on":
+		return true, nil
+	case "0", "false", "no", "off":
+		return false, nil
+	default:
+		return false, fmt.Errorf("invalid boolean %q", value)
+	}
+}
+
+func mergeInstructionFormat(m map[string]bool, format string, enabled bool) map[string]bool {
+	if m == nil {
+		m = make(map[string]bool, 1)
+	}
+	m[format] = enabled
+	return m
 }
 
 func splitSettingList(value string) []string {
