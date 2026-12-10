@@ -15,9 +15,10 @@ const maxConsentPromptCaps = 20
 
 // installTUIExtensionConsentPrompter installs the interactive extension
 // consent prompter for the lifetime of an interactive TUI session and
-// returns a cleanup that clears it. The interactive chat is the only host
-// that calls this: exec/print/ACP/daemon paths never install a prompter,
-// so their consent gate keeps failing closed (see extensionconsent.Ensure).
+// returns a cleanup that clears it. exec/print/daemon paths never install
+// a prompter, so their consent gate keeps failing closed (see
+// extensionconsent.Ensure); the ACP host installs its own for its serving
+// lifetime, bridging to session/request_permission (internal/acp).
 func installTUIExtensionConsentPrompter(ref *progRef) func() {
 	extensionconsent.SetDefaultPrompter(tuiExtensionConsentPrompter(ref))
 	return func() { extensionconsent.SetDefaultPrompter(nil) }

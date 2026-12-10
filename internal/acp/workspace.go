@@ -68,6 +68,17 @@ func (s *Server) buildSession(cwd string) (*engine.Session, error) {
 	return s.workspaceFactory(path)
 }
 
+// buildSessionForConsent builds a session with sessionID marked as the
+// pending consent session, so extension-consent prompts triggered
+// synchronously by the factory's component loaders are attributed to this
+// session (see consent.go). The pending ID is cleared when the build
+// returns; consent outside this window fails closed.
+func (s *Server) buildSessionForConsent(sessionID, cwd string) (*engine.Session, error) {
+	end := s.beginConsentBuild(sessionID)
+	defer end()
+	return s.buildSession(cwd)
+}
+
 func (s *Server) bindSession(id string, sess *engine.Session, record *session.Session) *acpSession {
 	sess.SetPermissionFn(s.permissionFnFor(id, sess.PermSvc()))
 	ask := func(ctx context.Context, input tool.AskUserInput) (string, error) {
@@ -154,7 +165,7 @@ func (s *Server) handleSetWorkspace(msg rpcMessage) {
 		s.writeError(msg.ID, errCodeInvalidParams, "an idle, loaded session is required")
 		return
 	}
-	next, err := s.buildSession(p.CWD)
+	next, err := s.buildSessionForConsent(p.SessionID, p.CWD)
 	if err != nil {
 		s.writeError(msg.ID, errCodeInvalidParams, err.Error())
 		return
