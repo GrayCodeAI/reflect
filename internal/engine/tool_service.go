@@ -69,8 +69,9 @@ type ToolService struct {
 
 	// hierarchyMu guards hierarchySeen, the per-session set of
 	// instruction-hierarchy files already delivered to the model via the
-	// Read hook (P1-3). ToolService is per-Session, so this dedups within
-	// one session only.
+	// tool-result hierarchy hooks (Read/Grep/Glob/Write/Edit/MultiEdit;
+	// P1-3 + follow-up triggers). ToolService is per-Session, so this
+	// dedups within one session only.
 	hierarchyMu   sync.Mutex
 	hierarchySeen map[string]bool
 }

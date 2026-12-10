@@ -92,7 +92,27 @@ func (GlobTool) Execute(ctx context.Context, input json.RawMessage) (string, err
 	if len(matches) == 0 {
 		return "No files found (" + ACISuccessNoOutput + ")", nil
 	}
-	return fmt.Sprintf("%d files:\n%s", len(matches), strings.Join(matches, "\n")), nil
+	out := fmt.Sprintf("%d files:\n%s", len(matches), strings.Join(matches, "\n"))
+	// Hierarchy trigger: matched paths count as accessed, except paths
+	// whose bounded probe reads as binary (Glob lists names only, so the
+	// probe exists solely to keep binary matches from triggering, mirroring
+	// Read/Grep). The listing itself is unchanged and still includes
+	// binary matches. Probing is bounded: at most
+	// maxHierarchyTriggerPaths probes per call, so a large binary-heavy
+	// listing cannot turn into unbounded file opens.
+	var accessed []string
+	probed := 0
+	for _, match := range matches {
+		if probed >= maxHierarchyTriggerPaths {
+			break
+		}
+		probed++
+		if pathLooksBinary(match) {
+			continue
+		}
+		accessed = append(accessed, match)
+	}
+	return appendHierarchyInstructionsForPaths(ctx, accessed, out), nil
 }
 
 func matchGlobPattern(pattern, name string) bool {

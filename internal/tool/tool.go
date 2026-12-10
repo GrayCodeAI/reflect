@@ -283,9 +283,11 @@ type ToolContext struct {
 	// HierarchyClaim, when set, gates on-demand instruction-hierarchy
 	// delivery (P1-3): it returns true the first time a given hierarchy
 	// file is emitted within the session and false afterwards, so scoped
-	// rules / subtree AGENTS.md are injected once per session by the Read
-	// hook. Nil means "always emit" (direct tool calls, unit tests).
-	// Supplied per-session by engine.ToolService.
+	// rules / subtree AGENTS.md are injected once per session. The Read,
+	// Grep, Glob, Write, Edit, and MultiEdit result hooks all claim
+	// through this one seam (see hierarchy.go). Nil means "always emit"
+	// (direct tool calls, unit tests). Supplied per-session by
+	// engine.ToolService.
 	HierarchyClaim func(instructionPath string) bool
 	// BeforeFileMutate, when set, runs immediately before a file-mutating
 	// tool writes a file (P1-4 hunk attribution: the engine wires this to

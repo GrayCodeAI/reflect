@@ -113,5 +113,12 @@ func (MultiEditTool) Execute(ctx context.Context, input json.RawMessage) (string
 		return "", fmt.Errorf("write file: %w", err)
 	}
 	formatNote := postWriteLSPFormat(ctx, p.FilePath)
-	return fmt.Sprintf("Applied %d/%d edit(s) to %s.%s", applied, applied+failed, p.FilePath, formatNote), nil
+	out := fmt.Sprintf("Applied %d/%d edit(s) to %s.%s", applied, applied+failed, p.FilePath, formatNote)
+	// Hierarchy trigger: same plain-text, bounded-append seam as Edit,
+	// reached only when at least one edit was applied (the no-op return
+	// above never triggers). Binary results never trigger.
+	if IsBinaryContent([]byte(content)) {
+		return out, nil
+	}
+	return appendHierarchyInstructions(ctx, p.FilePath, out), nil
 }

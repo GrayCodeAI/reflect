@@ -131,5 +131,14 @@ func (FileWriteTool) Execute(ctx context.Context, input json.RawMessage) (string
 	}
 	lintNote := postWriteLint(ctx, path)
 	lintNote += postWriteLSPFormat(ctx, path)
-	return fmt.Sprintf("Wrote %d bytes to %s%s", len(p.Content), path, lintNote), nil
+	out := fmt.Sprintf("Wrote %d bytes to %s%s", len(p.Content), path, lintNote)
+	// Hierarchy trigger: the confirmation line above is plain text (no
+	// structured consumer parses it), so appending the bounded, deduped
+	// hierarchy block after it is safe; the first line stays verbatim.
+	// Binary content never triggers, and every error return above leaves
+	// claims unconsumed.
+	if IsBinaryContent([]byte(p.Content)) {
+		return out, nil
+	}
+	return appendHierarchyInstructions(ctx, path, out), nil
 }

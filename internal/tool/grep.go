@@ -160,6 +160,21 @@ func (GrepTool) Execute(ctx context.Context, input json.RawMessage) (string, err
 	if len(notes) > 0 {
 		out += "\n[Skipped files: " + strings.Join(notes, ", ") + ".]"
 	}
+	// Hierarchy trigger: only files with at least one match count as
+	// accessed. Binary/oversized/unreadable files are skipped during the
+	// scan and produce no matches, so they never trigger; a no-match
+	// result likewise leaves claims unconsumed for a later access.
+	if len(results.matches) > 0 {
+		seen := make(map[string]bool)
+		var accessed []string
+		for _, m := range results.matches {
+			if !seen[m.path] {
+				seen[m.path] = true
+				accessed = append(accessed, m.path)
+			}
+		}
+		out = appendHierarchyInstructionsForPaths(ctx, accessed, out)
+	}
 	return out, nil
 }
 
