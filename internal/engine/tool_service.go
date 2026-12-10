@@ -59,14 +59,6 @@ type ToolService struct {
 	deps           toolExecutionDeps
 	metrics        *metrics.Registry
 	auditLog       *securitylog.Log
-	// fileAuditLog is the lazily opened tool.AuditLog backing the /audit
-	// file-modification summary; fileAuditTried ensures the open is
-	// attempted once per service (a nil log after trying means recording
-	// is disabled via REFLECT_AUDIT_LOG=off or the open failed — either
-	// way tools proceed unaudited).
-	fileAuditMu    sync.Mutex
-	fileAuditLog   *tool.AuditLog
-	fileAuditTried bool
 	// fileAuditDisabled suppresses file-audit recording entirely;
 	// evaluation sessions set it via isolateEvaluation so trial writes
 	// never touch the caller's state dir (mirrors the eval skips for
@@ -555,12 +547,32 @@ func (s *ToolService) SetFileAuditDisabled(disabled bool) {
 	s.fileAuditDisabled = disabled
 }
 
-// ensureFileAuditLog returns the service's lazily opened file-modification
-// audit log (tool.OpenAuditLog), opening it on first use. It returns nil
-// when recording is disabled (REFLECT_AUDIT_LOG=off, or suppressed via
-// SetFileAuditDisabled for evaluation sessions) or the state dir is
-// unwritable — audited best-effort, never a reason to fail tool calls.
-// The open is attempted once per service; failure warns once.
+// Process-wide shared file-audit handle backing the /audit
+// file-modification summary. There is one open per process, not one per
+// ToolService: no Session/ToolService Close lifecycle exists to hang a
+// per-service close on, and hosts like the daemon mint a fresh service
+// per request, which would otherwise accumulate fds until GC. The open
+// is attempted once per process (failure warns once and stays nil).
+// Day-rollover needs no lifecycle action — AuditLog.Record rotates
+// internally — and process exit closes the fd implicitly. The handle
+// binds to the state dir resolved at first open; production state dirs
+// are fixed per process, and engine tests that switch REFLECT_STATE_DIR
+// reset this state via resetSharedFileAuditForTest.
+var (
+	sharedFileAuditMu    sync.Mutex
+	sharedFileAuditLog   *tool.AuditLog
+	sharedFileAuditTried bool
+)
+
+// ensureFileAuditLog returns the process-wide shared file-modification
+// audit log (tool.OpenAuditLog), opening it on first use. Gate order is
+// load-bearing: the per-service suppression (SetFileAuditDisabled,
+// evaluation sessions) and the REFLECT_AUDIT_LOG=off env gate are both
+// checked before the shared cache is consulted, so a handle opened by a
+// non-eval service never leaks into a suppressed service, and disabling
+// via env still yields nil after the handle exists. It returns nil when
+// any gate is off or the state dir is unwritable — audited best-effort,
+// never a reason to fail tool calls.
 func (s *ToolService) ensureFileAuditLog() *tool.AuditLog {
 	if s == nil {
 		return nil
@@ -571,19 +583,22 @@ func (s *ToolService) ensureFileAuditLog() *tool.AuditLog {
 	if disabled {
 		return nil
 	}
-	s.fileAuditMu.Lock()
-	defer s.fileAuditMu.Unlock()
-	if s.fileAuditTried {
-		return s.fileAuditLog
+	if !tool.FileAuditEnabled() {
+		return nil
 	}
-	s.fileAuditTried = true
+	sharedFileAuditMu.Lock()
+	defer sharedFileAuditMu.Unlock()
+	if sharedFileAuditTried {
+		return sharedFileAuditLog
+	}
+	sharedFileAuditTried = true
 	l, err := tool.OpenAuditLog()
 	if err != nil {
 		slog.Warn("file audit log unavailable; /audit will stay empty", "error", err)
 		return nil
 	}
-	s.fileAuditLog = l
-	return s.fileAuditLog
+	sharedFileAuditLog = l
+	return sharedFileAuditLog
 }
 
 // Tracer returns the tool/runtime tracer shared by session loop spans.

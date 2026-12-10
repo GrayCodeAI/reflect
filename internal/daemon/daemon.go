@@ -665,6 +665,23 @@ func (s *Server) unregisterSteerer(sessionID string, sq *streaming.SteeringQueue
 	s.steerMu.Unlock()
 }
 
+// isEphemeralHunkSessionID reports whether id has the ephemeral
+// session-<unixnano> shape minted by hunkreview.NewTracker for a "" ID —
+// the per-request tracker the daemon factory installs. Named session IDs
+// are deliberately excluded: their shadow dirs may be reattachable.
+func isEphemeralHunkSessionID(id string) bool {
+	suffix, ok := strings.CutPrefix(id, "session-")
+	if !ok || suffix == "" {
+		return false
+	}
+	for _, r := range suffix {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // registerLiveSession records the live engine session of an in-flight
 // generation so the follow_up/enqueue modes can queue follow-up prompts on
 // it (Session.FollowUp / Session.EnqueuePrompt) while it runs.
@@ -956,6 +973,21 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		slog.Error("session factory returned nil session")
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "session creation failed"})
 		return
+	}
+	// Request-scoped hunk shadow cleanup: the factory mints an ephemeral
+	// session-<nano> tracker per request (EnableHunkTracking with no ID),
+	// the session is discarded at handler return, and the next request
+	// builds a fresh tracker — the shadow dir is dead at request end.
+	// Registered first so LIFO runs it after genCancel and the live-session
+	// unregistration; Tracker.Close is terminal (hooks become no-ops), so
+	// a generation goroutine still unwinding after an SSE disconnect
+	// cannot recreate the tree. Named-session trackers are never touched.
+	if tr := sess.HunkTracker(); tr != nil && isEphemeralHunkSessionID(tr.SessionID()) {
+		defer func() {
+			if err := tr.Close(); err != nil {
+				slog.Warn("hunk shadow cleanup failed", "session_id", sessionID, "error", err)
+			}
+		}()
 	}
 	sess.SetPersistID(sessionID)
 	if s.browserTerminals != nil {
