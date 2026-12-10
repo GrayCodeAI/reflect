@@ -28,6 +28,10 @@ type matchEngine struct {
 	languages map[string]*sitter.Language
 }
 
+// CodeMatchAvailable reports whether tree-sitter grammars are linked into
+// this binary (cgo builds only). Release builds (CGO_ENABLED=0) report false.
+func CodeMatchAvailable() bool { return true }
+
 func newMatchEngine() *matchEngine {
 	return &matchEngine{
 		parsers:   map[string]*sitter.Parser{},

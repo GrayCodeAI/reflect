@@ -19,9 +19,14 @@ import (
 // facade. Credentials and endpoint come from the companion env vars; no new
 // secret store path is introduced.
 const (
-	envMediaGate = "REFLECT_MEDIA"
-	envSTTGate   = "REFLECT_STT"
+	EnvMediaGate = "REFLECT_MEDIA"
+	EnvSTTGate   = "REFLECT_STT"
 )
+
+// MediaEngineBuildTagEnabled reports whether this binary was compiled with
+// the media_engine build tag (see media_backends_stub.go for the !media_engine
+// counterpart). Status surfaces use it to name the missing prerequisite.
+const MediaEngineBuildTagEnabled = true
 
 // routerMediaEngine implements tool.MediaEngine against the router engine
 // facade's image-generation backend. Video generation has no router facade
@@ -94,7 +99,7 @@ func (t *routerTranscriber) Transcribe(ctx context.Context, localPath, language 
 // Called once from the gateway composition root (New) so all construction
 // paths wire identically.
 func wireOptionalBackends(eng *relayengine.Engine) {
-	if os.Getenv(envMediaGate) == "1" {
+	if os.Getenv(EnvMediaGate) == "1" {
 		tool.SetMediaEngine(&routerMediaEngine{
 			eng:     eng,
 			apiKey:  os.Getenv("REFLECT_MEDIA_API_KEY"),
@@ -102,7 +107,7 @@ func wireOptionalBackends(eng *relayengine.Engine) {
 			model:   os.Getenv("REFLECT_MEDIA_MODEL"),
 		})
 	}
-	if os.Getenv(envSTTGate) == "1" {
+	if os.Getenv(EnvSTTGate) == "1" {
 		stt.SetTranscriber(&routerTranscriber{
 			eng:     eng,
 			apiKey:  os.Getenv("REFLECT_STT_API_KEY"),

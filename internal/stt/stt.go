@@ -37,6 +37,15 @@ func SetTranscriber(t Transcriber) { transcriber = t }
 // Enabled reports whether an STT backend is installed.
 func Enabled() bool { return transcriber != nil }
 
+// TranscriberName returns the installed transcriber's name, or "" when none
+// is installed. Doctor/status surfaces use it to report wiring honestly.
+func TranscriberName() string {
+	if transcriber == nil {
+		return ""
+	}
+	return transcriber.Name()
+}
+
 // TranscribeResult is the outcome of transcribing a downloaded attachment.
 type TranscribeResult struct {
 	Text       string
@@ -105,7 +114,7 @@ func DownloadAttachment(ctx context.Context, client *http.Client, downloadURL, d
 // It returns the transcript, or a clear error when no STT backend is installed.
 func Transcribe(ctx context.Context, localPath, language string) (string, error) {
 	if transcriber == nil {
-		return "", fmt.Errorf("stt: no transcriber installed — configure a speech-to-text backend first")
+		return "", fmt.Errorf("backend not configured: stt: no transcriber installed — configure a speech-to-text backend first (release wiring needs -tags media_engine, REFLECT_STT=1, and a published Relay facade; see `reflect doctor`)")
 	}
 	return transcriber.Transcribe(ctx, localPath, language)
 }
