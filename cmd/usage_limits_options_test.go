@@ -32,13 +32,19 @@ func TestUsageLimitsFromSettingsUnification(t *testing.T) {
 		MaxBudgetUSD: 7,
 		UsageLimits: &reflectconfig.UsageLimitsConfig{
 			MaxSteps: 25, TokenBudget: 1000, WallClockSeconds: 90, MaxCostUSD: 3,
-			ProjectTokenQuota: 5000, AgentTokenQuota: 500,
+			ProjectTokenQuota: 5000, AgentTokenQuota: 500, QuotaWindowSeconds: 3600,
 		},
 	}
 	limits = usageLimitsFromSettings(s, 12)
 	if limits.MaxCostUSD != 3 || limits.MaxSteps != 25 || limits.TokenBudget != 1000 ||
-		limits.WallClock != 90*time.Second || limits.ProjectTokenQuota != 5000 || limits.AgentTokenQuota != 500 {
+		limits.WallClock != 90*time.Second || limits.ProjectTokenQuota != 5000 || limits.AgentTokenQuota != 500 ||
+		limits.QuotaWindow != time.Hour {
 		t.Fatalf("section mapping = %+v", limits)
+	}
+	// A window alone (no quota axes) stays fully zero-config.
+	onlyWindow := reflectconfig.Settings{UsageLimits: &reflectconfig.UsageLimitsConfig{QuotaWindowSeconds: 3600}}
+	if limits := usageLimitsFromSettings(onlyWindow, 0); !limits.IsZero() {
+		t.Fatalf("window-only settings must stay unlimited (IsZero), got %+v", limits)
 	}
 }
 

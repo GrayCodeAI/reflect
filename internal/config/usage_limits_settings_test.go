@@ -83,6 +83,49 @@ func TestUsageLimitsValidatorRejectsNegatives(t *testing.T) {
 	}
 }
 
+func TestUsageLimitsQuotaWindowSeconds(t *testing.T) {
+	raw := `{"usage_limits":{"project_token_quota":1000000,"quota_window_seconds":86400}}`
+	var s Settings
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.UsageLimits == nil || s.UsageLimits.QuotaWindowSeconds != 86400 {
+		t.Fatalf("parsed quota window = %+v, want 86400", s.UsageLimits)
+	}
+	out, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"quota_window_seconds":86400`) {
+		t.Fatalf("marshalled settings missing quota_window_seconds: %s", out)
+	}
+	// Merge: positive override wins, zero override leaves base.
+	merged := MergeSettings(
+		Settings{UsageLimits: &UsageLimitsConfig{QuotaWindowSeconds: 3600}},
+		Settings{UsageLimits: &UsageLimitsConfig{ProjectTokenQuota: 5}},
+	)
+	if merged.UsageLimits.QuotaWindowSeconds != 3600 {
+		t.Fatalf("zero override must not clear quota window, got %d", merged.UsageLimits.QuotaWindowSeconds)
+	}
+	merged = MergeSettings(merged,
+		Settings{UsageLimits: &UsageLimitsConfig{QuotaWindowSeconds: 60}})
+	if merged.UsageLimits.QuotaWindowSeconds != 60 {
+		t.Fatalf("positive override must win, got %d", merged.UsageLimits.QuotaWindowSeconds)
+	}
+	// Setting keys round-trip; zero-config reads 0 (cumulative).
+	if got, ok := SettingValue(s, "usage_limits.quota_window_seconds"); !ok || got != "86400" {
+		t.Fatalf("SettingValue quota_window_seconds = %q, %v; want 86400, true", got, ok)
+	}
+	if got, ok := SettingValue(Settings{}, "usage_limits.quota_window_seconds"); !ok || got != "0" {
+		t.Fatalf("zero-config quota_window_seconds = %q, %v; want 0, true", got, ok)
+	}
+	// Validator rejects negative windows like the other axes.
+	res := ValidateSettings(Settings{UsageLimits: &UsageLimitsConfig{QuotaWindowSeconds: -1}})
+	if res.Valid || !strings.Contains(res.Error(), "usage_limits.quota_window_seconds") {
+		t.Fatalf("negative quota window must be invalid: %+v", res)
+	}
+}
+
 func TestProjectSettingsCannotLoosenUsageLimits(t *testing.T) {
 	project := UsageLimitsConfig{MaxSteps: 9999}
 	safe := projectSafeSettings(Settings{UsageLimits: &project})
