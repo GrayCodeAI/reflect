@@ -2,6 +2,8 @@ package engine
 
 import (
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 	"github.com/GrayCodeAI/reflect/internal/securitylog"
@@ -70,7 +72,7 @@ func (s *Session) recordClassifierDecision(entry safety.ClassifierAuditEntry) {
 	if entry.Verdict == "approve" {
 		severity = securitylog.SeverityInfo
 	}
-	s.secLog().record(severity, "classifier_decision", formatClassifierDecisionDetail(entry), entry.Tool, s.executionGraphSessionID())
+	s.secLog().record(severity, classifierDecisionEventType, formatClassifierDecisionDetail(entry), entry.Tool, s.executionGraphSessionID())
 }
 
 // formatClassifierDecisionDetail renders the hash-only security-log
@@ -83,4 +85,174 @@ func formatClassifierDecisionDetail(entry safety.ClassifierAuditEntry) string {
 	}
 	return fmt.Sprintf("verdict=%s reason=%s model=%s latency=%s args_hash=%s",
 		entry.Verdict, entry.Reason, model, entry.Latency, entry.ArgsHash)
+}
+
+// Historical classifier-decision readback (improve4 batch B).
+//
+// The security log is the durable record (see above); these helpers
+// read it back for `/autonomy audit history` without touching the
+// in-memory ring. The parser strictly inverts
+// formatClassifierDecisionDetail: five whitespace-separated
+// key=value fields in order, parseable latency, non-empty
+// verdict/reason/args_hash. Anything else (foreign event types,
+// malformed or hand-edited details) is skipped, never surfaced.
+
+const (
+	// classifierDecisionEventType is the security-log Type written by
+	// recordClassifierDecision and filtered on by the readback parser.
+	classifierDecisionEventType = "classifier_decision"
+
+	// Bounds for readback: n<=0 means the default (matching the ring
+	// Format(50) used by AuditLog); larger requests are capped so a
+	// huge log cannot flood the TUI.
+	defaultClassifierAuditHistoryN = 50
+	maxClassifierAuditHistoryN     = 500
+)
+
+// ClassifierDecisionRecord is one parsed classifier_decision security
+// log entry. Time/Tool/Seq come from the log event; the rest from the
+// hash-only detail. ModelID is "" when the detail carried "-" (the
+// formatter's empty-model rendering), mirroring ClassifierAuditEntry.
+type ClassifierDecisionRecord struct {
+	Time     time.Time
+	Seq      uint64
+	Tool     string
+	Verdict  string
+	Reason   string
+	ModelID  string
+	Latency  time.Duration
+	ArgsHash string
+}
+
+// parseClassifierDecisionDetail inverts formatClassifierDecisionDetail.
+// ok is false for any detail that does not match the formatter's exact
+// five-field shape — callers skip such entries.
+func parseClassifierDecisionDetail(detail string) (ClassifierDecisionRecord, bool) {
+	fields := strings.Fields(detail)
+	if len(fields) != 5 {
+		return ClassifierDecisionRecord{}, false
+	}
+	prefixes := [5]string{"verdict=", "reason=", "model=", "latency=", "args_hash="}
+	values := [5]string{}
+	for i, prefix := range prefixes {
+		if !strings.HasPrefix(fields[i], prefix) {
+			return ClassifierDecisionRecord{}, false
+		}
+		values[i] = strings.TrimPrefix(fields[i], prefix)
+	}
+	if values[0] == "" || values[1] == "" || values[4] == "" {
+		return ClassifierDecisionRecord{}, false
+	}
+	latency, err := time.ParseDuration(values[3])
+	if err != nil {
+		return ClassifierDecisionRecord{}, false
+	}
+	model := values[2]
+	if model == "-" {
+		model = ""
+	}
+	return ClassifierDecisionRecord{
+		Verdict:  values[0],
+		Reason:   values[1],
+		ModelID:  model,
+		Latency:  latency,
+		ArgsHash: values[4],
+	}, true
+}
+
+// boundClassifierAuditHistoryN resolves a requested history bound:
+// non-positive means the default, oversized requests are capped.
+func boundClassifierAuditHistoryN(n int) int {
+	if n <= 0 {
+		return defaultClassifierAuditHistoryN
+	}
+	if n > maxClassifierAuditHistoryN {
+		return maxClassifierAuditHistoryN
+	}
+	return n
+}
+
+// ClassifierDecisionHistoryFromEvents extracts classifier_decision
+// records from security log events in chronological order (oldest
+// first, matching classifierAuditLog.Recent), keeping only the most
+// recent n. Foreign event types and malformed details are skipped.
+func ClassifierDecisionHistoryFromEvents(events []securitylog.Event, n int) []ClassifierDecisionRecord {
+	n = boundClassifierAuditHistoryN(n)
+	var out []ClassifierDecisionRecord
+	for _, ev := range events {
+		if ev.Type != classifierDecisionEventType {
+			continue
+		}
+		rec, ok := parseClassifierDecisionDetail(ev.Detail)
+		if !ok {
+			continue
+		}
+		rec.Time = ev.Timestamp
+		rec.Seq = ev.Seq
+		rec.Tool = ev.Tool
+		out = append(out, rec)
+	}
+	if len(out) > n {
+		out = out[len(out)-n:]
+	}
+	return out
+}
+
+// securityLogDir resolves the directory ClassifierAuditHistory reads:
+// the session's configured security log dir, or the default — the same
+// resolution securityLog.record uses at append time.
+func (s *Session) securityLogDir() string {
+	if s == nil {
+		return securitylog.DefaultDir()
+	}
+	sl := s.secLog()
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	if sl.dir != "" {
+		return sl.dir
+	}
+	return securitylog.DefaultDir()
+}
+
+// ClassifierAuditHistory reads the session's security log and returns
+// the most recent n parsed classifier_decision records in
+// chronological order. An absent log is empty history, not an error
+// (securitylog.Entries returns nil, nil for a missing file); a corrupt
+// log surfaces the read error alongside whatever parsed before it.
+func (s *Session) ClassifierAuditHistory(n int) ([]ClassifierDecisionRecord, error) {
+	if s == nil {
+		return nil, nil
+	}
+	events, err := securitylog.Entries(s.securityLogDir())
+	records := ClassifierDecisionHistoryFromEvents(events, n)
+	if err != nil {
+		return records, err
+	}
+	return records, nil
+}
+
+// ClassifierAuditHistoryText renders ClassifierAuditHistory(n) in the
+// ring Format's field order (timestamp, tool, verdict, reason, model,
+// latency, args hash), with a full date+time because history spans
+// restarts. This is the text behind `/autonomy audit history [N]`;
+// plain `/autonomy audit` (the ring) is unchanged.
+func (s *Session) ClassifierAuditHistoryText(n int) string {
+	records, err := s.ClassifierAuditHistory(n)
+	if err != nil {
+		return fmt.Sprintf("Classifier audit history unavailable: %v", err)
+	}
+	if len(records) == 0 {
+		return "No classifier decisions in security log history yet."
+	}
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("Classifier Audit History (last %d):\n", len(records)))
+	for _, e := range records {
+		model := e.ModelID
+		if model == "" {
+			model = "-"
+		}
+		b.WriteString(fmt.Sprintf("  [%s] %s verdict=%s reason=%s model=%s latency=%s args_sha256=%s\n",
+			e.Time.Format("2006-01-02 15:04:05"), e.Tool, e.Verdict, e.Reason, model, e.Latency, e.ArgsHash))
+	}
+	return strings.TrimRight(b.String(), "\n")
 }

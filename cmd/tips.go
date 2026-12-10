@@ -45,7 +45,7 @@ func allTips() []Tip {
 		{ID: "slash-init", Text: "Use /init to analyze a new project automatically.", Category: "project"},
 		{ID: "add-dir", Text: "Use /add-dir <path> to add extra directories to context.", Category: "context"},
 		{ID: "slash-memory", Text: "Use /memory for AGENTS.md; /learn for lessons; /ecosystem for relay and token-engine status.", Category: "context"},
-		{ID: "slash-rewind", Text: "Use /rewind to undo the last exchange.", Category: "session"},
+		{ID: "slash-rewind", Text: "Use /rewind to list checkpoints, then /rewind <n> to jump back to one.", Category: "session"},
 		{ID: "slash-fork", Text: "Use /fork to branch off the current conversation.", Category: "session"},
 		{ID: "slash-context", Text: "Use /context to see what the agent knows about your project.", Category: "context"},
 		{ID: "slash-start", Text: "Use /start for guided setup: trust, mode, branch, first tasks.", Category: "basics"},

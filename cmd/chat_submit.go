@@ -43,6 +43,23 @@ func (m chatModel) submitUserMessage() (chatModel, tea.Cmd) {
 		m.updateViewportContent()
 		return m, nil
 	}
+	// A pending /rewind confirmation consumes the next submitted
+	// input: only an explicit y/yes (the confirmDestructive
+	// vocabulary) executes the truncation; anything else cancels
+	// with the conversation unchanged.
+	if m.pendingRewind != nil {
+		pending := m.pendingRewind
+		m.pendingRewind = nil
+		m.input.Reset()
+		m.viewDirty = true
+		if parseConfirm(text) {
+			m.executePendingRewind(pending)
+		} else {
+			m.messages = append(m.messages, displayMsg{role: "system", content: "Rewind cancelled — conversation unchanged."})
+		}
+		m.updateViewportContent()
+		return m, nil
+	}
 	if sugs := m.slashSuggestionsFor(text); len(sugs) > 0 {
 		if m.slashSel < 0 || m.slashSel >= len(sugs) {
 			m.slashSel = 0

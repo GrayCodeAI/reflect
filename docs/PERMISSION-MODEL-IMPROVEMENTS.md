@@ -69,6 +69,8 @@ The reset command asks for confirmation before mutating the rule store.
 Use `/autonomy` in the TUI to inspect or change the tier. Use
 `/autonomy rules` to see active grants and their provenance. Use
 `/autonomy audit` and `/autonomy metrics` to inspect recent decisions.
+`/autonomy audit history [N]` reads persisted classifier decisions back
+from the security log (including pre-restart decisions; args hashed).
 
 ## Rules and precedence
 

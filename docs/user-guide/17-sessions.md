@@ -81,13 +81,19 @@ Branch into a peer agent with copied history:
 
 ### Rewind
 
-Undo changes by restoring files to an earlier state:
+List conversation checkpoints (user and assistant-text turns) and jump
+back to one. Rewinding truncates the conversation context in place; it
+does not restore files (use `/snapshot` for file state):
 
 ```
-/rewind
+/rewind          List checkpoints
+/rewind <n>      Rewind to checkpoint n (asks for confirmation)
+/rewind last     Undo the last exchange
 ```
 
-Select a rewind point to restore files and truncate history.
+The current session is saved before a confirmed rewind takes effect,
+and anything other than `y`/`yes` at the confirmation prompt cancels
+it with the conversation unchanged.
 
 ---
 

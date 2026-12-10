@@ -13,6 +13,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/permissions"
 	"github.com/GrayCodeAI/reflect/internal/permissions/stableid"
+	"github.com/GrayCodeAI/reflect/internal/storage"
 )
 
 func TestNormalizePermissionTier(t *testing.T) {
@@ -423,5 +424,83 @@ func TestAutonomyAuditEmptyShowsEmptyMessages(t *testing.T) {
 		if !strings.Contains(last.content, fragment) {
 			t.Fatalf("empty audit output %q missing %q", last.content, fragment)
 		}
+	}
+}
+
+// `/autonomy audit history` reads persisted classifier_decision
+// security-log entries back — including after a restart (fresh
+// session, empty ring) — hash-only, while plain `/autonomy audit`
+// stays the in-memory ring.
+func TestAutonomyAuditHistoryRendersPersistedDecisionsHashOnly(t *testing.T) {
+	storage.SetTestDirs(t, t.TempDir())
+	sess := engine.NewSession("", "test-model", "you are helpful", nil)
+	sess.PermSvc().SetAutonomy(safety.AutonomySemi)
+	sess.PermSvc().ConfigureClassifierAuto(fakeAuditClassifier{}, nil, false)
+
+	const secret = "AUDIT-HISTORY-SECRET-DO-NOT-PRINT"
+	args := map[string]interface{}{"command": "grep -rn pattern internal/", "input": secret}
+	if granted, msg := sess.PermSvc().CheckTool(context.Background(), safety.ToolCallInfo{Name: "Bash", Args: args}); !granted {
+		t.Fatalf("classifier-approved call denied: %s", msg)
+	}
+	wantHash := safety.ClassifierArgsHash("Bash", args)
+
+	// Simulate a restart: a fresh session has an empty ring, so plain
+	// audit shows no classifier decisions...
+	restarted := engine.NewSession("", "test-model", "you are helpful", nil)
+	model := &chatModel{session: restarted}
+	plain, _ := model.handleAutonomyCommand([]string{"autonomy", "audit"})
+	if last := plain.messages[len(plain.messages)-1]; !strings.Contains(last.content, "No classifier decisions recorded yet.") {
+		t.Fatalf("plain audit after restart = %q, want empty ring message", last.content)
+	}
+
+	// ...but history reads the persisted security-log entry back.
+	updated, _ := model.handleAutonomyCommand([]string{"autonomy", "audit", "history"})
+	last := updated.messages[len(updated.messages)-1]
+	if last.role != "system" {
+		t.Fatalf("history message role = %q, want system", last.role)
+	}
+	for _, fragment := range []string{
+		"Classifier Audit History (last 1):",
+		"Bash verdict=approve",
+		"reason=classifier_approved",
+		"model=audit-model-1",
+		"latency=",
+		"args_sha256=" + wantHash,
+	} {
+		if !strings.Contains(last.content, fragment) {
+			t.Fatalf("history output %q missing %q", last.content, fragment)
+		}
+	}
+	if strings.Contains(last.content, secret) {
+		t.Fatalf("history output leaked raw args secret: %q", last.content)
+	}
+	if strings.Contains(last.content, "Permission Audit") {
+		t.Fatalf("history output must not include the ring sections: %q", last.content)
+	}
+
+	// Bounded form renders the same single entry; invalid N is a
+	// usage error, never a silent default.
+	bounded, _ := model.handleAutonomyCommand([]string{"autonomy", "audit", "history", "1"})
+	if last := bounded.messages[len(bounded.messages)-1]; !strings.Contains(last.content, "Classifier Audit History (last 1):") {
+		t.Fatalf("bounded history = %q", last.content)
+	}
+	invalid, _ := model.handleAutonomyCommand([]string{"autonomy", "audit", "history", "bogus"})
+	if last := invalid.messages[len(invalid.messages)-1]; last.role != "error" || !strings.Contains(last.content, "Usage: /autonomy audit history") {
+		t.Fatalf("invalid history N = %+v, want usage error", last)
+	}
+	invalid, _ = model.handleAutonomyCommand([]string{"autonomy", "audit", "history", "0"})
+	if last := invalid.messages[len(invalid.messages)-1]; last.role != "error" {
+		t.Fatalf("zero history N = %+v, want usage error", last)
+	}
+}
+
+func TestAutonomyAuditHistoryEmptyWhenLogAbsent(t *testing.T) {
+	storage.SetTestDirs(t, t.TempDir())
+	sess := engine.NewSession("", "test-model", "you are helpful", nil)
+	model := &chatModel{session: sess}
+	updated, _ := model.handleAutonomyCommand([]string{"autonomy", "audit", "history"})
+	last := updated.messages[len(updated.messages)-1]
+	if last.content != "No classifier decisions in security log history yet." {
+		t.Fatalf("absent-log history = %q, want clear empty message", last.content)
 	}
 }

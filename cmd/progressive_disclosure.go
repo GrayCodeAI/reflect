@@ -153,7 +153,7 @@ Session:
   /search <query>    Search across sessions
   /fork              Fork conversation
   /branches          List conversation branches
-  /rewind            Undo last exchange
+  /rewind [n|last]   List checkpoints / rewind to checkpoint n
   /retry             Redo last message
   /undo              Undo last file change
 

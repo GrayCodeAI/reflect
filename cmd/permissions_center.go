@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -156,6 +157,7 @@ func autonomyCommandHelp() string {
 		"  /permission trust       Accept or reject this folder\n" +
 		"  /permission reset       Restore safe defaults\n" +
 		"  /autonomy audit         Show permission + classifier decisions (args hashed)\n" +
+		"  /autonomy audit history [N]  Show persisted classifier decisions from the security log (args hashed)\n" +
 		"  /approvals              List persisted pending approvals (approve/reject/reject-all)\n" +
 		"\n" +
 		"Autonomy controls: /autonomy"
@@ -753,6 +755,26 @@ func (m *chatModel) handleAutonomyCommand(parts []string) (chatModel, tea.Cmd) {
 	case "audit":
 		if m.session == nil || m.session.PermSvc() == nil {
 			m.messages = append(m.messages, displayMsg{role: "error", content: "No active session."})
+			return *m, nil
+		}
+		// `/autonomy audit history [N]` reads the persisted
+		// classifier_decision security-log entries (bounded); plain
+		// `/autonomy audit` stays the in-memory ring, unchanged.
+		if len(parts) >= 3 && strings.EqualFold(strings.TrimSpace(parts[2]), "history") {
+			if len(parts) > 4 {
+				m.messages = append(m.messages, displayMsg{role: "error", content: "Usage: /autonomy audit history [N] (N must be a positive integer)"})
+				return *m, nil
+			}
+			n := 0
+			if len(parts) == 4 {
+				parsed, err := strconv.Atoi(strings.TrimSpace(parts[3]))
+				if err != nil || parsed <= 0 {
+					m.messages = append(m.messages, displayMsg{role: "error", content: "Usage: /autonomy audit history [N] (N must be a positive integer)"})
+					return *m, nil
+				}
+				n = parsed
+			}
+			m.messages = append(m.messages, displayMsg{role: "system", content: m.session.ClassifierAuditHistoryText(n)})
 			return *m, nil
 		}
 		m.messages = append(m.messages, displayMsg{role: "system", content: m.session.PermSvc().AuditLog()})
