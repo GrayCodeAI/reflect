@@ -87,11 +87,12 @@ Run on the integrated tree (all four merges):
   batch-c test fakes (`json.RawMessage(req.ID)` where `req.ID` is
   already `json.RawMessage`); fixed mechanically in `13daa7c3`.
   Re-run: **pass, 0 issues**.
-- `go test ./... -count=1` — **171 packages `ok`, 16 with no test
-  files, 1 package `FAIL`** (188 package lines). The sole failure is
-  branch-owned, not integration-caused (see below):
-  `TestScriptedTrialKeepsLargeFileInline`
-  (`internal/features/evalloop`).
+- `go test ./... -count=1` — first integrated run: **171 packages
+  `ok`, 16 with no test files, 1 package `FAIL`** (188 package lines).
+  The sole failure was branch-owned, not integration-caused (see
+  below): `TestScriptedTrialKeepsLargeFileInline`
+  (`internal/features/evalloop`). **Fixed post-integration** (see
+  item 2 below); the evalloop and full engine suites pass with the fix.
 - CodeMatch spot check both modes — pass:
   `go test ./internal/tool/ -run CodeMatch` under CGO and
   `CGO_ENABLED=0` (tree-sitter goto/label queries vs pure-Go `go/ast`
@@ -111,26 +112,26 @@ i.e. **branch-owned, not merge artifacts**:
    `quota  Inspect persisted per-project/agent usage quotas` line.
    `TestGoldenHelp` passes post-fix.
 2. **`TestScriptedTrialKeepsLargeFileInline` (`internal/features/evalloop`)
-   — batch-d, LEFT AS RECORDED REMAINING ISSUE.** Fails identically on
-   `feat/improve5-batch-d` (`c2e8fab2`), passes on `main` and on
+   — batch-d, FIXED post-integration.** Failed identically on
+   `feat/improve5-batch-d` (`c2e8fab2`), passed on `main` and on
    batch-a/batch-b. Root cause: batch-d's `ensureFileAuditLog()` in
-   `tool_service.go` lazily opens the caller-state audit log
+   `tool_service.go` lazily opened the caller-state audit log
    (`tool.OpenAuditLog` → `MkdirAll <StateDir>/audit`) on the first
    tool execution, including inside isolated evalloop scratch trials,
-   which breaks the trial-isolation contract asserted by the test
-   (`trial wrote to caller state: [d state/]`). This needs a product
-   decision in batch-d (e.g. trials opt out of audit wiring, like
-   `REFLECT_AUDIT_LOG=off` contexts) rather than a mechanical merge
-   fix, so it is documented here instead of patched over in
-   integration; no test was weakened or skipped.
+   breaking the trial-isolation contract asserted by the test
+   (`trial wrote to caller state: [d state/]`). Product decision taken
+   at the session layer, mirroring the existing eval skips for
+   classifier-audit and usage/quota recording: `isolateEvaluation`
+   now calls `ToolService.SetFileAuditDisabled(true)`, so evaluation
+   sessions never open the file-audit log in caller *or* trial state.
+   Regression test `TestEvaluationSessionSuppressesFileAudit` pins
+   both. No test was weakened or skipped.
 
 ## Remaining issues / out of scope (unchanged from the batches)
 
-- The batch-d-owned evalloop failure above
-  (`TestScriptedTrialKeepsLargeFileInline`) remains open on the
-  integrated tree until batch-d's audit wiring learns to respect
-  trial/scratch isolation. It is the only failing test in the full
-  suite (171 ok / 1 FAIL package).
+- None integration- or batch-caused: the sole full-suite failure
+  (evalloop trial isolation) is fixed above; the evalloop and engine
+  suites pass on the integrated tree.
 - Per-batch out-of-scope items stand as documented in each
   `top20-improve5-batch-*.md`.
 - No push/PR performed (per task instructions).

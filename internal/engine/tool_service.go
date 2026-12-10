@@ -67,7 +67,12 @@ type ToolService struct {
 	fileAuditMu    sync.Mutex
 	fileAuditLog   *tool.AuditLog
 	fileAuditTried bool
-	pipeline       *tool.Pipeline
+	// fileAuditDisabled suppresses file-audit recording entirely;
+	// evaluation sessions set it via isolateEvaluation so trial writes
+	// never touch the caller's state dir (mirrors the eval skips for
+	// classifier-audit and usage/quota recording).
+	fileAuditDisabled bool
+	pipeline          *tool.Pipeline
 	// guardrails is the named input/tool/output middleware layer (P1-2).
 	// Materialized lazily from the environment; empty = pass-through.
 	guardrails *guardrail.Chain
@@ -535,13 +540,33 @@ func (s *ToolService) WithAuditLog(l *securitylog.Log) *ToolService {
 	return s
 }
 
+// SetFileAuditDisabled suppresses file-modification audit recording for
+// this service (evaluation sessions set it in isolateEvaluation so
+// trial writes never touch the caller's state dir). Must be called
+// before first execution; safe on a nil receiver.
+func (s *ToolService) SetFileAuditDisabled(disabled bool) {
+	if s == nil {
+		return
+	}
+	s.executionConfigMu.Lock()
+	defer s.executionConfigMu.Unlock()
+	s.fileAuditDisabled = disabled
+}
+
 // ensureFileAuditLog returns the service's lazily opened file-modification
 // audit log (tool.OpenAuditLog), opening it on first use. It returns nil
-// when recording is disabled (REFLECT_AUDIT_LOG=off) or the state dir is
+// when recording is disabled (REFLECT_AUDIT_LOG=off, or suppressed via
+// SetFileAuditDisabled for evaluation sessions) or the state dir is
 // unwritable — audited best-effort, never a reason to fail tool calls.
 // The open is attempted once per service; failure warns once.
 func (s *ToolService) ensureFileAuditLog() *tool.AuditLog {
 	if s == nil {
+		return nil
+	}
+	s.executionConfigMu.RLock()
+	disabled := s.fileAuditDisabled
+	s.executionConfigMu.RUnlock()
+	if disabled {
 		return nil
 	}
 	s.fileAuditMu.Lock()

@@ -98,3 +98,38 @@ func TestToolServiceEnsureFileAuditLogLazyAndDisabled(t *testing.T) {
 		t.Fatalf("disabled audit must not create the audit dir (stat err=%v)", err)
 	}
 }
+
+// Evaluation sessions suppress file-audit recording entirely: trial
+// writes must never touch the caller's state dir (the open creates
+// <StateDir>/audit on first use).
+func TestEvaluationSessionSuppressesFileAudit(t *testing.T) {
+	callerState := t.TempDir()
+	t.Setenv("REFLECT_STATE_DIR", callerState)
+	t.Setenv("REFLECT_AUDIT_LOG", "")
+
+	workDir := t.TempDir()
+	trialState := t.TempDir()
+	sess := NewEvaluationSession(NewMockClientForTest(), "eval", "mock", "system",
+		tool.NewRegistry(delegatingWriteTool{}), workDir, trialState, 0)
+	sess.PermSvc().SetAutonomy(safety.AutonomyYOLO)
+
+	target := filepath.Join(workDir, "out.go")
+	ch := make(chan StreamEvent, 4)
+	result := sess.Tools().ExecuteOne(context.Background(), types.ToolCall{
+		ID:        "w1",
+		Name:      "Write",
+		Arguments: map[string]interface{}{"path": target, "content": "package x\n"},
+	}, nil, ch, 0, "test")
+	if result.isErr {
+		t.Fatalf("ExecuteOne Write failed: %s (err=%v)", result.output, result.err)
+	}
+	if got := sess.Tools().ensureFileAuditLog(); got != nil {
+		t.Fatalf("evaluation session file audit = %v, want nil", got)
+	}
+	if _, err := os.Stat(filepath.Join(callerState, "audit")); !os.IsNotExist(err) {
+		t.Fatalf("evaluation session must not create caller-state audit dir (stat err=%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(trialState, "audit")); !os.IsNotExist(err) {
+		t.Fatalf("evaluation session must not create trial-state audit dir either (stat err=%v)", err)
+	}
+}

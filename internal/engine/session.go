@@ -385,6 +385,10 @@ func (s *Session) isolateEvaluation(workDir, stateDir string, inlineOutputLimit 
 	evalStore.ChainDir = filepath.Join(stateDir, "security")
 	s.perms.SetPendingApprovalStore(evalStore, s.SessionID)
 	s.tools.SetWorkingDir(workDir)
+	// Trial writes must not touch caller state: suppress the /audit
+	// file-modification log for evaluation sessions (the open would
+	// otherwise create <StateDir>/audit on first tool execution).
+	s.tools.SetFileAuditDisabled(true)
 	s.tools.inlineOutputLimit = inlineOutputLimit
 	s.SetAllowedDirs([]string{workDir})
 	s.life.SetAgentsAccumulator(nil)
