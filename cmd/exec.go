@@ -45,6 +45,7 @@ var (
 	execEphemeral    bool
 	execJSON         bool
 	execSteerFile    string
+	execRecipePath   string
 )
 
 // ExitCodeError wraps a non-zero exit code so it can be returned from RunE
@@ -91,6 +92,7 @@ Use --output-format stream-json for newline-delimited progress events.
 Use --output ndjson for the typed NDJSON contract (one JSON event per line:
 session_start, message_delta/final, tool_start/end, usage, error, done).
 Use --steer-file to feed guidance into the live run between tool batches.
+Use --recipe file.yaml to run a versioned recipe (instructions, mcp_servers, skills, params).
 
 Autonomy Levels:
   supervised (default)  Ask for permission on every tool call
@@ -130,6 +132,7 @@ func init() {
 	execCmd.Flags().BoolVar(&execEphemeral, "ephemeral", false, "Skip session persistence (CI mode)")
 	execCmd.Flags().BoolVarP(&execJSON, "json", "j", false, "JSON output (alias for --output-format json)")
 	execCmd.Flags().StringVar(&execSteerFile, "steer-file", "", "Feed steering guidance from a file ('-' for live stdin lines): each non-empty line splices into the run between tool batches")
+	execCmd.Flags().StringVar(&execRecipePath, "recipe", "", "Run a versioned recipe YAML file (instructions, mcp_servers, skills, params)")
 }
 
 func runExec(command *cobra.Command, args []string) error {
@@ -140,6 +143,17 @@ func runExec(command *cobra.Command, args []string) error {
 	}
 	if err := validateExecOutput(execOutputFormat, execFanout); err != nil {
 		return err
+	}
+	if err := validateExecRecipeCombo(execRecipePath, execFanout); err != nil {
+		return err
+	}
+	var recipe *Recipe
+	if execRecipePath != "" {
+		loaded, loadErr := LoadRecipe(execRecipePath)
+		if loadErr != nil {
+			return loadErr
+		}
+		recipe = loaded
 	}
 
 	prompt, err := resolveExecPrompt(args)
@@ -156,6 +170,13 @@ func runExec(command *cobra.Command, args []string) error {
 		}
 		if ghaCtx.Mode == GHAModeInteractive {
 			prompt = "Respond conversationally to the following GitHub comment that mentioned you:\n\n" + prompt
+		}
+	}
+
+	if recipe != nil {
+		prompt, err = recipePrompt(recipe, prompt, defaultSkillRunner)
+		if err != nil {
+			return err
 		}
 	}
 
@@ -233,6 +254,7 @@ func runExec(command *cobra.Command, args []string) error {
 	} else {
 		settings = reflectconfig.LoadGlobalSettings()
 	}
+	applyRecipeToSettings(recipe, &settings)
 	prompt, err = expandExecSkill(prompt)
 	if err != nil {
 		return err
@@ -260,8 +282,11 @@ func runExec(command *cobra.Command, args []string) error {
 	}
 
 	// Resolve effective model/provider without mutating globals.
-	// Priority: agent model > exec model > settings > global > auto-detect.
+	// Priority: agent model > --model > recipe model > settings > global > auto-detect.
 	effectiveModel, effectiveProvider := effectiveModelAndProvider(settings)
+	if m := recipeModel(recipe); m != "" {
+		effectiveModel = m
+	}
 	if execModel != "" {
 		effectiveModel = execModel
 	}
@@ -270,7 +295,7 @@ func runExec(command *cobra.Command, args []string) error {
 	}
 
 	// Create engine session
-	sess, cfgErr := newConfiguredSessionInWorkspace(cwd, settings, effectiveProvider, effectiveModel, systemPrompt, registry, logger.New(io.Discard, logger.Error), execMaxTurns)
+	sess, cfgErr := newConfiguredSessionInWorkspace(cwd, settings, effectiveProvider, effectiveModel, systemPrompt, registry, logger.New(io.Discard, logger.Error), recipeMaxTurns(recipe, execMaxTurns))
 	if cfgErr != nil {
 		return cfgErr
 	}
