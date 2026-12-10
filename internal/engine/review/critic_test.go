@@ -59,26 +59,8 @@ func TestCritic_PreScreenPatch(t *testing.T) {
 	})
 }
 
-func TestCritic_BuildPromptAndParseVerdict(t *testing.T) {
+func TestCritic_ParseVerdict(t *testing.T) {
 	c := NewCritic("gpt-4o-mini")
-
-	original := "func add(a, b int) int { return a + b }"
-	patched := "func add(a, b int) int { return a - b }"
-	intent := "fix addition function"
-
-	prompt := c.BuildPrompt(original, patched, intent)
-	if !strings.Contains(prompt, intent) {
-		t.Error("prompt should contain the intent")
-	}
-	if !strings.Contains(prompt, "return a + b") {
-		t.Error("prompt should contain original code")
-	}
-	if !strings.Contains(prompt, "return a - b") {
-		t.Error("prompt should contain patched code")
-	}
-	if !strings.Contains(prompt, "VERDICT:") {
-		t.Error("prompt should contain response format instructions")
-	}
 
 	// Test parsing a correct verdict
 	correctResponse := "VERDICT: correct CONFIDENCE: 0.9\nISSUES: none"

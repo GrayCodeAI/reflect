@@ -244,30 +244,3 @@ func TestLoadAgentsMD_VisibleFile(t *testing.T) {
 		t.Fatalf("expected AGENTS.md content, got %q", md)
 	}
 }
-
-func TestLoadAgentDir_Agent(t *testing.T) {
-	dir := t.TempDir()
-	os.MkdirAll(filepath.Join(dir, ".agent"), 0o755)
-
-	orig, _ := os.Getwd()
-	os.Chdir(dir)
-	defer os.Chdir(orig)
-
-	got := LoadAgentDir()
-	if !strings.HasSuffix(got, ".agent") || got == "" {
-		t.Fatalf("expected path ending in .agent, got %q", got)
-	}
-}
-
-func TestLoadAgentDir_Neither(t *testing.T) {
-	dir := t.TempDir()
-
-	orig, _ := os.Getwd()
-	os.Chdir(dir)
-	defer os.Chdir(orig)
-
-	got := LoadAgentDir()
-	if got != "" {
-		t.Fatalf("expected empty, got %q", got)
-	}
-}

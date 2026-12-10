@@ -22,9 +22,6 @@ type CompactionEvent struct {
 	Manual       bool
 }
 
-// OnCompaction is invoked after compaction (TUI, logging, etc.).
-type OnCompaction func(CompactionEvent)
-
 // PersistID is the on-disk session id under Reflect's user state sessions dir.
 // Set from the TUI when a chat session is created or resumed.
 func (s *Session) SetPersistID(id string) {
@@ -84,12 +81,9 @@ func (s *Session) ContextUsedTokens() int {
 	return est
 }
 
-func (s *Session) notifyCompaction(ev CompactionEvent) {
+func (s *Session) notifyCompaction(_ CompactionEvent) {
 	if s == nil {
 		return
-	}
-	if fn := s.Persistence().OnCompaction(); fn != nil {
-		fn(ev)
 	}
 	s.saveCompactionCheckpoint()
 }

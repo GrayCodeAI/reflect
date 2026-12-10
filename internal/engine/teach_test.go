@@ -21,26 +21,3 @@ func TestTeachPromptAugment_Depths(t *testing.T) {
 		}
 	}
 }
-
-func TestFormatTeachingMoment(t *testing.T) {
-	result := FormatTeachingMoment("do X", "because Y")
-	if !strings.Contains(result, "because Y") {
-		t.Error("expected reasoning in output")
-	}
-	if !strings.Contains(result, "do X") {
-		t.Error("expected action in output")
-	}
-	// Verify reasoning comes before action
-	reasonIdx := strings.Index(result, "because Y")
-	actionIdx := strings.Index(result, "do X")
-	if reasonIdx >= actionIdx {
-		t.Error("expected reasoning before action")
-	}
-}
-
-func TestFormatTeachingMoment_EmptyReasoning(t *testing.T) {
-	result := FormatTeachingMoment("do X", "")
-	if result != "do X" {
-		t.Errorf("expected plain action, got %q", result)
-	}
-}

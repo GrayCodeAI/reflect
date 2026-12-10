@@ -105,6 +105,19 @@ func (c *Cost) Summary() string {
 	return s
 }
 
+// RestoreTokenCounts restores previously accumulated token counters on a
+// newly mounted session (mirrors RestoreTotal for spend), so a resumed
+// session keeps accumulating on top of its persisted totals instead of
+// restarting from zero. Counters only: no charge is recomputed.
+func (c *Cost) RestoreTokenCounts(prompt, completion, cacheRead, cacheWrite int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.PromptTokens = prompt
+	c.CompletionTokens = completion
+	c.CacheReadTokens = cacheRead
+	c.CacheWriteTokens = cacheWrite
+}
+
 // RestoreTotal restores previously charged spend on a newly mounted session.
 // Subsequent token charges use the currently selected model and prices.
 func (c *Cost) RestoreTotal(usd float64) {

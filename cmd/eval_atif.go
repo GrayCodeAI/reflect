@@ -93,10 +93,14 @@ var evalRegradeCmd = &cobra.Command{
 
 func runEvalExport(cmd *cobra.Command, _ []string) error {
 	var (
-		msgs      []types.RelayMessage
-		sessionID string
-		modelName string
-		costUSD   *float64
+		msgs             []types.RelayMessage
+		sessionID        string
+		modelName        string
+		costUSD          *float64
+		promptTokens     *int
+		completionTokens *int
+		cachedTokens     *int
+		extra            map[string]any
 	)
 	switch {
 	case exportSessionID != "" && exportTranscriptPath != "":
@@ -118,6 +122,29 @@ func runEvalExport(cmd *cobra.Command, _ []string) error {
 		if sess.SpentUSD > 0 {
 			costUSD = &sess.SpentUSD
 		}
+		if sess.PromptTokens > 0 {
+			promptTokens = &sess.PromptTokens
+		}
+		if sess.CompletionTokens > 0 {
+			completionTokens = &sess.CompletionTokens
+		}
+		if sess.CacheReadTokens > 0 {
+			// Mirror the evalloop trial mapping (trial.go): ATIF
+			// requires cached_tokens to be a subset of prompt_tokens
+			// when both are set; a disjoint report goes to extra
+			// instead of failing validation.
+			if sess.PromptTokens == 0 || sess.CacheReadTokens <= sess.PromptTokens {
+				cachedTokens = &sess.CacheReadTokens
+			} else {
+				extra = map[string]any{"reflect_cached_tokens": sess.CacheReadTokens}
+			}
+		}
+		if sess.CacheWriteTokens > 0 {
+			if extra == nil {
+				extra = map[string]any{}
+			}
+			extra["reflect_cache_write_tokens"] = sess.CacheWriteTokens
+		}
 	case exportTranscriptPath != "":
 		data, err := os.ReadFile(exportTranscriptPath)
 		if err != nil {
@@ -137,6 +164,8 @@ func runEvalExport(cmd *cobra.Command, _ []string) error {
 	traj, err := atif.FromMessages(msgs, atif.ConvertOptions{
 		SessionID: sessionID, AgentVersion: reflectmod.Version,
 		ModelName: modelName, CostUSD: costUSD,
+		PromptTokens: promptTokens, CompletionTokens: completionTokens,
+		CachedTokens: cachedTokens, Extra: extra,
 	})
 	if err != nil {
 		return err

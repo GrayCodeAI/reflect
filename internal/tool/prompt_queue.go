@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"sort"
 	"sync"
 	"time"
 
@@ -183,14 +182,4 @@ func RemovePromptFromQueue(index int) error {
 // Count returns the number of items in the queue.
 func (s *PromptQueueState) Count() int {
 	return len(s.Items)
-}
-
-// SortBy creates a sorted copy of the queue by creation time (oldest first).
-func (s *PromptQueueState) SortByCreatedAt() []PromptQueueItem {
-	items := make([]PromptQueueItem, len(s.Items))
-	copy(items, s.Items)
-	sort.Slice(items, func(i, j int) bool {
-		return items[i].CreatedAt < items[j].CreatedAt
-	})
-	return items
 }

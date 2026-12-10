@@ -137,7 +137,7 @@ type Session struct {
 	//
 	// Deprecated: most of these have been folded into sub-services;
 	// a few remain as legacy fields without a sub-service accessor
-	// (Trajectory, LintLoop, TestLoop, FileMentions, Files, Snapshots).
+	// (LintLoop, TestLoop, FileMentions, Files, Snapshots).
 	// For those, keep reading the legacy field — they're
 	// populated at session construction and don't have a setter.
 	//   Autonomy       -> s.PermSvc().RuntimeState().Autonomy
@@ -146,7 +146,6 @@ type Session struct {
 	//   Critic         -> s.LifecycleSvc().Critic()
 	//   Backtrack      -> s.LifecycleSvc().Backtrack()
 	//   Limits         -> s.LifecycleSvc().Limits()
-	//   Trajectory     -> legacy field; not yet on a sub-service
 	//   Shadow         -> s.LifecycleSvc().Shadow()
 	//   ConversationGraph -> s.Persistence().Graph()
 	//   Sleeptime      -> s.MemorySvc().Sleeptime()
@@ -1381,6 +1380,16 @@ func (s *Session) RestoreSpendUSD(usd float64) {
 	if limits := s.LifecycleSvc().Limits(); limits != nil {
 		limits.SetCostUSD(usd)
 	}
+}
+
+// RestoreTokenCounts carries prior token counters into a freshly mounted
+// session (mirrors RestoreSpendUSD for spend), so persisted splits keep
+// accumulating across resumes instead of resetting to the new turn only.
+func (s *Session) RestoreTokenCounts(prompt, completion, cacheRead, cacheWrite int) {
+	if prompt <= 0 && completion <= 0 && cacheRead <= 0 && cacheWrite <= 0 {
+		return
+	}
+	s.CostValue().RestoreTokenCounts(prompt, completion, cacheRead, cacheWrite)
 }
 
 func (s *Session) LoadMessages(msgs []types.RelayMessage) {

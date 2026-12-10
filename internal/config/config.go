@@ -29,19 +29,6 @@ func LoadAgentsMDFrom(start string) string {
 	return mergedLegacyContent(LoadInstructionFilesFrom(start))
 }
 
-// LoadAgentDir returns the path to .agent/ if it exists.
-func LoadAgentDir() string {
-	dir, _ := os.Getwd()
-	if abs, err := filepath.Abs(dir); err == nil {
-		dir = abs
-	}
-	p := filepath.Join(dir, ".agent")
-	if info, err := os.Stat(p); err == nil && info.IsDir() {
-		return p
-	}
-	return ""
-}
-
 // GitContext returns git info for the system prompt.
 func GitContext() string {
 	var b strings.Builder

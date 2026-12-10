@@ -3,8 +3,6 @@ package review
 import (
 	"fmt"
 	"strings"
-
-	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // PatchVerdict is the result of a critic's pre-screening of a patch.
@@ -68,30 +66,6 @@ func (c *Critic) PreScreenPatch(originalContent, patchedContent, intent string) 
 	}
 
 	return verdict
-}
-
-// BuildPrompt constructs a prompt for the cheap model to evaluate a patch.
-func (c *Critic) BuildPrompt(original, patched, intent string) string {
-	return fmt.Sprintf(`You are a code review critic. Evaluate whether this patch correctly implements the stated intent.
-
-Intent: %s
-
-Original code:
-%s%s%s
-
-Patched code:
-%s%s%s
-
-Respond with exactly one line in this format:
-VERDICT: correct|incorrect|uncertain CONFIDENCE: 0.0-1.0
-ISSUES: comma-separated list of issues (or "none")
-
-Example:
-VERDICT: correct CONFIDENCE: 0.9
-ISSUES: none`,
-		intent,
-		"```\n", truncateForPrompt(original, 2000), "\n```",
-		"```\n", truncateForPrompt(patched, 2000), "\n```")
 }
 
 // ParseVerdict parses a model response into a structured PatchVerdict.
@@ -162,12 +136,4 @@ func (c *Critic) ShouldBlock(verdict *PatchVerdict) bool {
 		return false
 	}
 	return verdict.Likely == "incorrect" && verdict.Confidence > 0.8
-}
-
-// truncateForPrompt truncates content to fit within a prompt size limit,
-// keeping the beginning and end for context. Thin wrapper over the shared
-// toolsafety head+tail helper (improve8-batch-d Item 1): this copy was
-// verbatim-identical logic to engine's truncateForReview.
-func truncateForPrompt(content string, maxLen int) string {
-	return toolsafety.TruncateHeadTail(content, maxLen)
 }

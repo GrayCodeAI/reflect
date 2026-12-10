@@ -492,20 +492,6 @@ func FormatInstructions(files []LoadedInstruction) string {
 	return strings.Join(sections, "\n\n")
 }
 
-// FormatInstructionInspector renders a short list of loaded instruction
-// files (path, original bytes, and truncated/dropped/user flags) for
-// /context-style inspection.
-func FormatInstructionInspector(files []LoadedInstruction) string {
-	if len(files) == 0 {
-		return "No instruction files loaded."
-	}
-	lines := []string{fmt.Sprintf("Loaded instruction files (%d):", len(files))}
-	for _, f := range files {
-		lines = append(lines, instructionInspectorLine(f.Path, f.Bytes, loadedInstructionFlags(f)))
-	}
-	return strings.Join(lines, "\n")
-}
-
 // loadedInstructionFlags renders the user/truncated/dropped flags for
 // one loaded instruction file, in inspector order. Truncated and
 // dropped files also carry their final included byte count (len of

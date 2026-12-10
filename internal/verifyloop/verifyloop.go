@@ -222,8 +222,8 @@ const (
 )
 
 // Cycle is the bounded state machine for one user request's post-edit
-// verification. The engine drives it one Observe at a time; RunLoop drives
-// it with a fix callback (used by tests and any headless caller).
+// verification. The engine drives it one Observe at a time (the model is
+// the fix callback between rounds).
 type Cycle struct {
 	cfg           Config
 	checks        []testrunner.Check
@@ -408,44 +408,6 @@ func (c *Cycle) Summary() string {
 		fmt.Fprintf(&b, "Post-edit verification in progress: %d round(s) used of %d.", c.rounds, c.cfg.MaxRounds)
 	}
 	return strings.TrimSpace(b.String())
-}
-
-// LoopResult reports a RunLoop run.
-type LoopResult struct {
-	Outcome Outcome       `json:"outcome"`
-	Rounds  int           `json:"rounds_run"`
-	History []RoundResult `json:"history,omitempty"`
-	Summary string        `json:"summary"`
-}
-
-// RunLoop drives a Cycle with a fix callback: run checks; while failing and
-// caps allow, call fix(round, feedback) and re-run. fix may be nil only if
-// the caller expects an immediate pass; a failure with nil fix exhausts as
-// "no fix callback". RunLoop is the headless/test driver; the interactive
-// engine instead uses Cycle directly (the model is the fix callback).
-func RunLoop(ctx context.Context, dir string, cfg Config, checks []testrunner.Check, execFn ExecFunc, fix func(ctx context.Context, round int, feedback string) error) (LoopResult, error) {
-	cycle := NewCycle(cfg, checks, execFn)
-	var history []RoundResult
-	for {
-		outcome := cycle.Observe(ctx, dir)
-		if len(cycle.checks) > 0 {
-			history = append(history, cycle.last)
-		}
-		switch outcome {
-		case OutcomePassed, OutcomeNoChecks:
-			return LoopResult{Outcome: outcome, Rounds: len(history), History: history, Summary: cycle.Summary()}, nil
-		case OutcomeExhausted:
-			return LoopResult{Outcome: outcome, Rounds: len(history), History: history, Summary: cycle.Summary()}, nil
-		case OutcomeFixNeeded:
-			if fix == nil {
-				cycle.exhaust("no fix callback available")
-				return LoopResult{Outcome: OutcomeExhausted, Rounds: len(history), History: history, Summary: cycle.Summary()}, nil
-			}
-			if err := fix(ctx, cycle.rounds, cycle.Feedback(cycle.last)); err != nil {
-				return LoopResult{Outcome: OutcomeExhausted, Rounds: len(history), History: history, Summary: cycle.Summary()}, err
-			}
-		}
-	}
 }
 
 func approxTokens(chars int) int { return (chars + 3) / 4 }

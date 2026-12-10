@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,37 +20,6 @@ func execReturning(output string, exitCode int, err error) ExecFunc {
 	return func(ctx context.Context, dir string, argv []string) (string, int, error) {
 		return output, exitCode, err
 	}
-}
-
-// writeStatefulLintScript writes a /bin/sh lint stand-in that fails (exit 3)
-// for the first failUntil invocations recorded in counterPath, then passes.
-// This simulates "lint fails, model fixes, lint passes" without a model.
-func writeStatefulLintScript(t *testing.T, dir, failUntil string) (script, counter string) {
-	t.Helper()
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("sh not available")
-	}
-	script = filepath.Join(dir, "fake-lint.sh")
-	counter = filepath.Join(dir, "lint-count")
-	body := "#!/bin/sh\n" +
-		"c=$(cat \"$1\" 2>/dev/null || echo 0)\n" +
-		"c=$((c+1))\n" +
-		"printf %s \"$c\" > \"$1\"\n" +
-		"if [ \"$c\" -le \"$2\" ]; then echo \"lint error: bad thing (attempt $c)\"; exit 3; fi\n" +
-		"echo \"lint clean\"\n"
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return script, counter
-}
-
-func counterValue(t *testing.T, counter string) string {
-	t.Helper()
-	data, err := os.ReadFile(counter)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(data))
 }
 
 func TestExitCodeContract(t *testing.T) {
@@ -88,65 +56,6 @@ func TestExitCodeContract(t *testing.T) {
 	chk = c.LastRound().Checks[0]
 	if chk.Passed || chk.ExitCode != -1 || chk.Error == "" {
 		t.Fatalf("exec-error check = %+v", chk)
-	}
-}
-
-func TestLintFailsThenPassesWithinCap(t *testing.T) {
-	dir := t.TempDir()
-	script, counter := writeStatefulLintScript(t, dir, "2")
-	checks := []testrunner.Check{{
-		ID: "fixture.lint", Name: "Fixture lint",
-		Command: []string{"sh", script, counter, "2"},
-		Kind:    testrunner.KindLint, Framework: testrunner.FrameworkGo,
-	}}
-	fixCalls := 0
-	res, err := RunLoop(context.Background(), dir, Config{AutoLint: true, MaxRounds: 3}, checks, nil,
-		func(ctx context.Context, round int, feedback string) error {
-			fixCalls++
-			if !strings.Contains(feedback, "lint error") {
-				t.Fatalf("fix feedback round %d missing lint error:\n%s", round, feedback)
-			}
-			return nil // the script "passes" on its 3rd run, as if fixed
-		})
-	if err != nil {
-		t.Fatalf("RunLoop: %v", err)
-	}
-	if res.Outcome != OutcomePassed {
-		t.Fatalf("outcome = %v, summary %q", res.Outcome, res.Summary)
-	}
-	if res.Rounds != 3 || fixCalls != 2 {
-		t.Fatalf("rounds=%d fixCalls=%d, want 3 runs / 2 fixes", res.Rounds, fixCalls)
-	}
-	if counterValue(t, counter) != "3" {
-		t.Fatalf("lint ran %s times, want 3", counterValue(t, counter))
-	}
-}
-
-func TestCapExceededStopsLoop(t *testing.T) {
-	dir := t.TempDir()
-	script, counter := writeStatefulLintScript(t, dir, "99") // never passes
-	checks := []testrunner.Check{{
-		ID: "fixture.lint", Name: "Fixture lint",
-		Command: []string{"sh", script, counter, "99"},
-		Kind:    testrunner.KindLint, Framework: testrunner.FrameworkGo,
-	}}
-	fixCalls := 0
-	res, err := RunLoop(context.Background(), dir, Config{AutoLint: true, MaxRounds: 3}, checks, nil,
-		func(ctx context.Context, round int, feedback string) error { fixCalls++; return nil })
-	if err != nil {
-		t.Fatalf("RunLoop: %v", err)
-	}
-	if res.Outcome != OutcomeExhausted {
-		t.Fatalf("outcome = %v, want exhausted", res.Outcome)
-	}
-	if res.Rounds != 3 || fixCalls != 2 {
-		t.Fatalf("rounds=%d fixCalls=%d, want cap of 3 runs / 2 fixes", res.Rounds, fixCalls)
-	}
-	if counterValue(t, counter) != "3" {
-		t.Fatalf("lint ran %s times after cap, want exactly 3 (loop must stop)", counterValue(t, counter))
-	}
-	if !strings.Contains(res.Summary, "max rounds") {
-		t.Fatalf("summary must name the cap:\n%s", res.Summary)
 	}
 }
 
