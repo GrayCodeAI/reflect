@@ -136,5 +136,15 @@ func (s StructuredEditTool) Execute(ctx context.Context, input json.RawMessage) 
 			slog.Warn("auto-commit failed", "path", p.Path, "error", err)
 		}
 	}
-	return msg, nil
+	// Hierarchy trigger: the confirmation above is plain text (no code
+	// parses it back, and AutoCommit already consumed msg verbatim), so
+	// appending after it is safe — same seam as Write/Edit/MultiEdit.
+	// Reached only after a successful mutation of text content: binary
+	// results never trigger, and every error return above (no blocks
+	// matched, ambiguous search, read/write failures) leaves claims
+	// unconsumed.
+	if IsBinaryContent([]byte(content)) {
+		return msg, nil
+	}
+	return appendHierarchyInstructions(ctx, p.Path, msg), nil
 }

@@ -811,17 +811,37 @@ func (t *SmartReaderTool) Execute(ctx context.Context, input json.RawMessage) (s
 		return "", fmt.Errorf("blocked: %s", reason)
 	}
 
+	// The harness may construct SmartReaderTool as a bare struct literal
+	// (reader nil); fall back to a default reader instead of dereferencing
+	// nil in ReadFile/ReadRange.
+	baseReader := t.reader
+	if baseReader == nil {
+		baseReader = NewSmartReader(defaultMaxTokens)
+	}
+	// Hierarchy trigger path: workspace-resolved, matching how the seam
+	// resolves relative paths, even though the reader below opens p.Path
+	// as given.
+	accessed := resolveToolPath(ctx, p.Path)
+
 	// Range read takes priority.
 	if p.StartLine > 0 {
-		result, err := t.reader.ReadRange(p.Path, p.StartLine, p.EndLine)
+		result, err := baseReader.ReadRange(p.Path, p.StartLine, p.EndLine)
 		if err != nil {
 			return "", err
 		}
-		return FormatResult(p.Path, result) + "\n" + result.Content, nil
+		out := FormatResult(p.Path, result) + "\n" + result.Content
+		// Hierarchy trigger: plain-text result (no structured consumer),
+		// but ReadRange does not reject binary content the way ReadFile
+		// does, so gate on the bounded probe. Error returns above leave
+		// claims unconsumed.
+		if pathLooksBinary(accessed) {
+			return out, nil
+		}
+		return appendHierarchyInstructions(ctx, accessed, out), nil
 	}
 
 	// Apply strategy override if specified.
-	reader := t.reader
+	reader := baseReader
 	if p.Strategy != "" || p.Budget > 0 {
 		budget := p.Budget
 		if budget <= 0 {
@@ -838,5 +858,12 @@ func (t *SmartReaderTool) Execute(ctx context.Context, input json.RawMessage) (s
 		return "", err
 	}
 
-	return FormatResult(p.Path, result) + "\n" + result.Content, nil
+	out := FormatResult(p.Path, result) + "\n" + result.Content
+	// Hierarchy trigger: successful reads only. ReadFile already rejects
+	// binary files with an error (claim unconsumed, above), and the probe
+	// keeps the rule uniform with the range path.
+	if pathLooksBinary(accessed) {
+		return out, nil
+	}
+	return appendHierarchyInstructions(ctx, accessed, out), nil
 }

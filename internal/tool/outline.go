@@ -79,18 +79,45 @@ func (OutlineTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 	}
 
 	if len(paths) == 1 {
-		return outlineOne(paths[0])
+		out, err := outlineOne(paths[0])
+		if err != nil {
+			return "", err
+		}
+		if !outlineResultOK(ctx, paths[0], out) {
+			return out, nil
+		}
+		return appendHierarchyInstructions(ctx, resolveToolPath(ctx, paths[0]), out), nil
 	}
 
 	var parts []string
+	var accessed []string
 	for _, p := range paths {
 		result, err := outlineOne(p)
 		if err != nil {
 			return "", err
 		}
 		parts = append(parts, fmt.Sprintf("=== %s ===\n%s", p, result))
+		if outlineResultOK(ctx, p, result) {
+			accessed = append(accessed, resolveToolPath(ctx, p))
+		}
 	}
-	return strings.Join(parts, "\n\n"), nil
+	// Plain-text result with no structured consumer parses it back, so the
+	// bounded, deduped hierarchy block appends safely after all sections.
+	return appendHierarchyInstructionsForPaths(ctx, accessed, strings.Join(parts, "\n\n")), nil
+}
+
+// outlineResultOK reports whether an outline result counts as a successful
+// text access for hierarchy delivery: the file's bounded probe reads as
+// text and the result is not one of outlineOne's embedded error strings
+// (open/read failures are returned as "error: ..." / "error reading: ..."
+// text with a nil error, so without this check a failed outline would
+// consume the per-session claim). Error returns from Execute above never
+// reach here either.
+func outlineResultOK(ctx context.Context, path, result string) bool {
+	if strings.HasPrefix(result, "error:") || strings.HasPrefix(result, "error reading:") {
+		return false
+	}
+	return !pathLooksBinary(resolveToolPath(ctx, path))
 }
 
 // outlinePatterns maps file extensions to regex patterns for signature extraction.

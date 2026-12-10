@@ -27,15 +27,27 @@ import (
 // (fail-closed) and skipped with a warning marker by the config loader.
 // Failures here must never fail the triggering tool itself.
 //
-// Trigger policy per tool (see docs/plans/top20-followup-hierarchy-triggers.md):
+// Trigger policy per tool (see docs/plans/top20-followup-hierarchy-triggers.md
+// and docs/plans/top20-improve-batch-d.md):
 //   - Read: successful text returns only; binary/image never reach here.
 //   - Grep: files with at least one match (binary files are skipped during
 //     the scan and never match, so they never trigger).
 //   - Glob: matched paths whose bounded probe reads as text (Glob does not
 //     open files for its result, so the probe exists only for this check).
-//   - Write/Edit/MultiEdit: after a successful mutation of text content.
-//     Error and no-op results return before this hook, so claims are never
-//     consumed by failed accesses.
+//   - Write/Edit/MultiEdit/StructuredEdit: after a successful mutation of
+//     text content. Error and no-op results return before this hook, so
+//     claims are never consumed by failed accesses.
+//   - LS: listed regular-file entries (directories and ignored entries
+//     excluded) whose bounded probe reads as text; an empty listing never
+//     triggers.
+//   - SmartRead: successful text returns only. The full-read path already
+//     rejects binary files with an error; the range path does not, so it
+//     is gated by the same bounded probe.
+//   - CodeSearch: result paths (post language-filter) whose returned
+//     snippet reads as text.
+//   - Outline: files whose outline succeeded as text. Outline embeds
+//     per-file failures as "error: ..." text instead of returning them, so
+//     those results (and binary probes) never trigger.
 func appendHierarchyInstructions(ctx context.Context, accessedAbs, out string) string {
 	return appendHierarchyInstructionsForPaths(ctx, []string{accessedAbs}, out)
 }

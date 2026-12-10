@@ -74,6 +74,7 @@ func (LSTool) Execute(ctx context.Context, input json.RawMessage) (string, error
 	})
 
 	var lines []string
+	var listedFiles []string
 	for _, entry := range entries {
 		name := entry.Name()
 		fullPath := filepath.Join(path, name)
@@ -82,13 +83,35 @@ func (LSTool) Execute(ctx context.Context, input json.RawMessage) (string, error
 		}
 		if entry.IsDir() {
 			name += "/"
+		} else {
+			listedFiles = append(listedFiles, fullPath)
 		}
 		lines = append(lines, name)
 	}
 	if len(lines) == 0 {
 		return fmt.Sprintf("%s: no entries", path), nil
 	}
-	return fmt.Sprintf("%s:\n%s", path, strings.Join(lines, "\n")), nil
+	out := fmt.Sprintf("%s:\n%s", path, strings.Join(lines, "\n"))
+	// Hierarchy trigger: listed regular-file entries count as accessed,
+	// mirroring Glob — LS lists names only, so a bounded probe keeps
+	// binary entries from triggering, and probing stops at
+	// maxHierarchyTriggerPaths. The listing itself is unchanged (binary
+	// and directory entries still listed); ignored entries were excluded
+	// above, so they can never trigger. Plain-text result with no
+	// structured consumer, so appending after the listing is safe.
+	var accessed []string
+	probed := 0
+	for _, f := range listedFiles {
+		if probed >= maxHierarchyTriggerPaths {
+			break
+		}
+		probed++
+		if pathLooksBinary(f) {
+			continue
+		}
+		accessed = append(accessed, f)
+	}
+	return appendHierarchyInstructionsForPaths(ctx, accessed, out), nil
 }
 
 func ignoredByLS(name, path string, patterns []string) bool {

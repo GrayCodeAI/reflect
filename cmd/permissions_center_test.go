@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -344,5 +345,83 @@ func TestHandlePolicyCommand_ModeIsTheSimpleTierEntryPoint(t *testing.T) {
 	next, _ := m.handlePolicyCommand([]string{"mode", "operator"})
 	if got := next.session.PermSvc().RuntimeState().Autonomy; got != safety.AutonomyFull {
 		t.Fatalf("policy mode operator = %v, want Operator", got)
+	}
+}
+
+// fakeAuditClassifier approves everything as a fixed model, mirroring the
+// engine wire test's fake seam.
+type fakeAuditClassifier struct{}
+
+func (fakeAuditClassifier) Classify(_ context.Context, _ safety.ClassifierRequest) (safety.ClassifierResponse, error) {
+	return safety.ClassifierResponse{Verdict: safety.VerdictApprove, ModelID: "audit-model-1"}, nil
+}
+
+func TestAutonomyAuditShowsClassifierEntriesHashOnly(t *testing.T) {
+	sess := engine.NewSession("", "test-model", "you are helpful", nil)
+	sess.PermSvc().SetAutonomy(safety.AutonomySemi)
+	sess.PermSvc().ConfigureClassifierAuto(fakeAuditClassifier{}, nil, false)
+
+	const secret = "AUDIT-SECRET-DO-NOT-PRINT"
+	args := map[string]interface{}{
+		"command": "grep -rn pattern internal/",
+		"input":   secret,
+	}
+	granted, msg := sess.PermSvc().CheckTool(context.Background(), safety.ToolCallInfo{Name: "Bash", Args: args})
+	if !granted {
+		t.Fatalf("classifier-approved call denied: %s", msg)
+	}
+	entries := sess.PermSvc().ClassifierAuditRecent(5)
+	if len(entries) != 1 {
+		t.Fatalf("classifier audit entries = %+v, want exactly one", entries)
+	}
+	wantHash := safety.ClassifierArgsHash("Bash", args)
+	if entries[0].ArgsHash != wantHash {
+		t.Fatalf("entry hash = %q, want %q", entries[0].ArgsHash, wantHash)
+	}
+
+	model := &chatModel{session: sess}
+	updated, _ := model.handleAutonomyCommand([]string{"autonomy", "audit"})
+	if len(updated.messages) == 0 {
+		t.Fatal("audit produced no message")
+	}
+	last := updated.messages[len(updated.messages)-1]
+	if last.role != "system" {
+		t.Fatalf("audit message role = %q, want system", last.role)
+	}
+	for _, fragment := range []string{
+		"Permission Audit (last 1):",
+		"Classifier Audit (last 1):",
+		"Bash verdict=approve",
+		"reason=classifier_approved",
+		"model=audit-model-1",
+		"latency=",
+		"args_sha256=" + wantHash,
+	} {
+		if !strings.Contains(last.content, fragment) {
+			t.Fatalf("audit output %q missing %q", last.content, fragment)
+		}
+	}
+	// Raw args must never surface: the secret lives only inside the hashed
+	// args, and the classifier section renders the hash alone.
+	if strings.Contains(last.content, secret) {
+		t.Fatalf("audit output leaked raw args secret: %q", last.content)
+	}
+}
+
+func TestAutonomyAuditEmptyShowsEmptyMessages(t *testing.T) {
+	sess := engine.NewSession("", "test-model", "you are helpful", nil)
+	model := &chatModel{session: sess}
+	updated, _ := model.handleAutonomyCommand([]string{"autonomy", "audit"})
+	if len(updated.messages) == 0 {
+		t.Fatal("audit produced no message")
+	}
+	last := updated.messages[len(updated.messages)-1]
+	for _, fragment := range []string{
+		"No permission decisions recorded yet.",
+		"No classifier decisions recorded yet.",
+	} {
+		if !strings.Contains(last.content, fragment) {
+			t.Fatalf("empty audit output %q missing %q", last.content, fragment)
+		}
 	}
 }
