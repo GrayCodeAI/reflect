@@ -99,7 +99,7 @@ func TestFormatDirectivePrompt(t *testing.T) {
 		{
 			name:        "ask directive",
 			directive:   AIDirective{Path: "util.go", Line: 9, Instruction: "is this thread-safe?", Mode: "?"},
-			wantSubstrs: []string{"util.go:9", "Question: is this thread-safe?", "Answer the question"},
+			wantSubstrs: []string{"util.go:9", "Question: is this thread-safe?", "Answer the question", "do not edit any files"},
 		},
 	}
 
@@ -112,6 +112,17 @@ func TestFormatDirectivePrompt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFormatDirectivePromptAskIsAnswerOnly(t *testing.T) {
+	got := formatDirectivePrompt(AIDirective{Path: "util.go", Line: 9, Instruction: "why?", Mode: "?"})
+	if strings.Contains(got, "Implement this change") || strings.Contains(got, "editing the file in place") {
+		t.Errorf("AI? prompt must be answer-only, got:\n%s", got)
+	}
+	gotAct := formatDirectivePrompt(AIDirective{Path: "util.go", Line: 9, Instruction: "fix it", Mode: "!"})
+	if !strings.Contains(gotAct, "Implement this change now") {
+		t.Errorf("AI! prompt must instruct action, got:\n%s", gotAct)
 	}
 }
 
