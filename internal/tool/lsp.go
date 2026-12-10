@@ -15,6 +15,7 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/codegraph"
 	"github.com/GrayCodeAI/reflect/internal/lsp"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 type LSPTool struct {
@@ -945,8 +946,15 @@ func lspDiagnostics(ctx context.Context, path string) (string, error) {
 	if result == "" {
 		return "No diagnostics found.", nil
 	}
+	return truncateDiagnosticsOutput(result), nil
+}
+
+// truncateDiagnosticsOutput caps linter output at 10000 bytes, snapped
+// back to a UTF-8 rune boundary so a multi-byte rune at the cut is
+// dropped whole rather than torn.
+func truncateDiagnosticsOutput(result string) string {
 	if len(result) > 10000 {
-		result = result[:10000] + "\n... (truncated)"
+		return toolsafety.TruncateToUTF8Boundary(result, 10000) + "\n... (truncated)"
 	}
-	return result, nil
+	return result
 }

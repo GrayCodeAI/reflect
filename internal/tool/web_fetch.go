@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 type WebFetchTool struct{}
@@ -96,7 +98,7 @@ func (WebFetchTool) Execute(ctx context.Context, input json.RawMessage) (string,
 	}
 
 	if len(text) > 50000 {
-		text = text[:50000] + "\n... (truncated)"
+		text = toolsafety.TruncateToUTF8Boundary(text, 50000) + "\n... (truncated)"
 	}
 	return fmt.Sprintf("[%d] %s\n\n%s", resp.StatusCode, p.URL, text), nil
 }

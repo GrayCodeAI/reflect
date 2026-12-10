@@ -13,7 +13,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 const (
@@ -237,11 +238,7 @@ func grepPreview(text string) string {
 	if len(text) <= maxGrepPreviewBytes {
 		return text
 	}
-	end := maxGrepPreviewBytes - len("…")
-	for end > 0 && !utf8.RuneStart(text[end]) {
-		end--
-	}
-	return text[:end] + "…"
+	return toolsafety.TruncateToUTF8Boundary(text, maxGrepPreviewBytes-len("…")) + "…"
 }
 
 func grepFile(ctx context.Context, root *os.Root, path, displayPath string, re *regexp.Regexp, results *grepResults) (string, error) {

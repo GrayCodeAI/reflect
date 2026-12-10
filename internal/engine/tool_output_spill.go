@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 const (
@@ -43,7 +44,7 @@ func maybeSpillToolOutput(output, toolName, toolID string) string {
 		id = fmt.Sprintf("%d", time.Now().UnixNano())
 	}
 	if len(id) > 12 {
-		id = id[:12]
+		id = toolsafety.TruncateToUTF8Boundary(id, 12)
 	}
 	path := filepath.Join(dir, fmt.Sprintf("%s-%s.txt", safe, id))
 	if err := os.WriteFile(path, []byte(output), 0o600); err != nil {
@@ -51,8 +52,8 @@ func maybeSpillToolOutput(output, toolName, toolID string) string {
 	}
 	preview := output
 	if len(preview) > toolOutputSpillPreview {
-		preview = preview[:toolOutputSpillPreview]
-		if n := elisionNotice(output[toolOutputSpillPreview:]); n != "" {
+		preview = toolsafety.TruncateToUTF8Boundary(preview, toolOutputSpillPreview)
+		if n := elisionNotice(output[len(preview):]); n != "" {
 			preview += "\n... [" + n + "; full output in file]"
 		} else {
 			preview += "\n... (see file for full output)"
@@ -68,5 +69,6 @@ func truncateToolOutput(output string, max int) string {
 	if len(output) <= max {
 		return output
 	}
-	return appendElisionMarker(output[:max], output[max:])
+	kept := toolsafety.TruncateToUTF8Boundary(output, max)
+	return appendElisionMarker(kept, output[len(kept):])
 }

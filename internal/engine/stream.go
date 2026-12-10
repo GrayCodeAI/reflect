@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -550,6 +551,12 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		if s.TracerValue() != nil {
 			ctx, loopSpan = oteltrace.StartAgentLoopSpan(ctx, s.TracerValue(), s.SessionID(), s.ChatLLM().Provider(), activeModel, len(s.Persistence().RawMessages()))
 		}
+		// turnCostUSD accumulates every recordStreamUsage delta recorded
+		// against this iteration's span (streaming partials, the done
+		// event, and the fallbacks below) so turn.end carries the turn's
+		// total spend. The stream-retry reset below deliberately does
+		// not clear it: a failed attempt's spend was really incurred.
+		turnCostUSD := 0.0
 
 		// Issue the LLM call via the ChatService. The service handles
 		// rate limit, retry, and emergency compact internally; the
@@ -654,7 +661,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 						if ev.Usage != nil {
 							lastUsage = ev.Usage
 							if usageLedger.shouldRecord(ev.Usage, false) {
-								s.recordStreamUsage(ch, ev.Usage, resolvedProvider, resolvedModel, taskType, apiStart, false)
+								turnCostUSD += s.recordStreamUsage(ch, ev.Usage, resolvedProvider, resolvedModel, taskType, apiStart, false)
 							}
 						}
 					case "error":
@@ -672,7 +679,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 						if ev.Usage != nil {
 							lastUsage = ev.Usage
 							if usageLedger.shouldRecord(ev.Usage, true) {
-								s.recordStreamUsage(ch, ev.Usage, resolvedProvider, resolvedModel, taskType, apiStart, false)
+								turnCostUSD += s.recordStreamUsage(ch, ev.Usage, resolvedProvider, resolvedModel, taskType, apiStart, false)
 							}
 						}
 					}
@@ -695,7 +702,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 					}
 					if resp.Usage != nil {
 						lastUsage = resp.Usage
-						s.recordStreamUsage(ch, resp.Usage, resolvedProvider, resolvedModel, taskType, apiStart, false)
+						turnCostUSD += s.recordStreamUsage(ch, resp.Usage, resolvedProvider, resolvedModel, taskType, apiStart, false)
 					}
 					streamErr = nil
 					break
@@ -773,7 +780,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 					PromptTokens:     inputTokens,
 					CompletionTokens: completionEst,
 				}
-				s.recordStreamUsage(ch, lastUsage, resolvedProvider, resolvedModel, taskType, apiStart, true)
+				turnCostUSD += s.recordStreamUsage(ch, lastUsage, resolvedProvider, resolvedModel, taskType, apiStart, true)
 			}
 		}
 
@@ -871,15 +878,19 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			"tools":    len(toolCalls),
 		})
 
-		// End agent loop trace span for this turn. Token counts (counts
-		// only, never content) tag the span so the turn.end host event
-		// emitted by EndSpanWithError carries them.
+		// End agent loop trace span for this turn. Token counts and the
+		// accumulated cost delta (counts/amounts only, never content)
+		// tag the span so the turn.end host event emitted by
+		// EndSpanWithError carries them.
 		if loopSpan != nil {
 			loopSpan.SetTag("tools", fmt.Sprintf("%d", len(toolCalls)))
 			if lastUsage != nil {
 				loopSpan.SetTag("prompt_tokens", fmt.Sprintf("%d", lastUsage.PromptTokens))
 				loopSpan.SetTag("completion_tokens", fmt.Sprintf("%d", lastUsage.CompletionTokens))
 				loopSpan.SetTag("cached_tokens", fmt.Sprintf("%d", lastUsage.CacheReadTokens))
+			}
+			if turnCostUSD > 0 {
+				loopSpan.SetTag("cost_usd", strconv.FormatFloat(turnCostUSD, 'f', -1, 64))
 			}
 			oteltrace.EndSpanWithError(loopSpan, nil)
 		}

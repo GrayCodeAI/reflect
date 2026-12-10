@@ -28,11 +28,17 @@ const (
 // or secrets. Only identifiers, categorical status, durations, and counts
 // may travel. ErrorKind is a category derived from the error type
 // (see CategorizeError), never the error's message.
+//
+// There is deliberately no TurnID field: no sound session-persistent turn
+// sequence exists in the host (the stream-local turn counter resets on
+// every Stream() call, and the journal-derived turn restarts for
+// nil-journal and fresh-journal sessions), so stamping one would collide
+// across turns of a single session. See
+// docs/plans/top20-improve7-batch-c.md.
 type HostEvent struct {
 	Kind               string    `json:"kind"`
 	Timestamp          time.Time `json:"timestamp"`
 	SessionID          string    `json:"session_id,omitempty"`
-	TurnID             string    `json:"turn_id,omitempty"`
 	ToolName           string    `json:"tool_name,omitempty"`
 	ToolCallID         string    `json:"tool_call_id,omitempty"`
 	ApprovalDecision   string    `json:"approval_decision,omitempty"` // allow | deny
@@ -193,11 +199,12 @@ func TurnStartedEvent(sessionID, provider, model string, messageCount int) HostE
 }
 
 // TurnEndedEvent builds a turn.end event with token counts (no content).
-// cachedTokens is the provider-reported cache-read count for the turn; zero
-// is omitted on the wire via the field's omitempty tag.
-func TurnEndedEvent(sessionID string, d time.Duration, promptTokens, completionTokens, cachedTokens int, status string) HostEvent {
+// cachedTokens is the provider-reported cache-read count for the turn, and
+// costUSD is the turn's accumulated per-request cost delta; zero values are
+// omitted on the wire via the fields' omitempty tags.
+func TurnEndedEvent(sessionID string, d time.Duration, promptTokens, completionTokens, cachedTokens int, costUSD float64, status string) HostEvent {
 	return HostEvent{Kind: HostEventTurnEnd, SessionID: sessionID, DurationMS: d.Milliseconds(),
-		PromptTokens: promptTokens, CompletionTokens: completionTokens, CachedTokens: cachedTokens, Status: status}
+		PromptTokens: promptTokens, CompletionTokens: completionTokens, CachedTokens: cachedTokens, CostUSD: costUSD, Status: status}
 }
 
 // ApprovalEvent builds an approval event: decision + tool name only,

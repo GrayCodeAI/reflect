@@ -74,13 +74,15 @@ func updateResolvedRoute(provider, model string, route *types.ResolvedRoute) (st
 // recordStreamUsage updates session billing/context counters and notifies the TUI.
 // Provider and model are the concrete route selected by Relay, not merely the
 // user's preference, so fallback usage is attributed to the transport that ran.
-func (s *Session) recordStreamUsage(ch chan<- StreamEvent, providerUsage *types.RelayUsage, provider, model, taskType string, apiStart time.Time, estimated bool) {
+// It returns this request's cost delta (0 for nil/empty usage or unpriced
+// models) so the caller can attribute spend to the enclosing turn span.
+func (s *Session) recordStreamUsage(ch chan<- StreamEvent, providerUsage *types.RelayUsage, provider, model, taskType string, apiStart time.Time, estimated bool) float64 {
 	if providerUsage == nil {
-		return
+		return 0
 	}
 	prompt, completion := providerUsage.PromptTokens, providerUsage.CompletionTokens
 	if prompt <= 0 && completion <= 0 && providerUsage.CacheReadTokens <= 0 && providerUsage.CacheCreationTokens <= 0 {
-		return
+		return 0
 	}
 	provider = strings.TrimSpace(provider)
 	model = strings.TrimSpace(model)
@@ -179,6 +181,7 @@ func (s *Session) recordStreamUsage(ch chan<- StreamEvent, providerUsage *types.
 			}
 		}
 	}
+	return requestCost
 }
 
 func estimateStreamCompletionTokens(text string, toolCalls []types.ToolCall) int {

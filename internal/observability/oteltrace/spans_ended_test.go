@@ -100,6 +100,7 @@ func TestOtelTurnEndedEventCarriesSessionID(t *testing.T) {
 	span.SetTag("prompt_tokens", "123")
 	span.SetTag("completion_tokens", "45")
 	span.SetTag("cached_tokens", "17")
+	span.SetTag("cost_usd", "0.0123")
 	EndSpanWithError(span, nil)
 
 	_, span2 := StartAgentLoopSpan(context.Background(), tr, "sess-42", "anthropic", "model-x", 4)
@@ -123,6 +124,9 @@ func TestOtelTurnEndedEventCarriesSessionID(t *testing.T) {
 	if okEnd.Status != "ok" || okEnd.PromptTokens != 123 || okEnd.CompletionTokens != 45 || okEnd.CachedTokens != 17 {
 		t.Fatalf("ok turn.end = %+v, want ok with 123/45 tokens and 17 cached tokens", okEnd)
 	}
+	if okEnd.CostUSD != 0.0123 {
+		t.Fatalf("ok turn.end cost_usd = %v, want 0.0123 from the cost_usd span tag", okEnd.CostUSD)
+	}
 	if okEnd.DurationMS < 10 {
 		t.Fatalf("ok turn.end duration_ms = %d, want >= 10 (backdated 15ms)", okEnd.DurationMS)
 	}
@@ -133,9 +137,44 @@ func TestOtelTurnEndedEventCarriesSessionID(t *testing.T) {
 	if timeoutEnd.CachedTokens != 0 {
 		t.Fatalf("timeout turn.end cached_tokens = %d, want 0 when no cached tag was set (%+v)", timeoutEnd.CachedTokens, timeoutEnd)
 	}
+	if timeoutEnd.CostUSD != 0 {
+		t.Fatalf("timeout turn.end cost_usd = %v, want 0 when no cost tag was set (%+v)", timeoutEnd.CostUSD, timeoutEnd)
+	}
+	// The deleted TurnID field must not reappear on the wire.
+	if strings.Contains(buf.String(), "turn_id") {
+		t.Fatalf("host-event JSON still carries turn_id after field deletion:\n%s", buf.String())
+	}
+	if strings.Contains(buf.String(), `"cost_usd":0}`) || strings.Contains(buf.String(), `"cost_usd":0,`) {
+		t.Fatalf("zero cost_usd leaked onto the wire instead of being omitted:\n%s", buf.String())
+	}
 	if events[0].Provider != "anthropic" || events[0].Model != "model-x" || events[0].MessageCount != 3 {
 		t.Fatalf("turn.start = %+v, want provider/model/message-count preserved", events[0])
 	}
+}
+
+// TestOtelAtofTagRejectsInvalid: cost_usd tag parsing is fail-closed —
+// absent, unparsable, negative, NaN, and infinite values all read as 0
+// (and stay off the wire via omitempty).
+func TestOtelAtofTagRejectsInvalid(t *testing.T) {
+	tr := NewTracer()
+	_, span := tr.StartSpan(context.Background(), "agent_loop")
+	cases := map[string]float64{
+		"":     0,
+		"abc":  0,
+		"-1":   0,
+		"NaN":  0,
+		"+Inf": 0,
+		"0":    0,
+		"0.5":  0.5,
+		"2":    2,
+	}
+	for raw, want := range cases {
+		span.SetTag("cost_usd", raw)
+		if got := atofTag(span, "cost_usd"); got != want {
+			t.Fatalf("atofTag(cost_usd=%q) = %v, want %v", raw, got, want)
+		}
+	}
+	span.Finish()
 }
 
 // TestOtelEndedEventsDisabledEmitterNoop: with the default Noop emitter,

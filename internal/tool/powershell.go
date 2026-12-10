@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // PowerShellTool executes PowerShell commands (Windows/cross-platform pwsh).
@@ -121,13 +123,22 @@ func (PowerShellTool) Execute(ctx context.Context, input json.RawMessage) (strin
 		return "", fmt.Errorf("powershell error: %w", err)
 	}
 
-	const maxOutput = 200_000
-	if len(result) > maxOutput {
-		half := maxOutput / 2
-		result = result[:half] + "\n...(output truncated)...\n" + result[len(result)-half:]
-	}
+	return strings.TrimRight(truncatePowerShellOutput(result, 200_000), "\n"), nil
+}
 
-	return strings.TrimRight(result, "\n"), nil
+// truncatePowerShellOutput keeps the first half and last half of result
+// (up to maxOutput bytes total) joined by a truncation marker. Both cuts
+// snap to UTF-8 rune boundaries: the head cut backs off a partial rune,
+// and the tail window snaps forward past any continuation bytes so the
+// kept tail starts at a complete rune.
+func truncatePowerShellOutput(result string, maxOutput int) string {
+	if len(result) <= maxOutput {
+		return result
+	}
+	half := maxOutput / 2
+	head := toolsafety.TruncateToUTF8Boundary(result, half)
+	tail := toolsafety.TruncateTailToUTF8Boundary(result, half)
+	return head + "\n...(output truncated)...\n" + tail
 }
 
 func findPowerShell() string {

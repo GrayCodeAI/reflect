@@ -8,6 +8,7 @@ import (
 	"time"
 
 	agentcontracts "github.com/GrayCodeAI/reflect/internal/contracts/agent"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 const (
@@ -184,7 +185,7 @@ func agentEnvelope(status, output string) string {
 func agentEnvelopeWithID(id, status, output string) string {
 	summary := output
 	if len(summary) > 200 {
-		summary = summary[:200]
+		summary = toolsafety.TruncateToUTF8Boundary(summary, 200)
 	}
 	env := struct {
 		Agent      string `json:"agent"`

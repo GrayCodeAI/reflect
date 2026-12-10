@@ -28,6 +28,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/securitylog"
 	"github.com/GrayCodeAI/reflect/internal/terminal"
 	"github.com/GrayCodeAI/reflect/internal/tool"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
@@ -1116,6 +1117,9 @@ func (s *ToolService) NormalizeOutput(output, canonicalTool, toolID string, cont
 // boundary instead of a raw byte cut, so JSON-ish results keep whole lines
 // (or whole array elements) rather than being chopped mid-object (Phase 3).
 func truncateOutputStructurally(output string, maxChars int) string {
+	if len(output) <= maxChars {
+		return output
+	}
 	trimmed := strings.TrimLeft(output, " \t\r\n")
 	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
 		// Pretty-printed: prefer the last newline before the cap.
@@ -1128,14 +1132,18 @@ func truncateOutputStructurally(output string, maxChars int) string {
 		if cut := lastTopLevelComma(output, maxChars); cut > 0 {
 			return appendElisionMarker(output[:cut+1], output[cut+1:])
 		}
-		// No safe splice: fall back to the byte cap.
-		return appendElisionMarker(output[:maxChars], output[maxChars:])
+		// No safe splice: fall back to the byte cap, snapped to a rune
+		// boundary so the kept prefix and the dropped remainder both
+		// stay valid UTF-8.
+		kept := toolsafety.TruncateToUTF8Boundary(output, maxChars)
+		return appendElisionMarker(kept, output[len(kept):])
 	}
 	// Plain text: cut at the last line boundary to keep whole lines.
 	if cut := strings.LastIndex(output[:maxChars], "\n"); cut > 0 {
 		return appendElisionMarker(output[:cut], output[cut:])
 	}
-	return appendElisionMarker(output[:maxChars], output[maxChars:])
+	kept := toolsafety.TruncateToUTF8Boundary(output, maxChars)
+	return appendElisionMarker(kept, output[len(kept):])
 }
 
 // lastTopLevelComma returns the index of the last comma at bracket depth 1
@@ -1196,7 +1204,7 @@ func (s *ToolService) PostProcess(ctx context.Context, result toolExecResult, tu
 		}
 		contentSummary := output
 		if len(contentSummary) > 200 {
-			contentSummary = contentSummary[:200]
+			contentSummary = toolsafety.TruncateToUTF8Boundary(contentSummary, 200)
 		}
 		life.Beliefs().Record("file_purpose", subject, contentSummary, turn)
 	}

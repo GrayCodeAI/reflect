@@ -3,6 +3,7 @@ package oteltrace
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -90,7 +91,7 @@ func emitEndedSpanEvent(span *Span, err error) {
 		EmitHostEvent(ToolEndedEvent(toolName, span.Tags["tool.id"], span.Duration(), status, errorKind))
 	case span.Name == "agent_loop":
 		EmitHostEvent(TurnEndedEvent(span.Tags["session.id"], span.Duration(),
-			atoiTag(span, "prompt_tokens"), atoiTag(span, "completion_tokens"), atoiTag(span, "cached_tokens"), status))
+			atoiTag(span, "prompt_tokens"), atoiTag(span, "completion_tokens"), atoiTag(span, "cached_tokens"), atofTag(span, "cost_usd"), status))
 	}
 }
 
@@ -118,6 +119,16 @@ func spanHostStatus(span *Span, err error) (status, errorKind string) {
 func atoiTag(span *Span, key string) int {
 	n, err := strconv.Atoi(span.Tags[key])
 	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// atofTag parses a float span tag, returning 0 when absent/invalid,
+// negative, NaN, or infinite.
+func atofTag(span *Span, key string) float64 {
+	n, err := strconv.ParseFloat(span.Tags[key], 64)
+	if err != nil || n < 0 || math.IsNaN(n) || math.IsInf(n, 0) {
 		return 0
 	}
 	return n
