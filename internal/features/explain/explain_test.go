@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 type fakeRunner struct {
@@ -54,5 +55,26 @@ func TestExplainFallsBackWhenCommitDetailsFail(t *testing.T) {
 	got, err := ExplainWithRunner(context.Background(), runner, "file.go", 4)
 	if err != nil || got != "Commit: 0123456 (details unavailable)" {
 		t.Fatalf("Explain fallback = %q, %v", got, err)
+	}
+}
+
+// The 2000-byte diff cut must not tear a multi-byte rune straddling it.
+func TestExplainDiffCutStaysValidUTF8(t *testing.T) {
+	// 1999 ASCII bytes + a 4-byte astral rune: byte 2000 is its first byte.
+	diff := strings.Repeat("a", 1999) + "\U0001F680" + strings.Repeat("b", 100)
+	runner := fakeRunner{outputs: map[string][]byte{
+		"git blame -L 4,4 --porcelain file.go":                                          []byte("0123456789abcdef0123456789abcdef01234567 1 1 1\n"),
+		"git log -1 --format=%h %s (%an, %ar) 0123456789abcdef0123456789abcdef01234567": []byte("abc123 add feature (author, 1 day ago)\n"),
+		"git log -1 --format= -p -- file.go 0123456789abcdef0123456789abcdef01234567":   []byte(diff),
+	}}
+	got, err := ExplainWithRunner(context.Background(), runner, "file.go", 4)
+	if err != nil {
+		t.Fatalf("Explain: %v", err)
+	}
+	if !utf8.ValidString(got) {
+		t.Fatalf("explain output is not valid UTF-8: %q", got[:80])
+	}
+	if !strings.Contains(got, "... (truncated)") {
+		t.Fatalf("expected truncation marker, got tail: %q", got[len(got)-40:])
 	}
 }

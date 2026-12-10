@@ -152,7 +152,7 @@ setting; the unified key is rendered down to it.
 | `gateway.base_url`                   | `RELAY_BASE_URL` (reflect→relay link)   |
 | `gateway.api_key_env`                | `RELAY_API_KEY`                      |
 | `gateway.allow_insecure_public_api`  | `RELAY_ALLOW_INSECURE_PUBLIC_API`    |
-| `gateway.deployment_routing`         | `RELAY_DEPLOYMENT_ROUTING` (also `REFLECT_DEPLOYMENT_ROUTING`) |
+| `gateway.deployment_routing`         | `RELAY_DEPLOYMENT_ROUTING` (relay); reflect: `deployment_routing` in global `settings.json` (no `REFLECT_DEPLOYMENT_ROUTING` env) |
 | `gateway.model_catalog.path_env`     | `RELAY_MODEL_CATALOG_PATH`           |
 | `gateway.model_catalog.url_env`      | `RELAY_MODEL_CATALOG_URL`            |
 | `gateway.model_catalog.refresh`      | `RELAY_MODEL_CATALOG_REFRESH` / `REFLECT_AUTO_REFRESH_CATALOG` / `REFLECT_CATALOG_REFRESH_ALWAYS` |

@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
@@ -129,5 +131,16 @@ func TestAgentGridRender(t *testing.T) {
 	rendered := grid.Render()
 	if rendered == "" {
 		t.Error("Render should not return empty string")
+	}
+}
+
+// The pane task cut must not tear a multi-byte rune straddling it.
+func TestAgentPaneTaskAstralCutStaysValidUTF8(t *testing.T) {
+	// Width 20: cut at width-9=11 lands inside the astral rune at
+	// bytes 10-13.
+	task := strings.Repeat("a", 10) + "\U0001F680" + strings.Repeat("b", 20)
+	pane := NewAgentPane("1", task, 20, 10)
+	if rendered := pane.Render(); !utf8.ValidString(rendered) {
+		t.Fatalf("rendered pane is not valid UTF-8: %q", rendered)
 	}
 }

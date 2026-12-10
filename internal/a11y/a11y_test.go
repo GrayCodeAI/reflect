@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // fixture builds a flat node list the way CDP returns it.
@@ -132,5 +133,13 @@ func TestRawJSONRetainedByteExact(t *testing.T) {
 	}
 	if snap.RawJSON != raw {
 		t.Fatal("raw payload altered")
+	}
+}
+
+// The 120-byte one-line cut must not tear a multi-byte rune.
+func TestOneLineAstralCutStaysValidUTF8(t *testing.T) {
+	got := oneLine(strings.Repeat("a", 119) + "\U0001F680" + strings.Repeat("b", 30))
+	if !utf8.ValidString(got) {
+		t.Fatalf("oneLine result is not valid UTF-8: %q", got)
 	}
 }

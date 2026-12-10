@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestNewEnvManager(t *testing.T) {
@@ -525,6 +526,23 @@ func TestSourceNameFromPath(t *testing.T) {
 		if result != tc.expected {
 			t.Errorf("sourceNameFromPath(%q) = %q, want %q", tc.path, result, tc.expected)
 		}
+	}
+}
+
+// The mask head/tail cuts must not tear a multi-byte rune.
+func TestMaskValueAstralCutStaysValidUTF8(t *testing.T) {
+	// 8 bytes total (short branch): the 2-byte head cut lands inside
+	// the astral rune; the 2-byte tail is ASCII.
+	got := maskValue("\U0001F680" + "abcd")
+	if !utf8.ValidString(got) {
+		t.Fatalf("masked value is not valid UTF-8: %q", got)
+	}
+	// Long branch with the rune straddling the prefix cut: prefixLen is
+	// min(6, len/3); 5 a-bytes + rune puts the cut at byte 6 (first byte
+	// is 'a' at 0..4, rune at 5..8) — head cut at 6 tears it.
+	long := maskValue(strings.Repeat("a", 5) + "\U0001F680" + strings.Repeat("b", 12))
+	if !utf8.ValidString(long) {
+		t.Fatalf("masked long value is not valid UTF-8: %q", long)
 	}
 }
 

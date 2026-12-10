@@ -7,6 +7,7 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/provider/gateway"
 	"github.com/GrayCodeAI/reflect/internal/theme"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // PersistAPIKey saves a provider API key via relay (OS secret store).
@@ -172,7 +173,7 @@ func maskCredentialSecret(secret string) string {
 	}
 	// Show only the last 4 characters; a fixed bullet count hides both the
 	// provider-identifying prefix and the secret's true length.
-	return strings.Repeat("•", 8) + secret[len(secret)-4:]
+	return strings.Repeat("•", 8) + toolsafety.TruncateTailToUTF8Boundary(secret, 4)
 }
 
 // CredentialInferenceForProvider returns save metadata for a gateway chosen in /config.

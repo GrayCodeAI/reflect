@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 	"github.com/GrayCodeAI/reflect/internal/usage"
 	"github.com/spf13/cobra"
 )
@@ -83,7 +84,7 @@ func runUsage(cmd *cobra.Command, _ []string) error {
 
 func truncateModel(m string) string {
 	if len(m) > 28 {
-		return m[:27] + "…"
+		return toolsafety.TruncateToUTF8Boundary(m, 27) + "…"
 	}
 	return m
 }

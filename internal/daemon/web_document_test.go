@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/GrayCodeAI/reflect/internal/harness/document"
 )
@@ -246,6 +247,25 @@ func TestDocumentPreviewLimits(t *testing.T) {
 	rows, err := p.sheet(t.Context(), a, "sheet.xml", nil, &remaining)
 	if err != nil || !p.Truncated || len(rows) != previewRows || len(rows[0]) != 1 || rows[0][0] != "one" {
 		t.Fatal("row/column bounds", err)
+	}
+}
+
+// The preview budget cut must not tear a multi-byte rune straddling it.
+func TestDocumentPreviewTakeAstralCutStaysValidUTF8(t *testing.T) {
+	p := documentPreview{}
+	remaining := 10
+	got := p.take(strings.Repeat("a", 9)+"\U0001F680"+strings.Repeat("b", 20), &remaining)
+	if !utf8.ValidString(got) {
+		t.Fatalf("take result is not valid UTF-8: %q", got)
+	}
+	if !p.Truncated {
+		t.Fatal("expected Truncated")
+	}
+	if len(got) > 10 {
+		t.Fatalf("take result exceeds the budget: %d bytes", len(got))
+	}
+	if remaining != 10-len(got) {
+		t.Fatalf("remaining = %d, want %d", remaining, 10-len(got))
 	}
 }
 

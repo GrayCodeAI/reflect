@@ -3,6 +3,7 @@ package eval
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
@@ -266,6 +267,25 @@ func TestGenerateTestTemplate(t *testing.T) {
 	}
 	if !strings.Contains(template, "// TODO: implement") {
 		t.Error("template missing TODO placeholder")
+	}
+}
+
+// The 37-byte path-tail cut in the report must not tear a multi-byte
+// rune straddling the window start.
+func TestFormatReportAstralPathTailStaysValidUTF8(t *testing.T) {
+	// 10 a-bytes + astral rune + 35 b-bytes = 49 bytes; the 37-byte tail
+	// window starts at byte 12, inside the rune.
+	path := strings.Repeat("a", 10) + "\U0001F680" + strings.Repeat("b", 35)
+	report := &CoverageReport{
+		TotalLines: 10, CoveredLines: 5, Percentage: 50,
+		Files: []FileCoverage{{Path: path, TotalLines: 10, CoveredLines: 5, Percentage: 50}},
+	}
+	out := FormatReport(report)
+	if !utf8.ValidString(out) {
+		t.Fatalf("report is not valid UTF-8:\n%q", out)
+	}
+	if !strings.Contains(out, "...") {
+		t.Fatalf("expected elided path in report:\n%s", out)
 	}
 }
 

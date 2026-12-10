@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestNewSemanticSearchIndex(t *testing.T) {
@@ -632,5 +633,21 @@ func Subtract(a, b float64) float64 {
 	topPath := hits[0].Document.Path
 	if !strings.Contains(topPath, "errors.go") {
 		t.Errorf("expected errors.go in top result, got %s", topPath)
+	}
+}
+
+// The snippet cuts (fallback and scored paths share the helper) must
+// not tear a multi-byte rune straddling maxLen.
+func TestExtractSnippetAstralCutStaysValidUTF8(t *testing.T) {
+	content := strings.Repeat("a", 9) + "\U0001F680" + strings.Repeat("b", 30)
+	got := ExtractSnippet(&Document{Content: content}, nil, 10)
+	if !utf8.ValidString(got) {
+		t.Fatalf("snippet is not valid UTF-8: %q", got)
+	}
+	// Scored path: the query hits the astral-bearing line.
+	content = strings.Repeat("a", 9) + "\U0001F680 needle " + strings.Repeat("b", 30)
+	got = ExtractSnippet(&Document{Content: content}, []string{"needle"}, 10)
+	if !utf8.ValidString(got) {
+		t.Fatalf("scored snippet is not valid UTF-8: %q", got)
 	}
 }

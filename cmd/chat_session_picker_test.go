@@ -5,8 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/sessionquery"
@@ -150,5 +152,20 @@ func TestSessionPickerFilterRealFTSIndex(t *testing.T) {
 	m.applySessionPickerFilter()
 	if got := pickerEntryIDs(m.sessionPickerFiltered); len(got) != 1 || got[0] != "session-realfts" {
 		t.Fatalf("filtered = %v, want [session-realfts] via real FTS index", got)
+	}
+}
+
+// The 17-byte CWD tail cut must not tear a multi-byte rune straddling
+// the window start.
+func TestFormatSessionEntryAstralCWDStaysValidUTF8(t *testing.T) {
+	// 28 bytes total; the 17-byte tail window starts at byte 11, inside
+	// the astral rune at bytes 10-13.
+	cwd := strings.Repeat("a", 10) + "\U0001F680" + strings.Repeat("b", 14)
+	out := formatSessionEntry(session.Entry{ID: "sid", Preview: "hi", CWD: cwd}, "", 80)
+	if !utf8.ValidString(out) {
+		t.Fatalf("entry line is not valid UTF-8: %q", out)
+	}
+	if !strings.Contains(out, "...") {
+		t.Fatalf("expected elided cwd in entry line: %q", out)
 	}
 }

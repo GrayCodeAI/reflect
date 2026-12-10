@@ -71,6 +71,30 @@ func TestMergeSettings_AutoAllowOverride(t *testing.T) {
 	}
 }
 
+// Pins the shape documented in docs/user-guide/05-configuration.md:
+// mcp_servers is an array of server objects (each with name), not an
+// object keyed by name — the map form fails to unmarshal, which is how
+// the loader's parse warning drops the whole file's servers.
+func TestSettingsMCPArrayFormLoadsAndMapFormFails(t *testing.T) {
+	arrayForm := `{"mcp_servers":[{"name":"github","command":"npx","args":["-y","@modelcontextprotocol/server-github"],"env":{"GITHUB_PERSONAL_ACCESS_TOKEN":"ghp_xxx"}}]}`
+	var s Settings
+	if err := json.Unmarshal([]byte(arrayForm), &s); err != nil {
+		t.Fatalf("array form should load: %v", err)
+	}
+	if len(s.MCPServers) != 1 || s.MCPServers[0].Name != "github" {
+		t.Fatalf("array form servers = %+v", s.MCPServers)
+	}
+	if got := s.MCPServers[0].Env["GITHUB_PERSONAL_ACCESS_TOKEN"]; got != "ghp_xxx" {
+		t.Fatalf("env entry = %q", got)
+	}
+
+	mapForm := `{"mcp_servers":{"github":{"command":"npx"}}}`
+	var bad Settings
+	if err := json.Unmarshal([]byte(mapForm), &bad); err == nil {
+		t.Fatalf("map form should fail to unmarshal, got servers=%+v", bad.MCPServers)
+	}
+}
+
 func TestMergeSettings_MCPServersOverride(t *testing.T) {
 	t.Parallel()
 	base := Settings{}

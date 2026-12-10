@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // Plan represents a structured development plan.
@@ -264,7 +265,7 @@ func sanitizeFilename(title string) string {
 
 	// Limit length
 	if len(name) > 100 {
-		name = name[:100]
+		name = toolsafety.TruncateToUTF8Boundary(name, 100)
 	}
 
 	return name

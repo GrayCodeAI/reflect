@@ -10,8 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
 
@@ -475,11 +475,7 @@ func FormatReport(report *CoverageReport) string {
 		for _, fc := range report.Files {
 			path := fc.Path
 			if len(path) > 40 {
-				tail := path[len(path)-37:]
-				for len(tail) > 0 && !utf8.ValidString(tail) {
-					tail = tail[1:]
-				}
-				path = "..." + tail
+				path = "..." + toolsafety.TruncateTailToUTF8Boundary(path, 37)
 			}
 
 			bar := renderBar(fc.Percentage, 20)

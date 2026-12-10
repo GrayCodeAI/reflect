@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // SetupHookRelPath is the worktree setup hook (P1-6/G16), modelled on
@@ -152,7 +154,7 @@ func RunWorktreeSetupHook(ctx context.Context, sourceRoot, worktreePath string, 
 		out += execRes.Stderr
 	}
 	if len(out) > 8192 {
-		out = out[len(out)-8192:]
+		out = toolsafety.TruncateTailToUTF8Boundary(out, 8192)
 	}
 	res.Output = strings.TrimSpace(out)
 	switch {
