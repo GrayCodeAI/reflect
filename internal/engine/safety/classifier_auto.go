@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"regexp"
 	"strings"
@@ -480,6 +481,30 @@ func (pe *PermissionEngine) ClassifierAuditRecent(n int) []ClassifierAuditEntry 
 	return pe.classifierAudit.Recent(n)
 }
 
+// ClassifierDecisionHookFunc receives every classifier-stage audit
+// entry beside the in-memory ring (see classifierDecision). It mirrors
+// ApprovalHook: hosts install it to persist decisions (the engine
+// package forwards to the tamper-evident security log). Entries carry
+// the SHA-256 args hash only — raw arguments never reach the hook. The
+// hook must be fail-open; a panic is recovered in notifyClassifierDecision
+// so a broken sink can never change a permission decision.
+type ClassifierDecisionHookFunc func(entry ClassifierAuditEntry)
+
+// notifyClassifierDecision invokes OnClassifierDecision (when set) with
+// panic recovery: persistence is observability, never a decision input.
+func (pe *PermissionEngine) notifyClassifierDecision(entry ClassifierAuditEntry) {
+	hook := pe.OnClassifierDecision
+	if hook == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Warn("classifier decision hook panicked; decision unaffected", "panic", r)
+		}
+	}()
+	hook(entry)
+}
+
 // classifierDecision is the auto stage. Returns handled=false to fall
 // through to the existing prompt path (disabled, preview evaluation,
 // interactive seam-unavailable, or loop-guard surface). Fail-closed: every
@@ -494,12 +519,14 @@ func (pe *PermissionEngine) classifierDecision(ctx context.Context, tc ToolCallI
 	argsHash := ClassifierArgsHash(tc.Name, tc.Args)
 	unattended := pe.isClassifierUnattended(ctx)
 	audit := func(verdict, modelID string, latency time.Duration, reason DecisionReason) {
-		if pe.classifierAudit != nil {
-			pe.classifierAudit.record(ClassifierAuditEntry{
-				Tool: tc.Name, ArgsHash: argsHash, Verdict: verdict,
-				ModelID: modelID, Latency: latency, Reason: reason,
-			})
+		entry := ClassifierAuditEntry{
+			Time: time.Now(), Tool: tc.Name, ArgsHash: argsHash, Verdict: verdict,
+			ModelID: modelID, Latency: latency, Reason: reason,
 		}
+		if pe.classifierAudit != nil {
+			pe.classifierAudit.record(entry)
+		}
+		pe.notifyClassifierDecision(entry)
 	}
 	// Dangerous patterns need an explicit config allowlist entry; the
 	// classifier alone can never approve them. Do not spend a model call.

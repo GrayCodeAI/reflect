@@ -216,8 +216,18 @@ func sourceRank(s RuleSource) int {
 	}
 }
 
-// Grants converts to the legacy Grant slice for compatibility.
+// Grants converts the rules active at time.Now() to the legacy Grant
+// slice. Expired rules are excluded (the same Active predicate Check
+// applies), so the result matches what the decision path consults now.
 func (r *RememberedRules) Grants() []Grant {
+	return r.GrantsAt(time.Now())
+}
+
+// GrantsAt converts the rules active at now to the legacy Grant slice,
+// carrying each rule's Expires and Scope into the Grant. Exact rules
+// with an empty Pattern report their Identity as the Pattern (the
+// literal identity Check matches against).
+func (r *RememberedRules) GrantsAt(now time.Time) []Grant {
 	if r == nil {
 		return nil
 	}
@@ -225,18 +235,27 @@ func (r *RememberedRules) Grants() []Grant {
 	defer r.mu.RUnlock()
 	out := make([]Grant, 0, len(r.rules))
 	for _, g := range r.rules {
+		if !g.Active(now) {
+			continue
+		}
 		pattern := g.Pattern
 		if g.Exact && pattern == "" {
 			pattern = g.Identity
 		}
-		out = append(out, Grant{
+		grant := Grant{
 			Tool:    g.Tool,
 			Pattern: pattern,
 			Exact:   g.Exact,
 			Allow:   g.Allow,
 			Source:  g.Source,
+			Scope:   string(g.Scope),
 			Label:   g.Label,
-		})
+		}
+		if !g.Expires.IsZero() {
+			expires := g.Expires
+			grant.Expires = &expires
+		}
+		out = append(out, grant)
 	}
 	return out
 }

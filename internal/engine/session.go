@@ -289,6 +289,11 @@ func newSessionWithServices(host ModelBinding, systemPrompt string, registry *to
 	// provider reads live, so records are keyed once SetPersistID assigns
 	// the durable ID (resume/restore paths included).
 	s.perms.SetPendingApprovalStore(NewFilePendingApprovalStore(""), s.SessionID)
+	// Classifier-audit persistence: forward every classifier-stage
+	// decision to the session security log (hash-only detail; skipped
+	// for eval sessions inside recordClassifierDecision). Installed
+	// here so sub-sessions built through this constructor inherit it.
+	s.perms.SetClassifierAuditSink(s.recordClassifierDecision)
 	// Guardrails (P1-2) default to an empty pass-through chain on the
 	// tool service; hosts register named input/tool/output middleware via
 	// Session.RegisterGuardrail.

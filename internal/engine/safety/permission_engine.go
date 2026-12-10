@@ -148,6 +148,13 @@ type PermissionEngine struct {
 	// Unattended marks cron/CI/daemon/exec contexts set by the host. When
 	// true and the classifier is unavailable, calls deny instead of prompting.
 	Unattended bool
+	// OnClassifierDecision, when non-nil, receives every classifier-stage
+	// audit entry beside the in-memory classifierAudit ring, so hosts can
+	// persist decisions (e.g. to the security log) without the policy core
+	// depending on storage. Nil preserves ring-only behaviour. Decisions
+	// only exist while ClassifierAuto is enabled, so the hook never fires
+	// (and writes nothing) in disabled or preview modes.
+	OnClassifierDecision ClassifierDecisionHookFunc
 	// classifierGuard and classifierAudit are shared across clones like
 	// Metrics/auditLog. Nil on struct-literal engines disables the guard
 	// and audit trail (verdicts stay fail-closed).
@@ -221,8 +228,9 @@ type PolicySnapshot struct {
 	AllowedDirs []string
 	// ClassifierAuto carries the P1-1 scalar policy (enabled flag,
 	// dangerous allowlist, unattended marker) to child sessions. The seam,
-	// loop guard, and audit log are shared services (like Classifier and
-	// Metrics) and travel via clone(), not the snapshot.
+	// loop guard, audit log, and OnClassifierDecision hook are shared
+	// services (like Classifier and Metrics) and travel via clone(), not
+	// the snapshot.
 	ClassifierAuto           bool
 	ClassifierAllowDangerous []string
 	Unattended               bool
@@ -301,6 +309,7 @@ func (pe *PermissionEngine) clone() *PermissionEngine {
 		ClassifierAllowDangerous: append([]string(nil), pe.ClassifierAllowDangerous...),
 		ClassifierTimeout:        pe.ClassifierTimeout,
 		Unattended:               pe.Unattended,
+		OnClassifierDecision:     pe.OnClassifierDecision,
 		classifierGuard:          pe.classifierGuard,
 		classifierAudit:          pe.classifierAudit,
 	}
