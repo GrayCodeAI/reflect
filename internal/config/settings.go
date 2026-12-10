@@ -77,6 +77,16 @@ type Settings struct {
 	PaginatorLines          int                  `json:"paginator_lines,omitempty"`          // scrollback buffer lines (0 = unlimited)
 	Sandbox                 string               `json:"sandbox,omitempty"`                  // off | docker — isolated tool execution (Mirror-style)
 	PaginatorShowLineNums   *bool                `json:"paginator_show_line_nums,omitempty"` // show line numbers in scrollback
+
+	// ClassifierAuto enables the env-gated classifier auto-approve stage
+	// (P1-1). Default false. Host wiring additionally requires
+	// REFLECT_CLASSIFIER_AUTO=1; either alone leaves the mode disabled.
+	ClassifierAuto bool `json:"classifier_auto,omitempty"`
+	// ClassifierAutoAllowDangerous lists explicit rule specs
+	// (e.g. "Bash(git push --force*)") that dangerous-pattern calls must
+	// match before the classifier may approve them. Empty means the
+	// classifier can never approve a dangerous pattern.
+	ClassifierAutoAllowDangerous []string `json:"classifier_auto_allow_dangerous,omitempty"`
 }
 
 const CurrentPolicySchemaVersion = 1
@@ -274,6 +284,8 @@ func projectSafeSettings(project Settings) Settings {
 	project.AllowedTools = nil
 	project.DisallowedTools = nil
 	project.NeverAllow = nil
+	project.ClassifierAuto = false
+	project.ClassifierAutoAllowDangerous = nil
 	project.MCPServers = nil
 	project.CustomProviders = nil
 	project.DeploymentRouting = nil
@@ -396,6 +408,12 @@ func MergeSettings(base, override Settings) Settings {
 	if override.AutoCompactThresholdPct > 0 {
 		base.AutoCompactThresholdPct = override.AutoCompactThresholdPct
 	}
+	if override.ClassifierAuto {
+		base.ClassifierAuto = true
+	}
+	if len(override.ClassifierAutoAllowDangerous) > 0 {
+		base.ClassifierAutoAllowDangerous = append([]string(nil), override.ClassifierAutoAllowDangerous...)
+	}
 	if override.DeploymentRouting != nil {
 		base.DeploymentRouting = override.DeploymentRouting
 	}
@@ -502,6 +520,13 @@ func SettingValue(s Settings, key string) (string, bool) {
 	case "mcpservers":
 		data, _ := json.Marshal(s.MCPServers)
 		return string(data), true
+	case "classifierauto":
+		if s.ClassifierAuto {
+			return "true", true
+		}
+		return "false", true
+	case "classifierautoallowdangerous":
+		return strings.Join(s.ClassifierAutoAllowDangerous, ", "), true
 	case "deploymentrouting":
 		return DeploymentRoutingLabel(s), true
 	case "glmthinking", "glmthinkingenabled":
@@ -574,6 +599,17 @@ func SetGlobalSetting(key, value string) error {
 			return fmt.Errorf("invalid session_token_limit: %w", err)
 		}
 		s.SessionTokenLimit = n
+	case "classifierauto":
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "1", "true", "yes", "on":
+			s.ClassifierAuto = true
+		case "0", "false", "no", "off":
+			s.ClassifierAuto = false
+		default:
+			return fmt.Errorf("classifier_auto must be true or false")
+		}
+	case "classifierautoallowdangerous":
+		s.ClassifierAutoAllowDangerous = splitSettingList(value)
 	case "deploymentrouting":
 		switch strings.ToLower(strings.TrimSpace(value)) {
 		case "1", "true", "yes", "on":

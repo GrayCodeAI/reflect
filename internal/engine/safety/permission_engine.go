@@ -113,6 +113,30 @@ type PermissionEngine struct {
 	// auditLog is the in-memory ring buffer of recent decisions surfaced via
 	// /autonomy audit. Nil disables the audit trail.
 	auditLog *permissionAuditLog
+	// ClassifierAuto enables the env-gated classifier auto-approve stage
+	// (P1-1). Default false: deterministic classifiers and the prompt path
+	// behave exactly as before. The host sets this only when settings and
+	// REFLECT_CLASSIFIER_AUTO=1 both enable it and wires AutoClassifier.
+	ClassifierAuto bool
+	// AutoClassifier is the Relay-backed seam consulted by the classifier
+	// stage. Nil with ClassifierAuto set degrades to the prompt path
+	// interactively and denies unattended (fail-closed).
+	AutoClassifier AutoClassifier
+	// ClassifierAllowDangerous lists explicit rule specs (Tool(pattern))
+	// that may be classifier-approved despite matching a dangerous pattern.
+	// The classifier alone can never approve a dangerous call.
+	ClassifierAllowDangerous []string
+	// ClassifierTimeout bounds one seam consultation; zero uses
+	// DefaultClassifierTimeout.
+	ClassifierTimeout time.Duration
+	// Unattended marks cron/CI/daemon/exec contexts set by the host. When
+	// true and the classifier is unavailable, calls deny instead of prompting.
+	Unattended bool
+	// classifierGuard and classifierAudit are shared across clones like
+	// Metrics/auditLog. Nil on struct-literal engines disables the guard
+	// and audit trail (verdicts stay fail-closed).
+	classifierGuard *classifierLoopGuard
+	classifierAudit *classifierAuditLog
 }
 
 // DecisionOutcome is the result of evaluating a tool request.
@@ -179,6 +203,13 @@ type PolicySnapshot struct {
 	// a deny rule that autonomy and bypass are forbidden to override.
 	NeverAllow  []string
 	AllowedDirs []string
+	// ClassifierAuto carries the P1-1 scalar policy (enabled flag,
+	// dangerous allowlist, unattended marker) to child sessions. The seam,
+	// loop guard, and audit log are shared services (like Classifier and
+	// Metrics) and travel via clone(), not the snapshot.
+	ClassifierAuto           bool
+	ClassifierAllowDangerous []string
+	Unattended               bool
 }
 
 // Snapshot returns a copy of the engine's request-relevant scalar policy.
@@ -193,6 +224,9 @@ func (pe *PermissionEngine) Snapshot() PolicySnapshot {
 		SpecSlug: pe.SpecSlug, SpecDone: int(pe.specDone), SpecAllowTests: pe.specAllowTests,
 		Phase: pe.Phase, Phases: pe.Phases, Revision: pe.Revision,
 		Rules: rules, ExactRules: pe.ExactRules, NeverAllow: pe.NeverAllow(),
+		ClassifierAuto:           pe.ClassifierAuto,
+		ClassifierAllowDangerous: append([]string(nil), pe.ClassifierAllowDangerous...),
+		Unattended:               pe.Unattended,
 	}
 }
 
@@ -218,30 +252,37 @@ func (pe *PermissionEngine) clone() *PermissionEngine {
 		return nil
 	}
 	return &PermissionEngine{
-		Autonomy:         pe.Autonomy,
-		AutonomyExplicit: pe.AutonomyExplicit,
-		Stage:            pe.Stage,
-		DryRun:           pe.DryRun,
-		SpecSlug:         pe.SpecSlug,
-		specDone:         pe.specDone,
-		Phase:            pe.Phase,
-		Phases:           pe.Phases,
-		Revision:         pe.Revision,
-		Memory:           pe.Memory,
-		ExactRules:       pe.ExactRules,
-		UnifiedGrants:    pe.UnifiedGrants,
-		Rules:            pe.Rules,
-		Profile:          pe.Profile,
-		KnownTools:       pe.KnownTools,
-		UntrustedTools:   pe.UntrustedTools,
-		Governance:       pe.Governance,
-		Classifier:       pe.Classifier,
-		BypassKill:       pe.BypassKill,
-		PromptFn:         pe.PromptFn,
-		Metrics:          pe.Metrics,
-		auditLog:         pe.auditLog,
-		specAllowTests:   pe.specAllowTests,
-		neverAllow:       pe.NeverAllow(),
+		Autonomy:                 pe.Autonomy,
+		AutonomyExplicit:         pe.AutonomyExplicit,
+		Stage:                    pe.Stage,
+		DryRun:                   pe.DryRun,
+		SpecSlug:                 pe.SpecSlug,
+		specDone:                 pe.specDone,
+		Phase:                    pe.Phase,
+		Phases:                   pe.Phases,
+		Revision:                 pe.Revision,
+		Memory:                   pe.Memory,
+		ExactRules:               pe.ExactRules,
+		UnifiedGrants:            pe.UnifiedGrants,
+		Rules:                    pe.Rules,
+		Profile:                  pe.Profile,
+		KnownTools:               pe.KnownTools,
+		UntrustedTools:           pe.UntrustedTools,
+		Governance:               pe.Governance,
+		Classifier:               pe.Classifier,
+		BypassKill:               pe.BypassKill,
+		PromptFn:                 pe.PromptFn,
+		Metrics:                  pe.Metrics,
+		auditLog:                 pe.auditLog,
+		specAllowTests:           pe.specAllowTests,
+		neverAllow:               pe.NeverAllow(),
+		ClassifierAuto:           pe.ClassifierAuto,
+		AutoClassifier:           pe.AutoClassifier,
+		ClassifierAllowDangerous: append([]string(nil), pe.ClassifierAllowDangerous...),
+		ClassifierTimeout:        pe.ClassifierTimeout,
+		Unattended:               pe.Unattended,
+		classifierGuard:          pe.classifierGuard,
+		classifierAudit:          pe.classifierAudit,
 	}
 }
 
@@ -265,6 +306,8 @@ func NewPermissionEngine() *PermissionEngine {
 	}
 	pe.Metrics = metrics.NewPermissionMetrics()
 	pe.auditLog = newPermissionAuditLog(256)
+	pe.classifierGuard = &classifierLoopGuard{}
+	pe.classifierAudit = newClassifierAuditLog(256)
 	pe.Profile = ProfileFromLevel(pe.Autonomy)
 	return pe
 }
@@ -307,6 +350,9 @@ func (pe *PermissionEngine) CheckToolSnapshot(ctx context.Context, tc ToolCallIn
 	clone.Revision = snapshot.Revision
 	clone.Memory = NewPermissionMemoryFromSnapshot(snapshot.Rules)
 	clone.neverAllow = append([]string(nil), snapshot.NeverAllow...)
+	clone.ClassifierAuto = snapshot.ClassifierAuto
+	clone.ClassifierAllowDangerous = append([]string(nil), snapshot.ClassifierAllowDangerous...)
+	clone.Unattended = snapshot.Unattended
 	clone.ExactRules = snapshot.ExactRules
 	// Rebuild UnifiedGrants so it wraps the snapshot's Memory (not the
 	// original engine's live Memory, which may differ from the snapshot).
@@ -414,9 +460,18 @@ func (pe *PermissionEngine) evaluateToolDecision(ctx context.Context, tc ToolCal
 	// closed here too keeps the policy engine authoritative and prevents the
 	// bypass from even appearing to grant destructive commands. Placed before
 	// the rule/auto/autonomy allow paths so nothing can override it.
+	// Sole exception (P1-1): with classifier auto explicitly enabled AND an
+	// explicit classifier_auto_allow_dangerous match, the deny is deferred
+	// to the classifier stage — remember/allow rules and bypass still
+	// cannot shortcut it, and the classifier must also approve.
+	classifierDangerousDeferred := false
 	if toolName == "Bash" || toolName == "PowerShell" {
 		if cmd, ok := tc.Args["command"].(string); ok && (tool.IsDestructiveCommand(cmd) || (toolName == "PowerShell" && tool.IsPowerShellDestructive(cmd))) {
-			return Decision{Outcome: DecisionDeny, Reason: ReasonRuleDenied, Message: "denied: destructive command is blocked even with bypass/autonomy enabled"}
+			if pe.ClassifierAuto && pe.classifierDangerousAllowed(toolName, summary) {
+				classifierDangerousDeferred = true
+			} else {
+				return Decision{Outcome: DecisionDeny, Reason: ReasonRuleDenied, Message: "denied: destructive command is blocked even with bypass/autonomy enabled"}
+			}
 		}
 	}
 
@@ -426,9 +481,14 @@ func (pe *PermissionEngine) evaluateToolDecision(ctx context.Context, tc ToolCal
 	if pe.ExactRules != nil {
 		if decision, found := pe.resolveExactRule(tc.Name, toolName, ToolIdentity(tc.Name, tc.Args), summary); found {
 			if decision == stableid.Allow {
-				return Decision{Outcome: DecisionAllow, Reason: ReasonGrantAllowed, Message: "Permission allowed by persisted exact rule."}
+				if !classifierDangerousDeferred {
+					return Decision{Outcome: DecisionAllow, Reason: ReasonGrantAllowed, Message: "Permission allowed by persisted exact rule."}
+				}
+				// Deferred dangerous: an allow rule alone cannot grant it;
+				// fall through to the classifier stage.
+			} else {
+				return Decision{Outcome: DecisionDeny, Reason: ReasonGrantDenied, Message: "Permission denied by persisted exact rule."}
 			}
-			return Decision{Outcome: DecisionDeny, Reason: ReasonGrantDenied, Message: "Permission denied by persisted exact rule."}
 		}
 	}
 	// Explicit remembered decisions are policy rules. They must be consulted
@@ -438,9 +498,13 @@ func (pe *PermissionEngine) evaluateToolDecision(ctx context.Context, tc ToolCal
 	// separate lookups when UnifiedGrants is not wired.
 	if allowed, found, msg := pe.lookupRememberedRule(tc, toolName, summary); found {
 		if allowed {
-			return Decision{Outcome: DecisionAllow, Reason: ReasonGrantAllowed, Message: msg}
+			if !classifierDangerousDeferred {
+				return Decision{Outcome: DecisionAllow, Reason: ReasonGrantAllowed, Message: msg}
+			}
+			// Deferred dangerous: fall through to the classifier stage.
+		} else {
+			return Decision{Outcome: DecisionDeny, Reason: ReasonGrantDenied, Message: msg}
 		}
-		return Decision{Outcome: DecisionDeny, Reason: ReasonGrantDenied, Message: msg}
 	}
 	// External tools do not get implicit trust from being registered. An
 	// explicit remembered rule above is still honored; otherwise they follow
@@ -492,10 +556,10 @@ func (pe *PermissionEngine) evaluateToolDecision(ctx context.Context, tc ToolCal
 	if profile == nil {
 		profile = ProfileFromLevel(pe.Autonomy)
 	}
-	if !profile.NeedsPermission(tc.Name, isSafe) {
+	if !profile.NeedsPermission(tc.Name, isSafe) && !classifierDangerousDeferred {
 		return Decision{Outcome: DecisionAllow, Reason: ReasonAutonomy}
 	}
-	if pe.BypassKill != nil && pe.BypassKill.IsEnabled() {
+	if pe.BypassKill != nil && pe.BypassKill.IsEnabled() && !classifierDangerousDeferred {
 		// Audit bypass usage so there is a record of every tool call the
 		// kill-switch approved (H6). Note the destructive-command hard-deny
 		// above still applies: bypass cannot grant destructive commands.
@@ -526,6 +590,14 @@ func (pe *PermissionEngine) evaluateToolDecision(ctx context.Context, tc ToolCal
 			pe.Metrics.RecordBypass(scope)
 		}
 		return Decision{Outcome: DecisionAllow, Reason: ReasonBypass, Message: "bypass: permission checks bypassed"}
+	}
+	// Classifier auto-approve stage (P1-1): only for calls the deterministic
+	// classifiers/profile did not already allow, and only on execution
+	// checks (never previews). Falls through to the prompt when disabled,
+	// when the seam is unavailable interactively, or when the loop guard
+	// has tripped interactively.
+	if d, handled := pe.classifierDecision(ctx, tc, summary, pe.classifierDeterministicLabel(toolName, summary, isSafe), classifierDangerousDeferred || pe.isClassifierDangerous(toolName, tc, summary), recordTelemetry); handled {
+		return d
 	}
 	return pe.promptDecision(ctx, tc)
 }

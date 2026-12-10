@@ -510,6 +510,17 @@ func configureSessionStartup(sess *engine.Session, settings reflectconfig.Settin
 		sess.PermSvc().SetAutonomy(safety.AutonomyYOLO)
 	}
 
+	// Classifier auto-approve (P1-1): opt-in only — settings.classifier_auto
+	// AND REFLECT_CLASSIFIER_AUTO=1 must both be set. The seam is the Relay-
+	// backed session classifier; a nil seam leaves the mode disabled so the
+	// deterministic/prompt path is unchanged. Unattended marking happens at
+	// the exec/daemon call sites, which know their context.
+	if settings.ClassifierAuto && safety.ClassifierAutoEnvEnabled(os.Getenv) {
+		if clf := engine.NewSessionAutoClassifier(sess); clf != nil {
+			sess.PermSvc().ConfigureClassifierAuto(clf, settings.ClassifierAutoAllowDangerous, false)
+		}
+	}
+
 	// Per-model thinking preference (Setup → Models Think column), with
 	// provider-specific defaults (e.g. LongCat off).
 	modelID := strings.TrimSpace(sess.Model())
