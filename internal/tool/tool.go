@@ -232,6 +232,28 @@ type CodeSearchResult struct {
 	Score     float64
 }
 
+// HierarchyClaimer gates on-demand instruction-hierarchy delivery against
+// the per-session byte budget (see docs/plans/top20-improve4-batch-d.md).
+// Contract, per candidate file:
+//   - ClaimHierarchyInstruction reserves budget for the candidate and
+//     returns how many of its block bytes (candidateBytes, normally
+//     config.HierarchyBlockBytes) may be delivered now. ok=false (allowed
+//     0) means the file was already delivered this session, another
+//     in-flight call reserved it, or the session budget is exhausted.
+//     allowedBytes must not exceed candidateBytes.
+//   - The caller MUST call SettleHierarchyInstruction exactly once for
+//     every ok=true claim — including when 0 bytes were delivered — with
+//     the formatter-reported delivered bytes for that file. Settlement is
+//     what consumes budget (exactly the delivered bytes, never the
+//     reservation) and decides dedup: fully delivered, or partially
+//     delivered at/above the partial threshold, marks the file delivered
+//     for the session; fewer bytes (including 0, truncated away by the
+//     per-call cap) leaves it claimable by a later call.
+type HierarchyClaimer interface {
+	ClaimHierarchyInstruction(instructionPath string, candidateBytes int) (allowedBytes int, ok bool)
+	SettleHierarchyInstruction(instructionPath string, deliveredBytes int)
+}
+
 // ToolContext carries session-level functions for tools that need them.
 type ToolContext struct {
 	Tasks               func() (*TaskStore, error)
@@ -281,14 +303,15 @@ type ToolContext struct {
 	// unit-test behaviour).
 	PermissionCheck func(ctx context.Context, name string, args map[string]interface{}) (bool, string)
 	// HierarchyClaim, when set, gates on-demand instruction-hierarchy
-	// delivery (P1-3): it returns true the first time a given hierarchy
-	// file is emitted within the session and false afterwards, so scoped
-	// rules / subtree AGENTS.md are injected once per session. The Read,
-	// Grep, Glob, Write, Edit, and MultiEdit result hooks all claim
+	// delivery (P1-3) against the per-session hierarchy byte budget: it
+	// reserves per candidate file and settles on the formatter-reported
+	// delivered bytes, so scoped rules / subtree AGENTS.md are injected
+	// once per session and the session total stays within budget. The
+	// Read, Grep, Glob, Write, Edit, and MultiEdit result hooks all claim
 	// through this one seam (see hierarchy.go). Nil means "always emit"
-	// (direct tool calls, unit tests). Supplied per-session by
-	// engine.ToolService.
-	HierarchyClaim func(instructionPath string) bool
+	// with only the per-call cap (direct tool calls, unit tests).
+	// Supplied per-session by engine.ToolService.
+	HierarchyClaim HierarchyClaimer
 	// BeforeFileMutate, when set, runs immediately before a file-mutating
 	// tool writes a file (P1-4 hunk attribution: the engine wires this to
 	// capture the pre-agent baseline for the shadow patch set). Nil-safe.

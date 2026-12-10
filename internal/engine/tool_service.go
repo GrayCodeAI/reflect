@@ -14,6 +14,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 	"github.com/GrayCodeAI/reflect/internal/guardrail"
 
+	"github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/engine/token"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/planning"
@@ -67,29 +68,115 @@ type ToolService struct {
 	semanticMu  sync.Mutex
 	semanticIdx *repomap.SemanticIndex
 
-	// hierarchyMu guards hierarchySeen, the per-session set of
-	// instruction-hierarchy files already delivered to the model via the
-	// tool-result hierarchy hooks (Read/Grep/Glob/Write/Edit/MultiEdit;
-	// P1-3 + follow-up triggers). ToolService is per-Session, so this
-	// dedups within one session only.
-	hierarchyMu   sync.Mutex
-	hierarchySeen map[string]bool
+	// hierarchyMu guards the session-total hierarchy budget state below:
+	// hierarchySeen (files already delivered), hierarchyReserved
+	// (in-flight reservations from concurrent calls), and the delivered /
+	// reserved byte counters. ToolService is per-Session, so the budget
+	// and dedup span one session only (see
+	// docs/plans/top20-improve4-batch-d.md).
+	hierarchyMu             sync.Mutex
+	hierarchySeen           map[string]bool
+	hierarchyReserved       map[string]hierarchyReservation
+	hierarchyReservedBytes  int
+	hierarchyDeliveredBytes int
+	// hierarchyBudgetBytes is the session budget, resolved lazily from
+	// the environment on first claim (0 = unresolved) so zero-value
+	// ToolServices behave like constructor-built ones.
+	hierarchyBudgetBytes int
 }
 
-// claimHierarchyInstruction reports (and records) whether a hierarchy file
-// should be emitted now: true the first time per ToolService instance.
-func (s *ToolService) claimHierarchyInstruction(instructionPath string) bool {
+// hierarchyReservation is one in-flight ClaimHierarchyInstruction hold:
+// the file's full block size and the bytes allowed against the session
+// budget until settlement.
+type hierarchyReservation struct {
+	candidateBytes int
+	allowedBytes   int
+}
+
+// ClaimHierarchyInstruction reserves session hierarchy budget for one
+// candidate file and reports how many of its block bytes may be delivered
+// now (tool.HierarchyClaimer). It returns ok=false when the file was
+// already delivered this session, another in-flight call holds a
+// reservation for it, or the session budget
+// (config.HierarchySessionBudgetBytesFromEnv, resolved once) is exhausted.
+// A successful claim holds no permanent state: the reservation is
+// converted by SettleHierarchyInstruction, which the caller must invoke
+// exactly once with the formatter-reported delivered bytes.
+func (s *ToolService) ClaimHierarchyInstruction(instructionPath string, candidateBytes int) (int, bool) {
+	if s == nil || candidateBytes <= 0 {
+		return 0, false
+	}
 	s.hierarchyMu.Lock()
 	defer s.hierarchyMu.Unlock()
-	if s.hierarchySeen == nil {
-		s.hierarchySeen = make(map[string]bool)
-	}
 	if s.hierarchySeen[instructionPath] {
-		return false
+		return 0, false
 	}
-	s.hierarchySeen[instructionPath] = true
-	return true
+	if _, inFlight := s.hierarchyReserved[instructionPath]; inFlight {
+		return 0, false
+	}
+	remaining := s.hierarchySessionBudgetLocked() - s.hierarchyDeliveredBytes - s.hierarchyReservedBytes
+	if remaining <= 0 {
+		return 0, false
+	}
+	allowed := candidateBytes
+	if allowed > remaining {
+		allowed = remaining
+	}
+	if s.hierarchyReserved == nil {
+		s.hierarchyReserved = make(map[string]hierarchyReservation)
+	}
+	s.hierarchyReserved[instructionPath] = hierarchyReservation{candidateBytes: candidateBytes, allowedBytes: allowed}
+	s.hierarchyReservedBytes += allowed
+	return allowed, true
 }
+
+// SettleHierarchyInstruction completes a ClaimHierarchyInstruction
+// reservation with the bytes actually delivered for the file: exactly
+// those bytes (never the reservation) are charged to the session total.
+// The file is marked delivered for the session when delivery was full
+// (delivered == candidate) or a partial delivery of at least
+// config.HierarchyPartialClaimThresholdBytes — re-delivering a partial
+// would repeat the same prefix, as the formatter has no resume offset.
+// A shorter partial (including 0 bytes, truncated away by the per-call
+// cap) counts its bytes but leaves the claim alive for a later call.
+// Settling a path with no reservation is a no-op.
+func (s *ToolService) SettleHierarchyInstruction(instructionPath string, deliveredBytes int) {
+	if s == nil {
+		return
+	}
+	s.hierarchyMu.Lock()
+	defer s.hierarchyMu.Unlock()
+	res, ok := s.hierarchyReserved[instructionPath]
+	if !ok {
+		return
+	}
+	delete(s.hierarchyReserved, instructionPath)
+	s.hierarchyReservedBytes -= res.allowedBytes
+	if deliveredBytes < 0 {
+		deliveredBytes = 0
+	}
+	if deliveredBytes > res.allowedBytes {
+		deliveredBytes = res.allowedBytes
+	}
+	s.hierarchyDeliveredBytes += deliveredBytes
+	if deliveredBytes >= res.candidateBytes || deliveredBytes >= config.HierarchyPartialClaimThresholdBytes {
+		if s.hierarchySeen == nil {
+			s.hierarchySeen = make(map[string]bool)
+		}
+		s.hierarchySeen[instructionPath] = true
+	}
+}
+
+// hierarchySessionBudgetLocked resolves the session budget once per
+// ToolService from the environment. Callers must hold hierarchyMu.
+func (s *ToolService) hierarchySessionBudgetLocked() int {
+	if s.hierarchyBudgetBytes <= 0 {
+		s.hierarchyBudgetBytes = config.HierarchySessionBudgetBytesFromEnv()
+	}
+	return s.hierarchyBudgetBytes
+}
+
+var _ tool.HierarchyClaimer = (*ToolService)(nil)
 
 // semanticIndex returns the cached TF-IDF code-search index, building it from
 // the working directory on first use. It is safe for concurrent callers.
@@ -731,7 +818,7 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		AgentSpawnFn:        s.deps.agentSpawn,
 		AskUserFn:           s.deps.askUser,
 		AskUserQuestionFn:   askQuestion,
-		HierarchyClaim:      s.claimHierarchyInstruction,
+		HierarchyClaim:      s,
 		CommitMessageChatFn: commitChat,
 		SpecSlugGet:         func() string { return s.deps.permissions.SpecSlug() },
 		SpecSlugSet:         func(slug string) { s.deps.permissions.SetSpecSlug(slug) },
