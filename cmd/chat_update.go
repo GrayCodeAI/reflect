@@ -491,6 +491,11 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.handleCredentialResponse(msg)
 		}
 
+		// Extension consent prompt active — handle y/n
+		if m.consentReq != nil {
+			return m.handleConsentResponse(msg)
+		}
+
 		// AskUser prompt active — Enter submits answer
 		if m.askReq != nil {
 			if msg.String() == "esc" || msg.String() == "escape" {
@@ -911,6 +916,12 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case credentialPromptTimeoutMsg:
 		return m.handleCredentialTimeout(msg)
+
+	case consentAskMsg:
+		return m.handleConsentAsk(msg)
+
+	case consentPromptTimeoutMsg:
+		return m.handleConsentTimeout(msg)
 
 	case usageUpdateMsg:
 		if msg.usage != nil {

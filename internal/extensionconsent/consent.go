@@ -30,6 +30,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/storage"
@@ -100,9 +101,44 @@ type Request struct {
 // false denies. A nil Prompter means the host has no interactive channel.
 type Prompter func(ctx context.Context, req Request) (bool, error)
 
+// defaultPrompter is the host-installed interactive prompter consulted by
+// Ensure when a Policy carries none. It exists because extension loaders
+// (plugin runtime, file hooks, settings MCP) reach the consent gate without
+// a caller-supplied prompt channel; the interactive TUI host installs one
+// for the lifetime of a chat session and clears it on exit. Headless hosts
+// (exec, print, ACP, daemon) never install one, so the gate stays
+// fail-closed there. The holder indirection lets a nil Prompter be stored
+// and cleared through atomic.Pointer.
+type prompterHolder struct{ p Prompter }
+
+var defaultPrompter atomic.Pointer[prompterHolder]
+
+// SetDefaultPrompter installs (or, with nil, clears) the process-wide
+// prompter used when Policy.Prompter is nil. Only interactive hosts should
+// install one, and only for the duration of the interactive session.
+func SetDefaultPrompter(p Prompter) {
+	if p == nil {
+		defaultPrompter.Store(nil)
+		return
+	}
+	defaultPrompter.Store(&prompterHolder{p: p})
+}
+
+// DefaultPrompter returns the process-wide prompter, or nil when the host
+// has no interactive channel installed.
+func DefaultPrompter() Prompter {
+	h := defaultPrompter.Load()
+	if h == nil {
+		return nil
+	}
+	return h.p
+}
+
 // Policy controls Ensure.
 type Policy struct {
-	// Prompter, when non-nil, is consulted for new/changed sets.
+	// Prompter, when non-nil, is consulted for changed sets (and for new
+	// sets without BaselineNew). When nil, the process-wide default
+	// prompter (see SetDefaultPrompter) is consulted instead.
 	Prompter Prompter
 	// BaselineNew records a first-seen capability set without prompting.
 	// Callers pass this only for extensions already consented through an
@@ -249,11 +285,13 @@ func (s *Store) List() (map[string]Record, error) {
 // Ensure gates loading extension id with the given capabilities:
 //
 //   - approved (hash match): allow.
-//   - changed/new with a Prompter: ask; allow persists the new hash, deny
+//   - new with BaselineNew: persist baseline and allow (migration path for
+//     extensions consented before this store existed). This never prompts:
+//     a first-seen baseline is not a capability change.
+//   - changed/new (without BaselineNew) with a Prompter (policy-supplied or
+//     the process-wide default): ask; allow persists the new hash, deny
 //     returns ErrConsentDenied (stored hash unchanged).
 //   - changed/new with ModeAllowNew: persist and allow (policy opt-in).
-//   - new with BaselineNew: persist baseline and allow (migration path for
-//     extensions consented before this store existed).
 //   - otherwise: fail closed with ErrConsentRequired.
 //
 // ModeOff (env or policy) skips checks without writing.
@@ -272,8 +310,15 @@ func (s *Store) Ensure(ctx context.Context, id string, capabilities []string, po
 	if status == StatusApproved {
 		return nil
 	}
-	if policy.Prompter != nil {
-		ok, perr := policy.Prompter(ctx, Request{
+	if status == StatusNew && policy.BaselineNew {
+		return s.Approve(id, capabilities)
+	}
+	prompter := policy.Prompter
+	if prompter == nil {
+		prompter = DefaultPrompter()
+	}
+	if prompter != nil {
+		ok, perr := prompter(ctx, Request{
 			ID:           id,
 			Capabilities: append([]string(nil), capabilities...),
 			CurrentHash:  current,
@@ -289,9 +334,6 @@ func (s *Store) Ensure(ctx context.Context, id string, capabilities []string, po
 		return s.Approve(id, capabilities)
 	}
 	if mode == ModeAllowNew {
-		return s.Approve(id, capabilities)
-	}
-	if status == StatusNew && policy.BaselineNew {
 		return s.Approve(id, capabilities)
 	}
 	slog.Warn("extension load blocked pending consent", "extension", id, "status", string(status),

@@ -19,7 +19,7 @@ import (
 const maxPendingPrompts = 32
 
 func (m chatModel) hasActiveInteractivePrompt() bool {
-	return m.permReq != nil || m.approvalReq != nil || m.askReq != nil || m.credentialReq != nil
+	return m.permReq != nil || m.approvalReq != nil || m.askReq != nil || m.credentialReq != nil || m.consentReq != nil
 }
 
 // Prompt handlers own the UI side of interactive tool approvals. The safety
@@ -71,6 +71,18 @@ func resolveCredentialResponse(req *credentialAskMsg, response tool.CredentialRe
 	}
 	select {
 	case req.response <- response:
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveConsentResponse(req *consentAskMsg, allowed bool) bool {
+	if req == nil || req.response == nil {
+		return false
+	}
+	select {
+	case req.response <- allowed:
 		return true
 	default:
 		return false
@@ -428,10 +440,10 @@ func (m chatModel) activateApprovalRequest(req approvalAskMsg) (tea.Model, tea.C
 }
 
 func (m chatModel) handlePromptCountdownTick(msg promptCountdownTickMsg) (tea.Model, tea.Cmd) {
-	if msg.generation != m.promptGeneration || (m.permReq == nil && m.approvalReq == nil && m.askReq == nil && m.credentialReq == nil) {
+	if msg.generation != m.promptGeneration || (m.permReq == nil && m.approvalReq == nil && m.askReq == nil && m.credentialReq == nil && m.consentReq == nil) {
 		return m, nil
 	}
-	if m.permTimeoutAt.IsZero() && m.approvalTimeoutAt.IsZero() && m.askTimeoutAt.IsZero() && m.credentialTimeoutAt.IsZero() {
+	if m.permTimeoutAt.IsZero() && m.approvalTimeoutAt.IsZero() && m.askTimeoutAt.IsZero() && m.credentialTimeoutAt.IsZero() && m.consentTimeoutAt.IsZero() {
 		return m, nil
 	}
 	m.invalidateViewportCache()
@@ -462,6 +474,11 @@ func (m chatModel) activateNextPrompt() (tea.Model, tea.Cmd) {
 		req := m.permQueue[0]
 		m.permQueue = m.permQueue[1:]
 		return m.activatePermissionRequest(req)
+	}
+	if len(m.consentQueue) > 0 {
+		req := m.consentQueue[0]
+		m.consentQueue = m.consentQueue[1:]
+		return m.activateConsentRequest(req)
 	}
 	if len(m.credentialQueue) > 0 {
 		req := m.credentialQueue[0]
@@ -514,6 +531,7 @@ func (m *chatModel) clearInteractivePrompts(reason string) {
 	}
 	m.clearPermissionRequests()
 	m.clearApprovalRequests()
+	m.clearConsentRequests()
 	m.clearDeferredPrompts()
 	if m.askReq != nil {
 		resolveAskUserResponse(m.askReq, "")
@@ -527,6 +545,7 @@ func (m *chatModel) clearInteractivePrompts(reason string) {
 	m.approvalTimeoutAt = time.Time{}
 	m.askTimeoutAt = time.Time{}
 	m.credentialTimeoutAt = time.Time{}
+	m.consentTimeoutAt = time.Time{}
 	m.retirePromptCards()
 }
 
@@ -688,6 +707,110 @@ func (m chatModel) handleCredentialResponse(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 		m.credentialReq = nil
 		m.credentialTimeoutAt = time.Time{}
 		m.messages = append(m.messages, displayMsg{role: "system", content: icons.CloseThick() + " Credential access denied: " + req.req.Name})
+	}
+	m.viewDirty = true
+	m.updateViewportContent()
+	return m.activateNextPrompt()
+}
+
+// Extension consent prompts follow the credential prompt: binary y/n, queued
+// behind any active prompt, fail-closed on timeout/quit. Approving here
+// only answers the prompter channel; extensionconsent.Ensure persists the
+// approved hash before the loader proceeds, so a later reload skips the
+// prompt. There is deliberately no autonomy-tier bypass: YOLO covers tool
+// permissions, not silently approving a changed extension capability set.
+
+func (m chatModel) handleConsentAsk(msg consentAskMsg) (tea.Model, tea.Cmd) {
+	if m.hasActiveInteractivePrompt() {
+		if len(m.consentQueue) >= maxPendingPrompts {
+			resolveConsentResponse(&msg, false)
+			m.messages = append(m.messages, displayMsg{role: "error", content: "Extension consent queue full — extension withheld pending consent."})
+			m.viewDirty = true
+			m.updateViewportContent()
+			return m, nil
+		}
+		m.consentQueue = append(m.consentQueue, msg)
+		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Extension consent request queued (%d waiting)", len(m.consentQueue))})
+		m.viewDirty = true
+		m.updateViewportContent()
+		return m, nil
+	}
+	return m.activateConsentRequest(msg)
+}
+
+func (m chatModel) activateConsentRequest(req consentAskMsg) (tea.Model, tea.Cmd) {
+	m.consentReq = &req
+	m.focusInteractiveRequest()
+	m.consentReqSeq++
+	m.promptGeneration++
+	m.consentTimeoutAt = time.Now().Add(interactivePromptTimeout)
+	m.messages = append(m.messages, displayMsg{role: "consent", content: formatConsentRequest(req.req), timeoutAt: m.consentTimeoutAt})
+	m.viewDirty = true
+	m.updateViewportContent()
+	return m, tea.Batch(consentPromptTimeoutCmd(m.consentReqSeq), promptCountdownTickCmd(m.promptGeneration))
+}
+
+func (m *chatModel) clearConsentRequests() {
+	if m == nil {
+		return
+	}
+	if m.consentReq != nil {
+		resolveConsentResponse(m.consentReq, false)
+	}
+	for i := range m.consentQueue {
+		resolveConsentResponse(&m.consentQueue[i], false)
+	}
+	m.consentReq = nil
+	m.consentQueue = nil
+	m.consentTimeoutAt = time.Time{}
+}
+
+func (m chatModel) handleConsentTimeout(msg consentPromptTimeoutMsg) (tea.Model, tea.Cmd) {
+	if m.consentReq != nil && m.consentReqSeq == msg.seq {
+		resolveConsentResponse(m.consentReq, false)
+		m.consentReq = nil
+		m.consentTimeoutAt = time.Time{}
+		m.messages = append(m.messages, displayMsg{role: "system", content: icons.Timer() + " Extension consent timed out — extension withheld."})
+		m.viewDirty = true
+		m.updateViewportContent()
+		return m.activateNextPrompt()
+	}
+	return m, nil
+}
+
+func (m chatModel) handleConsentResponse(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.consentReq == nil {
+		return m, nil
+	}
+	switch msg.String() {
+	case "y", "Y":
+		req := m.consentReq
+		if !resolveConsentResponse(req, true) {
+			m.consentReq = nil
+			m.consentTimeoutAt = time.Time{}
+			m.messages = append(m.messages, displayMsg{role: "error", content: "Extension consent prompt expired; extension was not approved."})
+			m.viewDirty = true
+			m.updateViewportContent()
+			return m.activateNextPrompt()
+		}
+		m.consentReq = nil
+		m.consentTimeoutAt = time.Time{}
+		m.messages = append(m.messages, displayMsg{role: "system", content: icons.CheckBold() + " Extension consent approved: " + req.req.ID})
+	case "n", "N", "esc", "escape":
+		req := m.consentReq
+		if !resolveConsentResponse(req, false) {
+			m.consentReq = nil
+			m.consentTimeoutAt = time.Time{}
+			m.messages = append(m.messages, displayMsg{role: "error", content: "Extension consent prompt expired; denial was already resolved."})
+			m.viewDirty = true
+			m.updateViewportContent()
+			return m.activateNextPrompt()
+		}
+		m.consentReq = nil
+		m.consentTimeoutAt = time.Time{}
+		m.messages = append(m.messages, displayMsg{role: "system", content: icons.CloseThick() + " Extension consent denied: " + req.req.ID + " withheld this session"})
+	default:
+		return m, nil
 	}
 	m.viewDirty = true
 	m.updateViewportContent()

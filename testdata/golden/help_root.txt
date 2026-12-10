@@ -94,6 +94,7 @@ Diagnose:
 
 Reference:
   completion  Generate shell completion script
+  extensions  Manage extensions and their recorded consent
   factory     Inspect the local ticket-to-review software factory
   feedback    Submit feedback about reflect
   graph       Export a portable execution graph

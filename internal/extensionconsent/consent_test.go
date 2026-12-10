@@ -101,6 +101,60 @@ func TestEnsure_AllowNewPolicyAndOffMode(t *testing.T) {
 	}
 }
 
+func TestEnsure_DefaultPrompterAndBaselinePrecedence(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	t.Cleanup(func() { SetDefaultPrompter(nil) })
+
+	calls := 0
+	SetDefaultPrompter(func(_ context.Context, req Request) (bool, error) {
+		calls++
+		if !req.Changed {
+			t.Errorf("default prompter consulted for non-changed status: %+v", req)
+		}
+		return true, nil
+	})
+
+	// A first-seen baseline never prompts, even with a default prompter
+	// installed (interactive hosts must not re-ask for pre-consent installs).
+	if err := s.Ensure(ctx, "plugin:a", capsV1, Policy{BaselineNew: true}); err != nil {
+		t.Fatalf("baseline ensure: %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("baseline must not prompt, got %d calls", calls)
+	}
+
+	// A capability change goes through the default prompter and persists.
+	if err := s.Ensure(ctx, "plugin:a", capsV2, Policy{BaselineNew: true}); err != nil {
+		t.Fatalf("changed ensure via default prompter: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("changed caps should prompt once, got %d", calls)
+	}
+	if err := s.Ensure(ctx, "plugin:a", capsV2, Policy{}); err != nil {
+		t.Fatalf("approved-after-default-prompt should reload without prompting: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("reload of approved caps must skip the prompt, got %d calls", calls)
+	}
+
+	// An explicit policy prompter takes precedence over the default.
+	capsV3 := []string{"tool:other=other"}
+	deny := Policy{Prompter: func(context.Context, Request) (bool, error) { return false, nil }}
+	if err := s.Ensure(ctx, "plugin:a", capsV3, deny); !errors.Is(err, ErrConsentDenied) {
+		t.Fatalf("explicit deny should win over default allow: err=%v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("explicit prompter must bypass the default, got %d default calls", calls)
+	}
+
+	// With no default installed (headless hosts), a change fails closed.
+	SetDefaultPrompter(nil)
+	if err := s.Ensure(ctx, "plugin:a", capsV3, Policy{BaselineNew: true}); !errors.Is(err, ErrConsentRequired) {
+		t.Fatalf("headless changed caps: err=%v, want ErrConsentRequired", err)
+	}
+}
+
 func TestHash_IsCanonical(t *testing.T) {
 	a := Hash([]string{" b ", "a", "b", ""})
 	b := Hash([]string{"a", "b"})
