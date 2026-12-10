@@ -3,6 +3,8 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -70,5 +72,56 @@ func TestSkillTool_PolicyAndRendering(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "policy restricted") {
 		t.Fatalf("error %q should mention 'policy restricted'", err.Error())
+	}
+}
+
+// TestSkillTool_LoadsRefOnDemand covers L2 progressive disclosure:
+// a references/ file loads by name, traversal is confined, and a
+// missing ref lists what is available.
+func TestSkillTool_LoadsRefOnDemand(t *testing.T) {
+	base := t.TempDir()
+	refDir := filepath.Join(base, "references")
+	if err := os.MkdirAll(refDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(refDir, "checklist.md"), []byte("L2 checklist body"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runtime := plugin.NewRuntimeSkillProvider("test-ref")
+	runtime.AddSkill(plugin.SkillEntry{
+		Name:         "ref-skill",
+		Description:  "Skill with references",
+		Content:      "L1 body @ref(checklist.md)",
+		ResourceBase: base,
+		Invocation:   plugin.NewInvocationPolicy(true, true),
+	})
+	disposer := plugin.DefaultRegistry.Register(runtime)
+	defer disposer()
+
+	ctx := context.Background()
+	skillTool := SkillTool{}
+	out, err := skillTool.Execute(ctx, json.RawMessage(`{"skill":"ref-skill","ref":"checklist.md"}`))
+	if err != nil {
+		t.Fatalf("load ref: %v", err)
+	}
+	if !strings.Contains(out, "L2 checklist body") || !strings.Contains(out, "reference: checklist.md") {
+		t.Fatalf("ref output = %q", out)
+	}
+	// L1 body must not be returned when a ref is requested.
+	if strings.Contains(out, "L1 body") {
+		t.Fatalf("ref output leaked L1 body: %q", out)
+	}
+
+	if _, err := skillTool.Execute(ctx, json.RawMessage(`{"skill":"ref-skill","ref":"missing.md"}`)); err == nil ||
+		!strings.Contains(err.Error(), "checklist.md") {
+		t.Fatalf("missing ref err = %v, want available list", err)
+	}
+	// Traversal-style refs are confined to the base filename.
+	out, err = skillTool.Execute(ctx, json.RawMessage(`{"skill":"ref-skill","ref":"../../checklist.md"}`))
+	if err != nil {
+		t.Fatalf("confined ref load: %v", err)
+	}
+	if !strings.Contains(out, "L2 checklist body") {
+		t.Fatalf("confined ref output = %q", out)
 	}
 }

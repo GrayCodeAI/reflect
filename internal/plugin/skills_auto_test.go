@@ -183,3 +183,55 @@ func TestFormatSkillsForPrompt(t *testing.T) {
 		t.Errorf("expected empty output for nil skills, got %q", empty)
 	}
 }
+
+// TestFormatSkillsCompactBudgeted proves the L0 listing respects its
+// token budget and states omissions explicitly (never silent).
+func TestFormatSkillsCompactBudgeted(t *testing.T) {
+	var skills []SmartSkill
+	for i := 0; i < 20; i++ {
+		skills = append(skills, SmartSkill{
+			Name:        "skill-" + string(rune('a'+i)),
+			Description: "A reasonably long description for budget testing purposes here",
+			Content:     "BODY-MUST-NOT-APPEAR-IN-L0",
+		})
+	}
+	out, omitted := FormatSkillsCompactBudgeted(skills, 80)
+	if omitted == 0 {
+		t.Fatal("expected omissions under an 80-token budget")
+	}
+	if !strings.Contains(out, "not listed (L0 token budget exhausted)") {
+		t.Fatalf("omission must be explicit in L0 listing:\n%s", out)
+	}
+	if strings.Contains(out, "BODY-MUST-NOT-APPEAR-IN-L0") {
+		t.Fatal("L0 listing must never contain skill bodies (L1)")
+	}
+	if got := EstimateSkillTokens(out); got > 80+EstimateSkillTokens("more skill(s) not listed (L0 token budget exhausted). Load a known skill by name with the Skill tool, or raise the budget via FormatSkillsCompactBudgeted.") {
+		t.Fatalf("L0 output %d tokens exceeds budget+note allowance", got)
+	}
+
+	// Generous budget lists everything, omits nothing.
+	out, omitted = FormatSkillsCompactBudgeted(skills, DefaultSkillsL0TokenBudget)
+	if omitted != 0 || !strings.Contains(out, "skill-t") {
+		t.Fatalf("full budget: omitted=%d out=%q", omitted, out)
+	}
+}
+
+func TestSmartSkillLoadRefOnDemand(t *testing.T) {
+	dir := t.TempDir()
+	skillDir := filepath.Join(dir, "with-ref")
+	os.MkdirAll(filepath.Join(skillDir, "references"), 0o755)
+	os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: with-ref\ndescription: d\n---\nbody @ref(extra.md)\n"), 0o644)
+	os.WriteFile(filepath.Join(skillDir, "references", "extra.md"), []byte("extra body"), 0o644)
+
+	skills := LoadSmartSkills([]string{dir})
+	if len(skills) != 1 {
+		t.Fatalf("skills = %d, want 1", len(skills))
+	}
+	content, err := skills[0].LoadRef("extra.md")
+	if err != nil || content != "extra body" {
+		t.Fatalf("LoadRef = %q err=%v", content, err)
+	}
+	if len(skills[0].Refs) != 1 || skills[0].Refs[0] != "extra.md" {
+		t.Fatalf("Refs = %v", skills[0].Refs)
+	}
+}

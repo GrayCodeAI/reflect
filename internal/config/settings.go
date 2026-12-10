@@ -77,6 +77,28 @@ type Settings struct {
 	PaginatorLines          int                  `json:"paginator_lines,omitempty"`          // scrollback buffer lines (0 = unlimited)
 	Sandbox                 string               `json:"sandbox,omitempty"`                  // off | docker — isolated tool execution (Mirror-style)
 	PaginatorShowLineNums   *bool                `json:"paginator_show_line_nums,omitempty"` // show line numbers in scrollback
+	// MemoryTool enables the model-callable bounded auto-memory tool
+	// (P1-7/G19). Nil/unset = OFF (default). REFLECT_MEMORY_TOOL env
+	// overrides when set to 1/true/yes/on or 0/false/no/off.
+	MemoryTool *bool `json:"memory_tool,omitempty"`
+}
+
+// MemoryToolEnabled reports whether the model-callable memory tool is
+// enabled. Default OFF; the REFLECT_MEMORY_TOOL env var wins over the
+// setting when set to a recognised boolean, and unrecognised values
+// fail closed (off).
+func (s Settings) MemoryToolEnabled() bool {
+	if v := strings.TrimSpace(os.Getenv("REFLECT_MEMORY_TOOL")); v != "" {
+		switch strings.ToLower(v) {
+		case "1", "true", "yes", "on":
+			return true
+		case "0", "false", "no", "off":
+			return false
+		default:
+			return false
+		}
+	}
+	return s.MemoryTool != nil && *s.MemoryTool
 }
 
 const CurrentPolicySchemaVersion = 1
@@ -279,6 +301,7 @@ func projectSafeSettings(project Settings) Settings {
 	project.DeploymentRouting = nil
 	project.ModelThinking = nil
 	project.GLMThinkingEnabled = nil
+	project.MemoryTool = nil
 	return project
 }
 
@@ -385,6 +408,9 @@ func MergeSettings(base, override Settings) Settings {
 	}
 	if override.RepoMapMaxTokens > 0 {
 		base.RepoMapMaxTokens = override.RepoMapMaxTokens
+	}
+	if override.MemoryTool != nil {
+		base.MemoryTool = override.MemoryTool
 	}
 	if override.AutoCommit != nil {
 		base.AutoCommit = override.AutoCommit
@@ -502,6 +528,11 @@ func SettingValue(s Settings, key string) (string, bool) {
 	case "mcpservers":
 		data, _ := json.Marshal(s.MCPServers)
 		return string(data), true
+	case "memorytool", "memorytoolenabled":
+		if s.MemoryToolEnabled() {
+			return "true", true
+		}
+		return "false", true
 	case "deploymentrouting":
 		return DeploymentRoutingLabel(s), true
 	case "glmthinking", "glmthinkingenabled":
@@ -574,6 +605,17 @@ func SetGlobalSetting(key, value string) error {
 			return fmt.Errorf("invalid session_token_limit: %w", err)
 		}
 		s.SessionTokenLimit = n
+	case "memorytool", "memorytoolenabled":
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "1", "true", "yes", "on", "enable":
+			enabled := true
+			s.MemoryTool = &enabled
+		case "0", "false", "no", "off", "disable":
+			enabled := false
+			s.MemoryTool = &enabled
+		default:
+			return fmt.Errorf("memory_tool must be true or false")
+		}
 	case "deploymentrouting":
 		switch strings.ToLower(strings.TrimSpace(value)) {
 		case "1", "true", "yes", "on":

@@ -127,6 +127,8 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case sessionSaveResultMsg:
 		return m.updateSessionSaveResult(msg)
+	case memoryEditDoneMsg:
+		return m.updateMemoryEditDone(msg)
 	case tea.FocusMsg:
 		return m.updateFocusMsg(msg)
 	case tea.BlurMsg:

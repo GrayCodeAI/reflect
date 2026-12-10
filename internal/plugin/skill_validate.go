@@ -29,9 +29,13 @@ func ValidateSkillFile(path string) []SkillValidationFinding {
 	if err != nil {
 		return []SkillValidationFinding{{Path: path, Severity: SeverityCritical, Message: "read skill: " + err.Error()}}
 	}
-	skill := parseSmartSkill(string(data))
+	return validateParsedSkill(parseSmartSkill(string(data)), path, filepath.Base(filepath.Dir(path)))
+}
+
+// validateParsedSkill is the in-memory core of ValidateSkillFile so the
+// auto-skill linter can check not-yet-persisted content without a temp file.
+func validateParsedSkill(skill SmartSkill, path, dirName string) []SkillValidationFinding {
 	findings := make([]SkillValidationFinding, 0)
-	dirName := filepath.Base(filepath.Dir(path))
 	if skill.Name == "" {
 		findings = append(findings, SkillValidationFinding{Path: path, Severity: SeverityCritical, Message: "missing required name"})
 	} else if !skillNamePattern.MatchString(skill.Name) {

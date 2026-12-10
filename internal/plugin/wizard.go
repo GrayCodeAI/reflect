@@ -52,6 +52,10 @@ allowed-tools: Read Write Bash Grep
 }
 
 // SaveNewSkill writes a SKILL.md to Reflect user state.
+//
+// Legacy ungated writer kept for trusted/manual callers. Machine-
+// authored skills MUST use SaveNewSkillGated (lint + approval ->
+// quarantine on block); see skill_gate.go.
 func SaveNewSkill(name, content string) (string, error) {
 	dir := filepath.Join(storage.StateDir(), "skills", name)
 	if err := os.MkdirAll(dir, 0o750); err != nil {

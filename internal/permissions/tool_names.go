@@ -61,6 +61,8 @@ func CanonicalToolName(name string) string {
 		return "AskUserQuestion"
 	case "todo", "todowrite":
 		return "TodoWrite"
+	case "memory":
+		return "Memory"
 	case "lsp":
 		return "LSP"
 	case "specify":

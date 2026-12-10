@@ -28,6 +28,25 @@ func (m chatModel) updateSessionSaveResult(msg sessionSaveResultMsg) (tea.Model,
 	return m, nil
 }
 
+// updateMemoryEditDone reports the outcome of a /memory edit $EDITOR
+// session and re-validates the index budget after a hand edit.
+func (m chatModel) updateMemoryEditDone(msg memoryEditDoneMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.messages = append(m.messages, displayMsg{role: "system", content: "Editor exited with error editing " + msg.path + ": " + msg.err.Error()})
+		return m, nil
+	}
+	content := "Edited " + msg.path + "."
+	if store := memoryStore(); msg.path == store.IndexPath() {
+		if _, err := store.LoadForPrompt(); err != nil {
+			content += "\nWarning: the memory index is over budget and will not be injected until consolidated: " + err.Error()
+		}
+	}
+	m.messages = append(m.messages, displayMsg{role: "system", content: content})
+	m.viewDirty = true
+	m.updateViewportContent()
+	return m, nil
+}
+
 func (m chatModel) updateFocusMsg(msg tea.FocusMsg) (tea.Model, tea.Cmd) {
 	m.viewDirty = true
 	m.updateViewportContent()

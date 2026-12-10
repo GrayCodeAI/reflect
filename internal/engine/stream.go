@@ -19,6 +19,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/smartrouting"
 	"github.com/GrayCodeAI/reflect/internal/types"
 
+	"github.com/GrayCodeAI/reflect/internal/automemory"
 	"github.com/GrayCodeAI/reflect/internal/engine/branching"
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
 	"github.com/GrayCodeAI/reflect/internal/hooks"
@@ -89,23 +90,32 @@ func (s *Session) buildTurnOptions(tc turnContext) types.ChatOptions {
 			opts.System += "\n\n" + nudge
 		}
 	}
-	// Auto-skill: match smart skills against the last user message and
-	// inject a compact listing. The LLM uses the Skill tool for full content.
+	// Skills L0 (P1-7/G22): names + descriptions for every available
+	// skill are ALWAYS in prompt context, bounded by the L0 token
+	// budget (omissions are stated in the listing). Full bodies (L1)
+	// load via the Skill tool; references/ files (L2) load on demand
+	// via Skill ref. Previously only context-matched skills were
+	// listed, so the model could not discover unmatched skills.
 	smartSkills := s.LifecycleSvc().SmartSkills()
 	if len(smartSkills) > 0 {
-		lum := ""
-		for i := len(s.Persistence().RawMessages()) - 1; i >= 0; i-- {
-			if s.Persistence().RawMessages()[i].Role == "user" && len(s.Persistence().RawMessages()[i].ToolResults) == 0 {
-				lum = s.Persistence().RawMessages()[i].Content
-				break
-			}
+		if skillsPrompt, _ := plugin.FormatSkillsCompactBudgeted(smartSkills, plugin.DefaultSkillsL0TokenBudget); skillsPrompt != "" {
+			opts.System += "\n\n" + skillsPrompt
 		}
-		if lum != "" {
-			if matched := plugin.MatchSkillsByContext(smartSkills, lum); len(matched) > 0 {
-				if skillsPrompt := plugin.FormatSkillsCompact(matched); skillsPrompt != "" {
-					opts.System += "\n\n" + skillsPrompt
-				}
-			}
+	}
+	// Bounded auto-memory index (P1-7/G19): when the memory tool is
+	// enabled, the small index is injected at session start; topic
+	// bodies load on demand via the Memory tool. An over-budget index
+	// surfaces an explicit consolidation notice instead of a silently
+	// truncated index.
+	if automemory.IsEnabled() {
+		memStore := automemory.NewStore("")
+		if idx, err := memStore.LoadForPrompt(); err != nil {
+			opts.System += "\n\n## Memory Index\n" +
+				"[Memory index is over its token/line budget and was not injected (" + err.Error() + "). " +
+				"Consolidate with the Memory tool (remove/patch) or /memory edit.]"
+		} else if idx != "" {
+			opts.System += "\n\n## Memory Index\n" + idx +
+				"\nTopic files listed above load on demand via the Memory tool (action=get)."
 		}
 	}
 	// Spec stage: steer the model through Specify -> Plan -> Tasks and an
