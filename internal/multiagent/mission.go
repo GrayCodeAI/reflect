@@ -31,11 +31,17 @@ type Mission struct {
 	// When nil the gate is a no-op and all tool calls proceed automatically.
 	ApprovalGate *MissionApprovalGate `json:"-"`
 
-	// pathLedger records which files each completed feature touched so
-	// overlapping changes between parallel branches surface before merge
-	// (Luvus-style file-path reservation / dependent-task coordination).
-	// Nil until first use; guarded by mu.
+	// pathLedger pre-claims declared paths before worker dispatch and
+	// records actual changed files after completion, so overlapping
+	// changes between parallel branches are denied pre-flight and any
+	// residue surfaces before merge (Luvus-style file-path reservation /
+	// dependent-task coordination). Nil until first use; guarded by mu.
 	pathLedger *PathReservationLedger
+
+	// messenger carries parent↔worker lifecycle notices (dispatch,
+	// started, complete, failed, blocked, overlap). Guarded by mu for
+	// creation; the messenger itself is thread-safe. Nil until first use.
+	messenger *FamilyMessenger
 
 	mu sync.Mutex
 }
@@ -61,6 +67,11 @@ type Config struct {
 	// validation is treated as a retryable worker failure and feeds the
 	// RetryCount/backoff machinery.
 	OutputValidator func(*Handoff) error `json:"-"`
+
+	// Messenger, when non-nil, is the family messenger workers use for
+	// parent↔worker lifecycle notices. When nil the mission creates one
+	// with mission-sized rate buckets at run time. Never serialized.
+	Messenger *FamilyMessenger `json:"-"`
 
 	// ApprovalGate, when non-nil, intercepts risky tool calls (network,
 	// destructive file ops) in workers: the worker blocks until the operator
@@ -117,6 +128,18 @@ type Feature struct {
 	FixAttempts        int           `json:"fix_attempts,omitempty"`        // number of fix passes applied
 	RetryCount         int           `json:"retry_count,omitempty"`         // worker retries before success/failure
 	OutputSchema       string        `json:"output_schema,omitempty"`       // optional structured-output contract for worker artifacts
+	// DeclaredPaths are the repo-relative paths/globs this feature expects
+	// to touch, declared at plan time. runFeatureSet pre-claims them in the
+	// path ledger before dispatch; an overlap with another feature's claim
+	// blocks this feature pre-flight instead of colliding at merge.
+	DeclaredPaths []string `json:"declared_paths,omitempty"`
+	// BlockedReason explains a FeatureBlocked outcome (the pre-claim error).
+	BlockedReason string `json:"blocked_reason,omitempty"`
+	// OverlapWarning records a post-completion conflict between this
+	// feature's actual FilesChanged and another feature's claim. The
+	// feature still completed; DetectOverlaps remains the merge-time
+	// backstop that reports the pair.
+	OverlapWarning string `json:"overlap_warning,omitempty"`
 }
 
 // FeatureStatus tracks individual feature progress.
@@ -127,6 +150,11 @@ const (
 	FeatureInProgress FeatureStatus = "in_progress"
 	FeatureCompleted  FeatureStatus = "completed"
 	FeatureFailed     FeatureStatus = "failed"
+	// FeatureBlocked: pre-claim denied before dispatch because a declared
+	// path/glob overlapped another feature's claim. The worker never ran;
+	// see Feature.BlockedReason. Replanning (or a later run after the
+	// holder released) is required — it is not retried as a worker failure.
+	FeatureBlocked FeatureStatus = "blocked"
 )
 
 // Handoff is the structured report a worker produces upon completion.
@@ -241,6 +269,58 @@ func (m *Mission) featurePointers() []*Feature {
 	return features
 }
 
+// preclaimDeclaredPaths reserves each feature's DeclaredPaths (paths or
+// globs) in feature order before any worker is dispatched. An overlap
+// with an earlier claim marks the feature FeatureBlocked with the
+// reservation error as its BlockedReason — a clear, persisted result the
+// caller must replan around — and notifies the parent via the family
+// messenger. It never just logs. Features with no declared paths keep
+// the legacy behaviour (no claim, always dispatched). Claims are held
+// for the whole feature set (across retries, until the wave joins),
+// so later waves may claim the same paths sequentially.
+func (m *Mission) preclaimDeclaredPaths(features []*Feature) {
+	m.mu.Lock()
+	if m.pathLedger == nil {
+		m.pathLedger = NewPathReservationLedger()
+	}
+	ledger := m.pathLedger
+	m.mu.Unlock()
+
+	blockedAny := false
+	for _, feat := range features {
+		if feat.Status == FeatureCompleted {
+			continue
+		}
+		if len(feat.DeclaredPaths) == 0 {
+			if feat.Status == FeatureBlocked {
+				feat.Status = FeaturePending
+				feat.BlockedReason = ""
+			}
+			continue
+		}
+		if err := ledger.Reserve(feat.ID, feat.ID, feat.DeclaredPaths); err != nil {
+			reason := fmt.Sprintf("pre-claim denied: %v", err)
+			feat.Status = FeatureBlocked
+			feat.BlockedReason = reason
+			feat.CompletedAt = time.Now()
+			blockedAny = true
+			m.notifyParent(feat.ID, fmt.Sprintf("blocked: feature %s %s", feat.ID, reason))
+			continue
+		}
+		if feat.Status == FeatureBlocked {
+			// A re-run after the holder released its claim: clear the
+			// stale block and let the worker dispatch normally.
+			feat.Status = FeaturePending
+			feat.BlockedReason = ""
+		}
+	}
+	if blockedAny {
+		if persistErr := m.persistState(); persistErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: failed to persist mission state: %v\n", persistErr)
+		}
+	}
+}
+
 func (m *Mission) runFeatureSet(ctx context.Context, workerFn WorkerFunc, missionDir string, features []*Feature) error {
 	// Stamp the mission identity into the worker config before any worker
 	// forks so every worker copy carries it for usage-ledger attribution.
@@ -248,6 +328,12 @@ func (m *Mission) runFeatureSet(ctx context.Context, workerFn WorkerFunc, missio
 	if m.Config.MissionID == "" {
 		m.Config.MissionID = m.ID
 	}
+	// Pre-claim declared paths sequentially, in feature order, before any
+	// worker goroutine launches: the first claim wins and overlapping
+	// later features are blocked pre-flight (never dispatched) instead of
+	// colliding at merge. Features without declared paths are unaffected.
+	m.registerFamily(features)
+	m.preclaimDeclaredPaths(features)
 	sem := make(chan struct{}, m.Config.MaxWorkers)
 	var wg sync.WaitGroup
 
@@ -255,7 +341,7 @@ func (m *Mission) runFeatureSet(ctx context.Context, workerFn WorkerFunc, missio
 		wg.Add(1)
 		go func(feat *Feature) {
 			defer wg.Done()
-			if feat.Status == FeatureCompleted {
+			if feat.Status == FeatureCompleted || feat.Status == FeatureBlocked {
 				return
 			}
 
@@ -264,7 +350,9 @@ func (m *Mission) runFeatureSet(ctx context.Context, workerFn WorkerFunc, missio
 			case <-ctx.Done():
 				m.mu.Lock()
 				feat.Status = FeatureFailed
+				feat.CompletedAt = time.Now()
 				m.mu.Unlock()
+				m.notifyParent(feat.ID, fmt.Sprintf("failed: feature %s err=%v", feat.ID, ctx.Err()))
 				return
 			}
 			defer func() { <-sem }()
@@ -277,6 +365,11 @@ func (m *Mission) runFeatureSet(ctx context.Context, workerFn WorkerFunc, missio
 				maxRetries = 2
 			}
 			m.mu.Unlock()
+
+			// Family-messenger lifecycle: parent dispatches, worker
+			// reports its start. Best-effort (rate buckets may drop).
+			m.notifyWorker(feat.ID, dispatchMessage(feat))
+			m.notifyParent(feat.ID, fmt.Sprintf("started: feature %s", feat.ID))
 
 			var handoff *Handoff
 			var err error
@@ -330,27 +423,42 @@ func (m *Mission) runFeatureSet(ctx context.Context, workerFn WorkerFunc, missio
 			}
 
 			m.mu.Lock()
+			overlapWarning := ""
 			if err != nil {
 				feat.Status = FeatureFailed
 				feat.Handoff = nil
 			} else {
 				feat.Status = FeatureCompleted
 				feat.Handoff = handoff
-				// Record this branch's touched files in the path reservation
-				// ledger so cross-branch overlaps surface before merge
-				// (Luvus-style dependent-task coordination).
-				if len(handoff.FilesChanged) > 0 {
-					if m.pathLedger == nil {
-						m.pathLedger = NewPathReservationLedger()
+				// Record this branch's actual touched files against the
+				// ledger. A conflict with another feature's claim means
+				// the worker touched a path it did not (or also)
+				// declare — surface it on the feature and to the parent
+				// instead of discarding the error; DetectOverlaps stays
+				// the merge-time backstop for the pair.
+				if len(handoff.FilesChanged) > 0 && m.pathLedger != nil {
+					if rErr := m.pathLedger.Reserve(feat.ID, feat.ID, handoff.FilesChanged); rErr != nil {
+						overlapWarning = rErr.Error()
+						feat.OverlapWarning = overlapWarning
 					}
-					// Best-effort: a conflict means another parallel branch in
-					// this wave already claimed one of these files, which is
-					// exactly the signal DetectOverlaps reports at merge time.
-					_ = m.pathLedger.Reserve(feat.ID, feat.ID, handoff.FilesChanged)
 				}
 			}
 			feat.CompletedAt = time.Now()
 			m.mu.Unlock()
+
+			// Family-messenger lifecycle notices (best-effort).
+			if err != nil {
+				m.notifyParent(feat.ID, fmt.Sprintf("failed: feature %s err=%v", feat.ID, err))
+			} else {
+				summary := ""
+				if handoff != nil {
+					summary = truncate(handoff.Summary, 200)
+				}
+				m.notifyParent(feat.ID, fmt.Sprintf("complete: feature %s summary=%q", feat.ID, summary))
+			}
+			if overlapWarning != "" {
+				m.notifyParent(feat.ID, fmt.Sprintf("conflict: feature %s %s", feat.ID, overlapWarning))
+			}
 
 			if persistErr := m.persistState(); persistErr != nil {
 				fmt.Fprintf(os.Stderr, "warning: failed to persist mission state: %v\n", persistErr)
@@ -359,6 +467,21 @@ func (m *Mission) runFeatureSet(ctx context.Context, workerFn WorkerFunc, missio
 	}
 
 	wg.Wait()
+
+	// The wave has joined: release every claim this feature set made
+	// (declared pre-claims and actual files recorded at completion), so
+	// a later wave can claim the same paths sequentially. Releasing only
+	// at the join keeps post-completion overlap detection meaningful
+	// inside the wave: an early finisher's actual files stay claimed
+	// until its siblings finish.
+	m.mu.Lock()
+	ledger := m.pathLedger
+	m.mu.Unlock()
+	if ledger != nil {
+		for _, feat := range features {
+			ledger.Release(feat.ID)
+		}
+	}
 	return nil
 }
 
@@ -541,18 +664,23 @@ func (m *Mission) recomputeStatus() {
 	completed := 0
 	failed := 0
 	pending := 0
+	blocked := 0
 	for _, f := range m.Features {
 		switch f.Status {
 		case FeatureCompleted:
 			completed++
 		case FeatureFailed:
 			failed++
+		case FeatureBlocked:
+			// Pre-claim denied: not dispatched, needs replanning. Counts
+			// against completion like a failure.
+			blocked++
 		default:
 			pending++
 		}
 	}
 	m.mu.Lock()
-	if failed == 0 && pending == 0 {
+	if failed == 0 && pending == 0 && blocked == 0 {
 		m.Status = StatusCompleted
 	} else if completed == 0 {
 		m.Status = StatusFailed
@@ -568,12 +696,15 @@ func (m *Mission) Summary() string {
 	completed := 0
 	failed := 0
 	pending := 0
+	blocked := 0
 	for _, f := range m.Features {
 		switch f.Status {
 		case FeatureCompleted:
 			completed++
 		case FeatureFailed:
 			failed++
+		case FeatureBlocked:
+			blocked++
 		default:
 			pending++
 		}
@@ -583,23 +714,32 @@ func (m *Mission) Summary() string {
 		duration = time.Since(m.StartedAt).Round(time.Second)
 	}
 	status := "completed"
-	if pending > 0 || (failed > 0 && completed > 0) {
+	if pending > 0 || blocked > 0 || (failed > 0 && completed > 0) {
 		status = "partial"
-	} else if failed > 0 {
+	} else if failed > 0 || blocked > 0 {
 		status = "failed"
 	}
-	if pending > 0 {
-		return fmt.Sprintf("Mission %s [%s]: %d/%d features completed, %d failed, %d pending (%s)",
-			m.ID, status, completed, len(m.Features), failed, pending, duration)
+	blockedPart := ""
+	if blocked > 0 {
+		blockedPart = fmt.Sprintf(", %d blocked", blocked)
 	}
-	return fmt.Sprintf("Mission %s [%s]: %d/%d features completed, %d failed (%s)",
-		m.ID, status, completed, len(m.Features), failed, duration)
+	if pending > 0 {
+		return fmt.Sprintf("Mission %s [%s]: %d/%d features completed, %d failed%s, %d pending (%s)",
+			m.ID, status, completed, len(m.Features), failed, blockedPart, pending, duration)
+	}
+	return fmt.Sprintf("Mission %s [%s]: %d/%d features completed, %d failed%s (%s)",
+		m.ID, status, completed, len(m.Features), failed, blockedPart, duration)
 }
 
 // DetectOverlaps forecasts merge conflicts by comparing the changed-file sets
 // of every completed feature's handoff. Deterministic ordering. Call after a
 // wave completes (or before merging branches) to sequence dependent tasks or
 // flag conflicts early.
+//
+// This is the merge-time backstop: declared paths are pre-claimed before
+// dispatch (see preclaimDeclaredPaths), but a worker can still touch an
+// undeclared file another worker declares or touches — that residue is
+// what DetectOverlaps reports here.
 func (m *Mission) DetectOverlaps() []Overlap {
 	m.mu.Lock()
 	defer m.mu.Unlock()

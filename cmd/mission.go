@@ -108,6 +108,14 @@ func runMission(_ *cobra.Command, args []string) error {
 		EnablePRDPhase:    missionPRD,
 		EnableVerifyPhase: missionVerify,
 		MaxFixAttempts:    missionFixRounds,
+		// Family messenger for parent↔worker lifecycle notices. Buckets
+		// are sized for a parallel wave reporting to one parent (see
+		// internal/multiagent/mission_messenger.go).
+		Messenger: mission.NewFamilyMessenger(mission.FamilyMessengerConfig{
+			MaxPendingPerAgent: 64,
+			RefillPerSec:       5,
+			Capacity:           16,
+		}),
 	}
 
 	m := mission.New(prompt, cfg)
@@ -222,7 +230,7 @@ func runMission(_ *cobra.Command, args []string) error {
 	for _, f := range m.Features {
 		status := icons.CheckBold() + " "
 		statusColor := doneGreen
-		if f.Status == mission.FeatureFailed {
+		if f.Status == mission.FeatureFailed || f.Status == mission.FeatureBlocked {
 			status = icons.CloseThick() + " "
 			statusColor = errorCoral
 		}
@@ -233,6 +241,20 @@ func runMission(_ *cobra.Command, args []string) error {
 		fmt.Printf("  %s %s\n", auditTint(status, statusColor), auditTint(f.Description, textPrimary)+auditTint(" — "+branch, textMuted))
 		if f.Status == mission.FeatureFailed && f.VerificationResult != "" {
 			fmt.Printf("      %s\n", auditTint("verification: "+textutil.TruncateAppend(f.VerificationResult, 200), textMuted))
+		}
+		if f.Status == mission.FeatureBlocked && f.BlockedReason != "" {
+			fmt.Printf("      %s\n", auditTint("blocked: "+textutil.TruncateAppend(f.BlockedReason, 200), statusColor))
+		}
+		if f.OverlapWarning != "" {
+			fmt.Printf("      %s\n", auditTint("overlap: "+textutil.TruncateAppend(f.OverlapWarning, 200), warnAmber))
+		}
+	}
+	if msgs := m.ReceiveParentMessages(); len(msgs) > 0 {
+		fmt.Println()
+		fmt.Println(auditTint("Family messages:", textPrimary))
+		for _, msg := range msgs {
+			fmt.Printf("  %s %s\n", auditTint("["+msg.From+"]", textMuted),
+				auditTint(textutil.TruncateAppend(msg.Content, 200), textMuted))
 		}
 	}
 	if missionFromTasks && len(m.WaveJoins) > 0 {
@@ -262,14 +284,16 @@ func runMission(_ *cobra.Command, args []string) error {
 	// Propagate feature failures as a non-zero exit so CI sees a real
 	// failure instead of green: Mission.Run historically returned nil even
 	// when every feature failed (H9), so `reflect mission` exited 0.
+	// Pre-claim-blocked features count here too: they never dispatched and
+	// need replanning, so a green exit would hide unfinished work.
 	failed := 0
 	for _, f := range m.Features {
-		if f.Status == mission.FeatureFailed {
+		if f.Status == mission.FeatureFailed || f.Status == mission.FeatureBlocked {
 			failed++
 		}
 	}
 	if failed > 0 {
-		return fmt.Errorf("mission %s: %d/%d features failed", m.ID, failed, len(m.Features))
+		return fmt.Errorf("mission %s: %d/%d features failed/blocked", m.ID, failed, len(m.Features))
 	}
 
 	return nil
@@ -450,7 +474,10 @@ func planWithLLM(ctx context.Context, prompt, provider, model string, settings r
 		"Decompose this task into independent features that can be implemented in parallel.\n\n"+
 			"Task: %s\n\n"+
 			"Return ONLY a JSON array of objects, each with a\\\"description\\\" string (and optional\\n"+
-			"\\\"expected_behavior\\\" string). Each feature must be:\n"+
+			"\\\"expected_behavior\\\" string and optional \\\"declared_paths\\\" array of repo-relative\\n"+
+			"paths or globs the feature expects to touch — used to pre-claim paths before workers\\n"+
+			"run, so features declaring overlapping paths are blocked and replanned instead of\\n"+
+			"colliding at merge). Each feature must be:\n"+
 			"- Independent (can be implemented without the others)\n"+
 			"- Specific (clear what to implement)\n"+
 			"- Testable (has clear success criteria)\n\n"+
@@ -532,9 +559,10 @@ func parseFeatures(text string) []mission.Feature {
 	// features when a description contains newlines.
 	if strings.HasPrefix(text, "[") {
 		var parsed []struct {
-			Description      string `json:"description"`
-			ExpectedBehavior string `json:"expected_behavior,omitempty"`
-			OutputSchema     string `json:"output_schema,omitempty"`
+			Description      string   `json:"description"`
+			ExpectedBehavior string   `json:"expected_behavior,omitempty"`
+			OutputSchema     string   `json:"output_schema,omitempty"`
+			DeclaredPaths    []string `json:"declared_paths,omitempty"`
 		}
 		if err := json.Unmarshal([]byte(text), &parsed); err == nil && len(parsed) > 0 {
 			var features []mission.Feature
@@ -546,6 +574,7 @@ func parseFeatures(text string) []mission.Feature {
 					Description:      p.Description,
 					ExpectedBehavior: p.ExpectedBehavior,
 					OutputSchema:     p.OutputSchema,
+					DeclaredPaths:    p.DeclaredPaths,
 				})
 			}
 			if len(features) > 0 {

@@ -67,6 +67,15 @@ func (m *Mission) LineageMarkdown() string {
 			}
 			fmt.Fprintf(&b, "- **Tests passed:** %t\n", h.TestsPassed)
 		}
+		if len(f.DeclaredPaths) > 0 {
+			fmt.Fprintf(&b, "- **Declared paths:** %s\n", strings.Join(f.DeclaredPaths, ", "))
+		}
+		if f.BlockedReason != "" {
+			fmt.Fprintf(&b, "- **Blocked:** %s\n", f.BlockedReason)
+		}
+		if f.OverlapWarning != "" {
+			fmt.Fprintf(&b, "- **Overlap warning:** %s\n", f.OverlapWarning)
+		}
 		if f.VerificationResult != "" {
 			fmt.Fprintf(&b, "- **Verification:** %s\n", f.VerificationResult)
 		}

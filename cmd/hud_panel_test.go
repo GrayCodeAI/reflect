@@ -26,10 +26,7 @@ func TestRenderAgentStatusPanel_WithData(t *testing.T) {
 		FeaturesDone:   1,
 		FeaturesFailed: 0,
 		ActiveAgents: []HUDAgent{
-			{ID: "w1", Task: "implement feature A", Status: "running"},
-		},
-		RecentMessages: []HUDMessage{
-			{From: "w1", Topic: "progress", Content: "50% done"},
+			{ID: "w1", Task: "progress: implement feature A", Status: "running"},
 		},
 		MemoryReady:    true,
 		MemoryRecalls:  42,
