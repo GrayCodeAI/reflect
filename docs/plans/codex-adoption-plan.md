@@ -8,6 +8,16 @@ deltas recorded as future RFCs.
 > engine, path guard, trust policy, and destructive-command hard blocks are
 > the current local safety boundary. Sandbox rows below are historical design
 > notes and must not be treated as current implementation work.
+>
+> **Correction (2026-12-10):** the blockquote above is itself stale. Opt-in
+> sandbox backends (docker, microsandbox, bwrap, seatbelt, os) were
+> re-added (harness work) and are selected via the `sandbox` /
+> `sandbox_preset` settings, `REFLECT_SANDBOX`, or the `shell.sandbox`
+> profile; named presets (`read-only`, `workspace-write`, `full`), the
+> fail-closed `SANDBOX_UNAVAILABLE` behavior, and the rows it contradicts
+> below (`:43-48`, `:52-55` in the pre-correction numbering) are described
+> in `docs/plans/top20-p0-sandbox-presets.md`, which supersedes the
+> sandbox-removed claims. The rest of this plan is unchanged history.
 
 Source: `https://github.com/openai/codex` (Apache-2.0, Rust workspace
 `codex-rs`, ~100 crates)

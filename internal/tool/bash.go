@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -389,17 +390,13 @@ func (b BashTool) Execute(ctx context.Context, input json.RawMessage) (string, e
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	// Sandbox: when enabled, run the command inside a container with the
-	// working directory bind-mounted, mirroring Mirror's isolated execution.
-	sbCfg := sandbox.Config{Mode: sandbox.NormalizeMode(os.Getenv("REFLECT_SANDBOX")), Image: os.Getenv("REFLECT_SANDBOX_IMAGE")}
-	if s := config.LoadSettings(); s.Sandbox != "" {
-		sbCfg.Mode = sandbox.NormalizeMode(s.Sandbox)
-	}
-	if !sandbox.Enabled(sbCfg) && sandbox.Enabled(b.Sandbox) {
-		sbCfg = b.Sandbox
-	}
-	if sbCfg.Image == "" {
-		sbCfg.Image = sandbox.DefaultImage
+	// Sandbox: when enabled, run the command inside a container/OS sandbox
+	// with the working directory bind-mounted. Resolution is fail-closed:
+	// an unknown mode/preset from env, settings, or the profile returns
+	// SANDBOX_UNAVAILABLE here instead of degrading to host execution.
+	sbCfg, err := resolveBashSandboxConfig(b.Sandbox)
+	if err != nil {
+		return "", err
 	}
 	if b.IsolatedRemote && sandbox.Enabled(sbCfg) {
 		return "", fmt.Errorf("remote shell cannot run while a local sandbox is required")
@@ -419,12 +416,24 @@ func (b BashTool) Execute(ctx context.Context, input json.RawMessage) (string, e
 		var out string
 		var err error
 		if sandbox.Enabled(sbCfg) {
-			out, err = sandbox.Run(ctx, sbCfg, workdir, bashSandboxCommand(p.Command))
+			// A sandbox denial may be retried exactly once, one preset
+			// step wider, only through the session permission check
+			// (the existing approval seam, wired in the engine). With
+			// no permission check configured the denial stands and the
+			// typed escalation offer is surfaced instead.
+			approve := bashEscalationApprover(ctx, p.Command)
+			out, err = sandbox.RunWithEscalation(ctx, sbCfg, workdir, bashSandboxCommand(p.Command), sandbox.Run, approve)
 		} else {
 			out, err = b.Backend(ctx, workdir, p.Command)
 		}
 		result := strings.TrimSpace(out)
 		result = TruncateOutput(result)
+		var escalationRequired *sandbox.EscalationRequiredError
+		if errors.As(err, &escalationRequired) || errors.Is(err, sandbox.ErrSandboxUnavailable) {
+			// Keep the SANDBOX_UNAVAILABLE / SANDBOX_ESCALATION_REQUIRED
+			// code as the tool error instead of an "exit code:" wrapper.
+			return result, err
+		}
 		return bashExecutionResult(ctx, result, err)
 	}
 
@@ -459,7 +468,7 @@ func (b BashTool) Execute(ctx context.Context, input json.RawMessage) (string, e
 	lw.maxBytes = MaxOutputBytes + 1
 	cmd.Stdout = &lw
 	cmd.Stderr = &lw
-	err := cmd.Run()
+	err = cmd.Run()
 	result := lw.buf.String()
 
 	// Apply safety output truncation (50KB) — the limitedWriter may have
@@ -479,6 +488,74 @@ func bashExecutionResult(ctx context.Context, output string, err error) (string,
 		return output, ctx.Err()
 	}
 	return output, fmt.Errorf("exit code: %w", err)
+}
+
+// resolveBashSandboxConfig resolves the effective sandbox config for a Bash
+// call, preserving the historical precedence: REFLECT_SANDBOX /
+// REFLECT_SANDBOX_PRESET env, overridden by settings sandbox /
+// sandbox_preset when set, overridden (as a fallback only, when neither
+// enabled a sandbox) by the harness-profile sandbox injected on the tool.
+// Every layer is parsed strictly — an unknown mode or preset, or an
+// off+preset contradiction, is a SANDBOX_UNAVAILABLE error and the command
+// must not run. Backend binary/platform availability is enforced in
+// sandbox.Run immediately before execution, also fail-closed.
+func resolveBashSandboxConfig(profileCfg sandbox.Config) (sandbox.Config, error) {
+	modeRaw := os.Getenv("REFLECT_SANDBOX")
+	presetRaw := os.Getenv("REFLECT_SANDBOX_PRESET")
+	settings := config.LoadSettings()
+	if settings.Sandbox != "" {
+		modeRaw = settings.Sandbox
+	}
+	if settings.SandboxPreset != "" {
+		presetRaw = settings.SandboxPreset
+	}
+	cfg, err := sandbox.ParseSandboxSetting(modeRaw, presetRaw)
+	if err != nil {
+		return sandbox.Config{}, err
+	}
+	cfg.Image = os.Getenv("REFLECT_SANDBOX_IMAGE")
+	if !sandbox.Enabled(cfg) && (profileCfg.Mode != "" || profileCfg.Preset != "") {
+		resolved, resolveErr := sandbox.ResolveConfig(profileCfg)
+		if resolveErr != nil {
+			return sandbox.Config{}, resolveErr
+		}
+		if resolved.Image == "" {
+			resolved.Image = cfg.Image
+		}
+		cfg = resolved
+	}
+	if cfg.Image == "" {
+		cfg.Image = sandbox.DefaultImage
+	}
+	return cfg, nil
+}
+
+// bashEscalationApprover adapts the session permission check to the sandbox
+// escalation hook. The check is the engine's existing approval seam
+// (PermissionService via EvaluateTool), so sandbox widening rides whatever
+// tiers/prompts the permission layer currently provides — it derives no
+// authority of its own. Nil (no check wired) means no retry.
+func bashEscalationApprover(ctx context.Context, command string) sandbox.Approver {
+	tc := GetToolContext(ctx)
+	if tc == nil || tc.PermissionCheck == nil {
+		return nil
+	}
+	check := tc.PermissionCheck
+	return func(approveCtx context.Context, offer sandbox.Escalation) (bool, error) {
+		granted, msg := check(approveCtx, "Bash", map[string]interface{}{
+			"command":                command,
+			"sandbox_preset":         string(offer.From),
+			"sandbox_escalation_to":  string(offer.To),
+			"sandbox_escalation_for": offer.Reason,
+		})
+		if !granted {
+			if strings.TrimSpace(msg) != "" {
+				return false, fmt.Errorf("%s", msg)
+			}
+			return false, errors.New("sandbox escalation denied by permission check")
+		}
+		return true, nil
+	}
 }
 
 func bashSandboxCommand(command string) string {

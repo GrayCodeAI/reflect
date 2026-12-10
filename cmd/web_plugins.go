@@ -78,5 +78,5 @@ func browserTerminalAccess() bool {
 		return false
 	}
 	settings := config.LoadSettings()
-	return tool.LocalPTYAllowed(settings.Sandbox) && browserToolAvailable(plan, tool.TerminalReadTool{}, settings) && browserToolAvailable(plan, tool.TerminalListTool{}, settings)
+	return tool.LocalPTYAllowedForSetting(settings.Sandbox, settings.SandboxPreset) && browserToolAvailable(plan, tool.TerminalReadTool{}, settings) && browserToolAvailable(plan, tool.TerminalListTool{}, settings)
 }
