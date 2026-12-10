@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -23,6 +24,9 @@ func (SkillTool) Description() string {
 // SkillInput is the typed input for SkillTool.
 type SkillInput struct {
 	Skill string `json:"skill"`
+	// Ref optionally names a references/ file to load as L2 content
+	// (progressive disclosure level 2) instead of the full SKILL.md.
+	Ref string `json:"ref,omitempty"`
 }
 
 // Schema returns the typed input schema. Parameters() delegates to it so the
@@ -32,6 +36,7 @@ func (SkillTool) Schema() ToolSchema {
 		Type: "object",
 		Properties: map[string]SchemaProperty{
 			"skill": {Type: "string", Description: "Skill name to load"},
+			"ref":   {Type: "string", Description: "Optional references/ filename to load on demand (L2 disclosure) instead of the full SKILL.md body"},
 		},
 	}
 }
@@ -70,12 +75,19 @@ func (SkillTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 		if len(modelSkills) == 0 {
 			return "No skills found in Reflect user state, .agents/skills, or .codex/skills.", nil
 		}
-		names := make([]string, 0, len(modelSkills))
+		sort.Slice(modelSkills, func(i, j int) bool { return modelSkills[i].Name < modelSkills[j].Name })
+		var b strings.Builder
+		b.WriteString("Available skills (L0: name + description; load full instructions by name):\n")
 		for _, s := range modelSkills {
-			names = append(names, s.Name)
+			b.WriteString("- ")
+			b.WriteString(s.Name)
+			if s.Description != "" {
+				b.WriteString(": ")
+				b.WriteString(s.Description)
+			}
+			b.WriteString("\n")
 		}
-		sort.Strings(names)
-		return "Available skills:\n" + strings.Join(names, "\n"), nil
+		return strings.TrimSpace(b.String()), nil
 	}
 
 	entry, err := plugin.DefaultRegistry.Get(ctx, cwd, p.Skill)
@@ -84,6 +96,11 @@ func (SkillTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 	}
 	if !entry.Invocation.IsModelInvocable() {
 		return "", fmt.Errorf("skill %q is not invocable by the model (policy restricted)", p.Skill)
+	}
+
+	// L2: load a references/ file on demand instead of the full body.
+	if strings.TrimSpace(p.Ref) != "" {
+		return loadSkillRef(entry, p.Ref)
 	}
 
 	// Canonical rendering (port of renderSkillContent)
@@ -107,4 +124,43 @@ func (SkillTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 		skillcurator.RecordSkillUsage(p.Skill)
 	}
 	return sb.String(), nil
+}
+
+// loadSkillRef loads an L2 references/ file for a resolved skill.
+// The ref is confined to its base filename under <skill>/references/
+// so a model-supplied ref cannot escape the skill directory.
+func loadSkillRef(entry *plugin.SkillEntry, ref string) (string, error) {
+	base := filepath.Base(strings.TrimSpace(ref))
+	if base == "." || base == ".." || base == "" || strings.Contains(base, "..") {
+		return "", fmt.Errorf("skill %q: invalid ref %q", entry.Name, ref)
+	}
+	if entry.ResourceBase == "" {
+		return "", fmt.Errorf("skill %q has no resource base for references", entry.Name)
+	}
+	refDir := filepath.Join(entry.ResourceBase, "references")
+	path := filepath.Join(refDir, base) // #nosec G304 -- base-confined under the skill's references dir
+	data, err := os.ReadFile(path)
+	if err != nil {
+		available := listRefFiles(refDir)
+		if len(available) > 0 {
+			return "", fmt.Errorf("skill %q reference %q not found (available: %s)", entry.Name, base, strings.Join(available, ", "))
+		}
+		return "", fmt.Errorf("skill %q reference %q not found", entry.Name, base)
+	}
+	return fmt.Sprintf("# Skill: %s reference: %s\n\n%s", entry.Name, base, string(data)), nil
+}
+
+func listRefFiles(refDir string) []string {
+	entries, err := os.ReadDir(refDir)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	return names
 }

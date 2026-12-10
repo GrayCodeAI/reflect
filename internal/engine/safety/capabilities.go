@@ -65,6 +65,7 @@ var toolPolicies = map[string]ToolPolicy{
 	"GitHistory":            {Name: "GitHistory", Capabilities: []Capability{CapabilityFilesystemRead, CapabilityProcessExecute}, DefaultRisk: RiskLow},
 	"Diagnostics":           {Name: "Diagnostics", Capabilities: []Capability{CapabilityFilesystemRead, CapabilityProcessExecute}, DefaultRisk: RiskMedium},
 	"Skill":                 {Name: "Skill", Capabilities: []Capability{CapabilityFilesystemRead}, DefaultRisk: RiskLow},
+	"Memory":                {Name: "Memory", Capabilities: []Capability{CapabilityFilesystemRead, CapabilityFilesystemWrite, CapabilityFilesystemDelete}, DefaultRisk: RiskMedium},
 	"Agent":                 {Name: "Agent", Capabilities: []Capability{CapabilityProcessExecute}, DefaultRisk: RiskHigh},
 	"TodoWrite":             {Name: "TodoWrite", Capabilities: []Capability{CapabilityFilesystemWrite}, DefaultRisk: RiskMedium},
 	"TaskStop":              {Name: "TaskStop", Capabilities: []Capability{CapabilityProcessExecute}, DefaultRisk: RiskMedium},

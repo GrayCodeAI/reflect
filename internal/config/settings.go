@@ -112,6 +112,28 @@ type Settings struct {
 	// match before the classifier may approve them. Empty means the
 	// classifier can never approve a dangerous pattern.
 	ClassifierAutoAllowDangerous []string `json:"classifier_auto_allow_dangerous,omitempty"`
+	// MemoryTool enables the model-callable bounded auto-memory tool
+	// (P1-7/G19). Nil/unset = OFF (default). REFLECT_MEMORY_TOOL env
+	// overrides when set to 1/true/yes/on or 0/false/no/off.
+	MemoryTool *bool `json:"memory_tool,omitempty"`
+}
+
+// MemoryToolEnabled reports whether the model-callable memory tool is
+// enabled. Default OFF; the REFLECT_MEMORY_TOOL env var wins over the
+// setting when set to a recognised boolean, and unrecognised values
+// fail closed (off).
+func (s Settings) MemoryToolEnabled() bool {
+	if v := strings.TrimSpace(os.Getenv("REFLECT_MEMORY_TOOL")); v != "" {
+		switch strings.ToLower(v) {
+		case "1", "true", "yes", "on":
+			return true
+		case "0", "false", "no", "off":
+			return false
+		default:
+			return false
+		}
+	}
+	return s.MemoryTool != nil && *s.MemoryTool
 }
 
 // CurrentPolicySchemaVersion 2 is the collapsed three-mode encoding
@@ -352,6 +374,7 @@ func projectSafeSettings(project Settings) Settings {
 	project.InstructionFormats = nil
 	// A cloned repo must not be able to opt itself into auto-shipping.
 	project.ShipAutoCommit = nil
+	project.MemoryTool = nil
 	return project
 }
 
@@ -466,6 +489,9 @@ func MergeSettings(base, override Settings) Settings {
 		for format, enabled := range override.InstructionFormats {
 			base.InstructionFormats[strings.ToLower(strings.TrimSpace(format))] = enabled
 		}
+	}
+	if override.MemoryTool != nil {
+		base.MemoryTool = override.MemoryTool
 	}
 	if override.AutoCommit != nil {
 		base.AutoCommit = override.AutoCommit
@@ -642,6 +668,11 @@ func SettingValue(s Settings, key string) (string, bool) {
 		return "false", true
 	case "classifierautoallowdangerous":
 		return strings.Join(s.ClassifierAutoAllowDangerous, ", "), true
+	case "memorytool", "memorytoolenabled":
+		if s.MemoryToolEnabled() {
+			return "true", true
+		}
+		return "false", true
 	case "deploymentrouting":
 		return DeploymentRoutingLabel(s), true
 	case "glmthinking", "glmthinkingenabled":
@@ -782,6 +813,17 @@ func SetGlobalSetting(key, value string) error {
 		}
 	case "classifierautoallowdangerous":
 		s.ClassifierAutoAllowDangerous = splitSettingList(value)
+	case "memorytool", "memorytoolenabled":
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "1", "true", "yes", "on", "enable":
+			enabled := true
+			s.MemoryTool = &enabled
+		case "0", "false", "no", "off", "disable":
+			enabled := false
+			s.MemoryTool = &enabled
+		default:
+			return fmt.Errorf("memory_tool must be true or false")
+		}
 	case "deploymentrouting":
 		switch strings.ToLower(strings.TrimSpace(value)) {
 		case "1", "true", "yes", "on":

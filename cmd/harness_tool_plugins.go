@@ -39,6 +39,7 @@ func nativeToolPlugins() []nativeToolPlugin {
 		{tool: tool.WebSearchTool{}, eager: true},
 		{tool: tool.ToolSearchTool{}, eager: true},
 		{tool: tool.SkillTool{}, eager: true},
+		{tool: tool.MemoryTool{}, eager: true, available: func() bool { return tool.MemoryTool{}.EnabledForCatalog() }},
 		{tool: tool.SessionQueryTool{}, eager: true},
 		{tool: tool.ScheduleCreateTool{}, eager: true},
 		{tool: tool.ScheduleListTool{}, eager: true},

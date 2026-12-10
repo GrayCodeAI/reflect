@@ -3,6 +3,7 @@ package plugin
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/GrayCodeAI/reflect/internal/storage"
@@ -360,27 +361,69 @@ func FormatSkillsForPrompt(skills []SmartSkill) string {
 	return b.String()
 }
 
-// FormatSkillsCompact returns a compact listing of skill names and descriptions
-// suitable for system prompt injection. Unlike FormatSkillsForPrompt, it omits
-// full skill content to keep context lean. The LLM uses the Skill tool to load
-// full content on demand.
+// DefaultSkillsL0TokenBudget bounds the L0 listing in
+// FormatSkillsCompactBudgeted. Progressive disclosure levels
+// (P1-7/G22): L0 name + description always in prompt context; L1
+// full SKILL.md body via the Skill tool; L2 references/ files on
+// demand via Skill ref / LoadRef. Skills that do not fit the L0
+// budget are counted and reported explicitly in the listing — the
+// budget never silently drops a skill without saying so.
+const DefaultSkillsL0TokenBudget = 1024
+
+const skillsL0Header = "## Available Skills\n\n" +
+	"Use the Skill tool to load a skill's full instructions (add \"ref\" for a references/ file).\n\n"
+
+// EstimateSkillTokens is the same rough rune/4 estimate used by the
+// memory store budget, exported for disclosure accounting.
+func EstimateSkillTokens(text string) int {
+	n := len([]rune(text))
+	if n == 0 {
+		return 0
+	}
+	return (n + 3) / 4
+}
+
+// FormatSkillsCompact returns the L0 budgeted listing (names +
+// descriptions only, no bodies).
 func FormatSkillsCompact(skills []SmartSkill) string {
+	out, _ := FormatSkillsCompactBudgeted(skills, DefaultSkillsL0TokenBudget)
+	return out
+}
+
+// FormatSkillsCompactBudgeted renders the L0 listing within
+// budgetTokens (<=0 means the default budget). It returns the text
+// and the number of skills omitted because the budget ran out; the
+// text itself states the omission so the model never assumes the
+// listing is complete when it is not.
+func FormatSkillsCompactBudgeted(skills []SmartSkill, budgetTokens int) (string, int) {
 	if len(skills) == 0 {
-		return ""
+		return "", 0
+	}
+	if budgetTokens <= 0 {
+		budgetTokens = DefaultSkillsL0TokenBudget
 	}
 	var b strings.Builder
-	b.WriteString("## Available Skills\n\n")
-	b.WriteString("The following skills match your current context. Use the Skill tool to load a skill's full instructions.\n\n")
-	for _, s := range skills {
-		b.WriteString("- **")
-		b.WriteString(s.Name)
-		b.WriteString("**: ")
-		if s.Description != "" {
-			b.WriteString(s.Description)
+	b.WriteString(skillsL0Header)
+	used := EstimateSkillTokens(skillsL0Header)
+	omitted := 0
+	for i, s := range skills {
+		line := "- **" + s.Name + "**: " + s.Description + "\n"
+		cost := EstimateSkillTokens(line)
+		if used+cost > budgetTokens {
+			omitted = len(skills) - i
+			break
 		}
-		b.WriteString("\n")
+		b.WriteString(line)
+		used += cost
 	}
-	return b.String()
+	if omitted > 0 {
+		b.WriteString("+ ")
+		b.WriteString(strconv.Itoa(omitted))
+		b.WriteString(" more skill(s) not listed (L0 token budget exhausted). ")
+		b.WriteString("Load a known skill by name with the Skill tool, or ")
+		b.WriteString("raise the budget via FormatSkillsCompactBudgeted.\n")
+	}
+	return b.String(), omitted
 }
 
 // ParseSmartSkillPublic is the exported version of parseSmartSkill.
