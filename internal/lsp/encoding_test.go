@@ -190,8 +190,10 @@ func TestNegotiatePositionEncoding(t *testing.T) {
 		{"utf-16", PositionEncodingUTF16},   // offered and declared
 		{"UTF-16", PositionEncodingUTF16},   // case-insensitive
 		{" utf-16 ", PositionEncodingUTF16}, // whitespace-tolerant
-		{"utf-8", PositionEncodingUTF16},    // valid encoding but not offered: fall back
-		{"utf-32", PositionEncodingUTF16},   // not offered: fall back
+		{"utf-8", PositionEncodingUTF8},     // offered (second) and declared
+		{"UTF-8", PositionEncodingUTF8},     // case-insensitive
+		{" utf-8 ", PositionEncodingUTF8},   // whitespace-tolerant
+		{"utf-32", PositionEncodingUTF16},   // not offered: fall back to spec default
 		{"bogus", PositionEncodingUTF16},    // unknown: fall back
 		{"utf-16 ", PositionEncodingUTF16},  // trailing space
 	}
@@ -219,7 +221,8 @@ func TestPositionEncodingFromInitializeResult(t *testing.T) {
 		{"null capabilities", `{"capabilities":null}`, PositionEncodingUTF16},
 		{"null result", `null`, PositionEncodingUTF16},
 		{"empty result", ``, PositionEncodingUTF16},
-		{"declared utf-8 not offered", `{"capabilities":{"positionEncoding":"utf-8"}}`, PositionEncodingUTF16},
+		{"declared utf-8", `{"capabilities":{"positionEncoding":"utf-8"}}`, PositionEncodingUTF8},
+		{"declared utf-32 not offered", `{"capabilities":{"positionEncoding":"utf-32"}}`, PositionEncodingUTF16},
 		{"garbage", `{not json`, PositionEncodingUTF16},
 		{"other fields ignored", `{"serverInfo":{"name":"x"},"capabilities":{"positionEncoding":"utf-16","textDocumentSync":1}}`, PositionEncodingUTF16},
 	}
@@ -230,7 +233,7 @@ func TestPositionEncodingFromInitializeResult(t *testing.T) {
 	}
 }
 
-func TestInitializeParamsOfferUTF16Only(t *testing.T) {
+func TestInitializeParamsOfferUTF16ThenUTF8(t *testing.T) {
 	raw, err := json.Marshal(initializeParams())
 	if err != nil {
 		t.Fatal(err)
@@ -246,12 +249,37 @@ func TestInitializeParamsOfferUTF16Only(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := params.Capabilities.General.PositionEncodings
-	if len(got) != 1 || got[0] != "utf-16" {
-		t.Fatalf("initialize must offer exactly [\"utf-16\"], got %v (params: %s)", got, raw)
+	if len(got) != 2 || got[0] != "utf-16" || got[1] != "utf-8" {
+		t.Fatalf("initialize must offer exactly [\"utf-16\", \"utf-8\"] (UTF-16 preferred), got %v (params: %s)", got, raw)
 	}
 	// Offered list and negotiate must agree.
-	if enc := OfferedPositionEncodings(); len(enc) != 1 || enc[0] != PositionEncodingUTF16 {
-		t.Fatalf("OfferedPositionEncodings = %v, want [utf-16]", enc)
+	if enc := OfferedPositionEncodings(); len(enc) != 2 || enc[0] != PositionEncodingUTF16 || enc[1] != PositionEncodingUTF8 {
+		t.Fatalf("OfferedPositionEncodings = %v, want [utf-16 utf-8]", enc)
+	}
+}
+
+func TestEncodedLength(t *testing.T) {
+	// astralLine: 10 UTF-8 bytes, 6 UTF-16 units, 4 runes.
+	if got := EncodedLength(astralLine, PositionEncodingUTF8); got != 10 {
+		t.Errorf("utf-8 EncodedLength = %d, want 10 (byte length)", got)
+	}
+	if got := EncodedLength(astralLine, PositionEncodingUTF16); got != 6 {
+		t.Errorf("utf-16 EncodedLength = %d, want 6", got)
+	}
+	if got := EncodedLength(astralLine, PositionEncodingUTF32); got != 4 {
+		t.Errorf("utf-32 EncodedLength = %d, want 4 (rune count)", got)
+	}
+	if got := EncodedLength(astralLine, ""); got != 6 {
+		t.Errorf("empty encoding EncodedLength = %d, want 6 (spec-default UTF-16)", got)
+	}
+	// EncodedLength is the column of the end-of-string byte offset:
+	// ColumnToByteOffset must round-trip it back to len(s).
+	for _, enc := range []PositionEncoding{PositionEncodingUTF8, PositionEncodingUTF16, PositionEncodingUTF32} {
+		col := EncodedLength(astralLine, enc)
+		off, err := ColumnToByteOffset(astralLine, col, enc)
+		if err != nil || off != len(astralLine) {
+			t.Errorf("%s: column %d round-trips to byte %d (%v), want %d", enc, col, off, err, len(astralLine))
+		}
 	}
 }
 

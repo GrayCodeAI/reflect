@@ -1,11 +1,15 @@
 package lsp
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -211,6 +215,38 @@ func TestLSPClient_Language_Extra(t *testing.T) {
 
 	if client.Language() != "python" {
 		t.Errorf("expected language 'python', got %q", client.Language())
+	}
+}
+
+// TestLSPClientReadLoopDispatchesNumericID pins the pending-request key
+// normalization: callers register channels under int64 ids, but a JSON
+// response's numeric id decodes to float64 — as interface{} map keys those
+// never match, which dropped every response and timed out initialize
+// against any real server.
+func TestLSPClientReadLoopDispatchesNumericID(t *testing.T) {
+	r, w := io.Pipe()
+	client := &LSPClient{
+		stdout:   bufio.NewReader(r),
+		pending:  make(map[interface{}]chan json.RawMessage),
+		language: "go",
+	}
+	ch := make(chan json.RawMessage, 1)
+	client.pending[int64(7)] = ch
+	go client.readLoop()
+
+	body := `{"jsonrpc":"2.0","id":7,"result":{"capabilities":{"positionEncoding":"utf-8"}}}`
+	go func() {
+		fmt.Fprintf(w, "Content-Length: %d\r\n\r\n%s", len(body), body)
+		_ = w.Close()
+	}()
+
+	select {
+	case got := <-ch:
+		if !strings.Contains(string(got), `"utf-8"`) {
+			t.Errorf("dispatched result = %s, want capabilities payload", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("response with numeric id was not dispatched to the int64 pending channel")
 	}
 }
 

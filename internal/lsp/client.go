@@ -103,7 +103,7 @@ func (c *LSPClient) PositionEncoding() PositionEncoding {
 }
 
 // initializeParams builds the `initialize` request params, including
-// the offered position encodings (UTF-16 only; see
+// the offered position encodings (UTF-16 first, then UTF-8; see
 // OfferedPositionEncodings). Extracted so the wire offer is
 // unit-testable without spawning a server.
 func initializeParams() map[string]interface{} {
@@ -229,10 +229,18 @@ func (c *LSPClient) readLoop() {
 
 		// Response to a request
 		if msg.ID != nil {
+			// JSON numbers decode to float64, but callers register pending
+			// channels under int64 ids; as interface{} map keys float64(1)
+			// and int64(1) are different keys, so normalize integral ids
+			// back to int64 or every response would be dropped.
+			key := msg.ID
+			if f, ok := msg.ID.(float64); ok && f == float64(int64(f)) {
+				key = int64(f)
+			}
 			c.mu.Lock()
-			ch, ok := c.pending[msg.ID]
+			ch, ok := c.pending[key]
 			if ok {
-				delete(c.pending, msg.ID)
+				delete(c.pending, key)
 			}
 			c.mu.Unlock()
 			if ok {
