@@ -74,6 +74,9 @@ func init() {
 	evalCmd.AddCommand(evalResultsCmd)
 	evalCmd.AddCommand(evalCacheCmd)
 	evalCmd.AddCommand(newEvalLoopCmd())
+	evalCmd.AddCommand(evalExportCmd)
+	evalCmd.AddCommand(evalImportSeedCmd)
+	evalCmd.AddCommand(evalRegradeCmd)
 }
 
 func runEval(_ *cobra.Command, _ []string) error {

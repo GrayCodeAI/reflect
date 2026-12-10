@@ -8,8 +8,11 @@ import (
 	"path/filepath"
 	"time"
 
+	reflectmod "github.com/GrayCodeAI/reflect"
+	"github.com/GrayCodeAI/reflect/internal/atif"
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/harness/profile"
+	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
 // TrialHarness mounts a selected host profile on an isolated evaluation session.
@@ -60,6 +63,32 @@ type Trial struct {
 	EventsPath      string  `json:"events_path,omitempty"`
 	SourcePath      string  `json:"source_path,omitempty"`
 	ReproHash       string  `json:"repro_hash,omitempty"`
+	// Harbor-style trial layout (P1-10): config.json pins model/config,
+	// trajectory.json is the ATIF-v1.8 export, artifacts/ holds recorded
+	// outputs, verifier-result.json is the scorer verdict. Legacy paths
+	// above (transcript/events/source/result) are kept for compatibility.
+	ConfigPath     string       `json:"config_path,omitempty"`
+	TrajectoryPath string       `json:"trajectory_path,omitempty"`
+	ArtifactsDir   string       `json:"artifacts_dir,omitempty"`
+	VerifierPath   string       `json:"verifier_path,omitempty"`
+	ArtifactSHA256 string       `json:"artifact_sha256,omitempty"`
+	Score          float64      `json:"score,omitempty"`
+	Gates          []GateResult `json:"gates,omitempty"`
+}
+
+// TrialConfig is the pinned configuration recorded for one trial
+// (config.json). Model/provider/task hash/repro hash make a published
+// results table reproducible per version.
+type TrialConfig struct {
+	Task           string `json:"task"`
+	TaskHash       string `json:"task_hash,omitempty"`
+	Model          string `json:"model"`
+	Provider       string `json:"provider"`
+	Prompt         string `json:"prompt"`
+	MaxTurns       int    `json:"max_turns"`
+	ReproHash      string `json:"repro_hash,omitempty"`
+	ATIFVersion    string `json:"atif_version"`
+	ReflectVersion string `json:"reflect_version"`
 }
 
 // SaveJSON writes one private artifact inside a freshly allocated run directory.
@@ -92,6 +121,10 @@ func RunTrial(ctx context.Context, client engine.ChatClient, provider, model, pr
 	}
 	dir = filepath.Join(dir, t.Task)
 	if err := os.Mkdir(dir, 0o700); err != nil {
+		return t, err
+	}
+	t.ArtifactsDir = filepath.Join(dir, "artifacts")
+	if err := os.Mkdir(t.ArtifactsDir, 0o700); err != nil {
 		return t, err
 	}
 	if task != nil {
@@ -129,30 +162,105 @@ func RunTrial(ctx context.Context, client engine.ChatClient, provider, model, pr
 	if runErr != nil {
 		t.Status, t.Detail = "error", runErr.Error()
 	}
+
+	// Harbor-style evidence: ATIF trajectory + pinned config. The ATIF
+	// export is derived from the recorded transcript; a transcript that
+	// cannot be exported is an evidence-persistence failure.
+	traj, err := trialTrajectory(result.Transcript, prompt, t, result.TokensUsed, result.CostUSD)
+	if err != nil {
+		return t, err
+	}
+	t.TrajectoryPath = filepath.Join(dir, "trajectory.json")
+	trajData, err := atif.Marshal(traj)
+	if err != nil {
+		return t, fmt.Errorf("export ATIF trajectory: %w", err)
+	}
+	if err := os.WriteFile(t.TrajectoryPath, trajData, 0o600); err != nil {
+		return t, err
+	}
+	t.ConfigPath = filepath.Join(dir, "config.json")
+	if err := SaveJSON(t.ConfigPath, TrialConfig{
+		Task: t.Task, TaskHash: t.TaskHash, Model: t.Model, Provider: t.Provider,
+		Prompt: prompt, MaxTurns: cfg.MaxTurns, ReproHash: t.ReproHash,
+		ATIFVersion: atif.PinnedVersion, ReflectVersion: reflectmod.Version,
+	}); err != nil {
+		return t, err
+	}
+
+	verifier := VerifierResult{Task: t.Task, Status: t.Status, Detail: t.Detail, RecordedAt: time.Now().UTC()}
 	if task != nil {
 		source, err := os.ReadFile(filepath.Join(work, task.File))
 		if err != nil {
 			return t, fmt.Errorf("read submitted source: %w", err)
 		}
 		// Users may store artifacts inside a Go module. Keep submitted source
-		// out of later go build or go test package discovery.
+		// out of later go build or go test package discovery (legacy .txt),
+		// and record the canonical artifact under artifacts/<file>.
 		t.SourcePath = filepath.Join(dir, task.File+".txt")
 		if err := os.WriteFile(t.SourcePath, source, 0o600); err != nil {
 			return t, err
 		}
+		artifactPath := filepath.Join(t.ArtifactsDir, task.File)
+		if err := os.WriteFile(artifactPath, source, 0o600); err != nil {
+			return t, err
+		}
+		t.ArtifactSHA256 = artifactSHA256(source)
 		if runErr == nil {
 			start := time.Now()
-			passed, detail, err := Grade(ctx, source, task.Function, task.Inputs, task.Expected)
+			score, serr := DefaultScorer(ctx, ScoredInput{
+				Trajectory: traj, Trial: t, Case: task, Source: source, ArtifactPath: artifactPath,
+			})
 			t.GradeDuration = time.Since(start).String()
 			switch {
-			case err != nil:
-				t.Status, t.Detail = "error", err.Error()
-			case passed:
-				t.Status, t.Detail = "passed", detail
+			case serr != nil:
+				t.Status, t.Detail = "error", serr.Error()
+				verifier = VerifierResult{Task: t.Task, Status: "error", Detail: serr.Error(),
+					GradeDuration: t.GradeDuration, ArtifactSHA256: t.ArtifactSHA256, RecordedAt: time.Now().UTC()}
 			default:
-				t.Status, t.Detail = "failed", detail
+				t.Score, t.Gates = score.Score, score.Gates
+				if score.Passed {
+					t.Status = "passed"
+				} else {
+					t.Status = "failed"
+				}
+				t.Detail = score.Detail
+				verifier = verifierResultFromScore(t.Task, score, time.Since(start), source, false)
 			}
+		} else {
+			verifier.Status, verifier.Detail, verifier.ArtifactSHA256 = t.Status, t.Detail, t.ArtifactSHA256
 		}
+	} else {
+		verifier.Status = "ungraded"
+		verifier.Gates = []GateResult{{Name: "verifier", Passed: false, Detail: "ungraded prompt trial"}}
+	}
+	t.VerifierPath = filepath.Join(dir, "verifier-result.json")
+	if err := SaveJSON(t.VerifierPath, verifier); err != nil {
+		return t, err
 	}
 	return t, SaveJSON(filepath.Join(dir, "result.json"), t)
+}
+
+// trialTrajectory exports the recorded transcript to ATIF. An empty
+// transcript (canceled before any turn persisted) still yields the single
+// user prompt step so the artifact validates.
+func trialTrajectory(transcript []byte, prompt string, t Trial, tokensUsed int, costUSD float64) (atif.Trajectory, error) {
+	var msgs []types.RelayMessage
+	if len(transcript) > 0 {
+		if err := json.Unmarshal(transcript, &msgs); err != nil {
+			return atif.Trajectory{}, fmt.Errorf("decode transcript for ATIF export: %w", err)
+		}
+	}
+	if len(msgs) == 0 {
+		msgs = []types.RelayMessage{{Role: "user", Content: prompt}}
+	}
+	opts := atif.ConvertOptions{AgentVersion: reflectmod.Version, ModelName: t.Model}
+	if tokensUsed > 0 {
+		// TokensUsed is prompt+completion combined; ATIF final_metrics keeps
+		// the axes separate, so record the combined count as agent extra.
+		opts.Extra = map[string]any{"reflect_tokens_used_total": tokensUsed}
+	}
+	if costUSD > 0 {
+		opts.CostUSD = &costUSD
+	}
+	return atif.FromMessages(msgs, opts)
 }
