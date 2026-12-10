@@ -9,7 +9,6 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/engine/control"
 	"github.com/GrayCodeAI/reflect/internal/engine/lifecycle"
-	"github.com/GrayCodeAI/reflect/internal/engine/review"
 	"github.com/GrayCodeAI/reflect/internal/engine/streaming"
 	"github.com/GrayCodeAI/reflect/internal/engine/validation"
 
@@ -25,7 +24,7 @@ import (
 
 // LifecycleService is the Session's view of the self-improvement and
 // observability surface: do-omom-loop detection, snowball detection,
-// beliefs, backtrack, limits, critic, shadow, cascade model selection,
+// beliefs, backtrack, limits, cascade model selection,
 // reflect, sleeptime, agent-distill, skill-distill, file-mention
 // detection, response caching, steering queue, belief recording, agents
 // accumulator, and the few-shot + adaptive-prompt memory. These are
@@ -50,10 +49,6 @@ type LifecycleService struct {
 	beliefs *BeliefState
 	// decision recording.
 	backtrack *control.BacktrackEngine
-	// post-write critics.
-	critic *review.Critic
-	// pre-edit shadow validation.
-	shadow *branching.ShadowWorkspace
 	// verbal self-reflection on tool failure.
 	reflector *Reflector
 	// few-shot + adaptive prompt.
@@ -264,8 +259,6 @@ func (s *LifecycleService) SetCascade(c *branching.CascadeRouter)       { s.casc
 func (s *LifecycleService) SetSmartRouting(c *smartrouting.Config)      { s.smartRouting = c }
 func (s *LifecycleService) SetLifecycle(l *lifecycle.SessionLifecycle)  { s.lifecycle = l }
 func (s *LifecycleService) SetReflector(r *Reflector)                   { s.reflector = r }
-func (s *LifecycleService) SetCritic(c *review.Critic)                  { s.critic = c }
-func (s *LifecycleService) SetShadow(sh *branching.ShadowWorkspace)     { s.shadow = sh }
 func (s *LifecycleService) SetFewShotStore(f *scaffold.FewShotStore)    { s.fewShotStore = f }
 func (s *LifecycleService) SetAdaptivePrompt(a *AdaptivePrompt)         { s.adaptivePrompt = a }
 func (s *LifecycleService) SetActivity(act *memory.ActivityTracker)     { s.activity = act }
@@ -278,8 +271,6 @@ func (s *LifecycleService) SetTestLoop(loop *validation.TestLoop)       { s.test
 func (s *LifecycleService) Beliefs() *BeliefState                   { return s.beliefs }
 func (s *LifecycleService) Backtrack() *control.BacktrackEngine     { return s.backtrack }
 func (s *LifecycleService) Limits() *lifecycle.LimitTracker         { return s.limits }
-func (s *LifecycleService) Critic() *review.Critic                  { return s.critic }
-func (s *LifecycleService) Shadow() *branching.ShadowWorkspace      { return s.shadow }
 func (s *LifecycleService) Reflector() *Reflector                   { return s.reflector }
 func (s *LifecycleService) Cascade() *branching.CascadeRouter       { return s.cascade }
 func (s *LifecycleService) SmartRouting() *smartrouting.Config      { return s.smartRouting }

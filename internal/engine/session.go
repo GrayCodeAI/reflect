@@ -143,11 +143,9 @@ type Session struct {
 	//   Autonomy       -> s.PermSvc().RuntimeState().Autonomy
 	//   Plan           -> s.Plan (legacy field; not yet on a sub-service)
 	//   Beliefs        -> s.LifecycleSvc().Beliefs()
-	//   Critic         -> s.LifecycleSvc().Critic()
 	//   Backtrack      -> s.LifecycleSvc().Backtrack()
 	//   Limits         -> s.LifecycleSvc().Limits()
 	//   Trajectory     -> legacy field; not yet on a sub-service
-	//   Shadow         -> s.LifecycleSvc().Shadow()
 	//   ConversationGraph -> s.Persistence().Graph()
 	//   Sleeptime      -> s.MemorySvc().Sleeptime()
 	//   Activity       -> s.MemorySvc().Activity()
