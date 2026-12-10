@@ -180,21 +180,27 @@ func TestFindSymbolPosition(t *testing.T) {
 		name       string
 		text       string
 		symbol     string
+		enc        lsp.PositionEncoding
 		wantLine   int
 		wantColumn int
 		wantOK     bool
 	}{
-		{"middle of file", "package main\n\nvar count = 0\n", "count", 3, 5, true},
-		{"second line", "a := 1\nname := 2\n", "name", 2, 1, true},
-		{"word boundary respected", "namePrefix := 1\n", "name", 0, 0, false},
-		{"absent symbol", "a := 1\n", "missing", 0, 0, false},
-		{"empty symbol", "a := 1\n", "", 0, 0, false},
-		{"regex metachars quoted", "x := a.b\n", "a.b", 1, 6, true},
-		{"utf16 column", "x := \"𝄞\"; alpha = 1\n", "alpha", 1, 12, true},
+		{"middle of file", "package main\n\nvar count = 0\n", "count", lsp.PositionEncodingUTF16, 3, 5, true},
+		{"second line", "a := 1\nname := 2\n", "name", lsp.PositionEncodingUTF16, 2, 1, true},
+		{"word boundary respected", "namePrefix := 1\n", "name", lsp.PositionEncodingUTF16, 0, 0, false},
+		{"absent symbol", "a := 1\n", "missing", lsp.PositionEncodingUTF16, 0, 0, false},
+		{"empty symbol", "a := 1\n", "", lsp.PositionEncodingUTF16, 0, 0, false},
+		{"regex metachars quoted", "x := a.b\n", "a.b", lsp.PositionEncodingUTF16, 1, 6, true},
+		// "x := \"𝄞\"; " prefixes alpha: 11 UTF-16 units, 13 UTF-8 bytes,
+		// 10 runes — so the 1-based column is 12 / 14 / 11 respectively.
+		{"utf16 column", "x := \"𝄞\"; alpha = 1\n", "alpha", lsp.PositionEncodingUTF16, 1, 12, true},
+		{"utf8 byte column", "x := \"𝄞\"; alpha = 1\n", "alpha", lsp.PositionEncodingUTF8, 1, 14, true},
+		{"utf32 rune column", "x := \"𝄞\"; alpha = 1\n", "alpha", lsp.PositionEncodingUTF32, 1, 11, true},
+		{"empty encoding is utf16", "x := \"𝄞\"; alpha = 1\n", "alpha", "", 1, 12, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			line, column, ok := findSymbolPosition(tc.text, tc.symbol)
+			line, column, ok := findSymbolPosition(tc.text, tc.symbol, tc.enc)
 			if ok != tc.wantOK {
 				t.Fatalf("ok = %v, want %v", ok, tc.wantOK)
 			}
@@ -277,6 +283,7 @@ func TestApplyTextEdits(t *testing.T) {
 		name    string
 		content string
 		edits   []lsp.TextEdit
+		enc     lsp.PositionEncoding // empty means UTF-16 (spec default), as before
 		want    string
 		wantErr string
 	}{
@@ -300,6 +307,13 @@ func TestApplyTextEdits(t *testing.T) {
 			content: "x := \"𝄞\"; alpha = 1\n",
 			edits:   []lsp.TextEdit{{Range: rng(0, 11, 0, 16), NewText: "beta"}},
 			want:    "x := \"𝄞\"; beta = 1\n",
+		},
+		{
+			name:    "utf8 positions",
+			content: "x := \"𝄞\"; alpha = 1\n",
+			edits:   []lsp.TextEdit{{Range: rng(0, 13, 0, 18), NewText: "beta"}},
+			want:    "x := \"𝄞\"; beta = 1\n",
+			enc:     lsp.PositionEncodingUTF8,
 		},
 		{
 			name:    "no edits",
@@ -337,7 +351,7 @@ func TestApplyTextEdits(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := applyTextEdits(tc.content, tc.edits)
+			got, err := applyTextEdits(tc.content, tc.edits, tc.enc)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("error = %v, want substring %q", err, tc.wantErr)
@@ -371,7 +385,7 @@ func TestApplyWorkspaceEdit_Success(t *testing.T) {
 		},
 	}}
 
-	summary, err := applyWorkspaceEdit(testCtx(), edit)
+	summary, err := applyWorkspaceEdit(testCtx(), edit, lsp.PositionEncodingUTF16)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -466,7 +480,7 @@ func TestApplyWorkspaceEdit_RejectedByGuards(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = applyWorkspaceEdit(tc.ctx(path), edit)
+			_, err = applyWorkspaceEdit(tc.ctx(path), edit, lsp.PositionEncodingUTF16)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("error = %v, want substring %q", err, tc.wantErr)
 			}
@@ -501,7 +515,7 @@ func TestApplyWorkspaceEdit_BadEditLeavesFilesUnmodified(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = applyWorkspaceEdit(testCtx(), edit)
+	_, err = applyWorkspaceEdit(testCtx(), edit, lsp.PositionEncodingUTF16)
 	if err == nil || !strings.Contains(err.Error(), "out of range") {
 		t.Fatalf("error = %v, want out-of-range failure", err)
 	}
@@ -534,7 +548,7 @@ func TestApplyWorkspaceEdit_OverlappingEditsRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = applyWorkspaceEdit(testCtx(), edit)
+	_, err = applyWorkspaceEdit(testCtx(), edit, lsp.PositionEncodingUTF16)
 	if err == nil || !strings.Contains(err.Error(), "overlapping") {
 		t.Fatalf("error = %v, want overlapping-edit failure", err)
 	}
@@ -553,7 +567,7 @@ func TestApplyWorkspaceEdit_UTF16Positions(t *testing.T) {
 	edit := &lsp.WorkspaceEdit{Changes: map[string][]lsp.TextEdit{
 		lspFileURI(path): {{Range: rng(0, 11, 0, 16), NewText: "beta"}},
 	}}
-	if _, err := applyWorkspaceEdit(testCtx(), edit); err != nil {
+	if _, err := applyWorkspaceEdit(testCtx(), edit, lsp.PositionEncodingUTF16); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
@@ -562,6 +576,45 @@ func TestApplyWorkspaceEdit_UTF16Positions(t *testing.T) {
 	}
 	if got, want := string(data), "x := \"𝄞\"; beta = 1\n"; got != want {
 		t.Errorf("content = %q, want %q", got, want)
+	}
+}
+
+func TestApplyWorkspaceEdit_UTF8Positions(t *testing.T) {
+	// Same fixture as the UTF-16 test, but the range is expressed in UTF-8
+	// byte columns (alpha at bytes 13..18) as a UTF-8-negotiating server
+	// would send it. Applied as UTF-16 it would splice mid-symbol.
+	path := filepath.Join(t.TempDir(), "a.go")
+	mustWriteFile(t, path, "x := \"𝄞\"; alpha = 1\n")
+	edit := &lsp.WorkspaceEdit{Changes: map[string][]lsp.TextEdit{
+		lspFileURI(path): {{Range: rng(0, 13, 0, 18), NewText: "beta"}},
+	}}
+	if _, err := applyWorkspaceEdit(testCtx(), edit, lsp.PositionEncodingUTF8); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(data), "x := \"𝄞\"; beta = 1\n"; got != want {
+		t.Errorf("content = %q, want %q", got, want)
+	}
+}
+
+func TestOldNameFromRangeEncodings(t *testing.T) {
+	content := "x := \"𝄞\"; alpha = 1\n"
+	// UTF-8 range for alpha: bytes 13..18.
+	r8 := &lsp.Range{Start: lsp.Position{Line: 0, Character: 13}, End: lsp.Position{Line: 0, Character: 18}}
+	if got, err := oldNameFromRange(content, r8, lsp.PositionEncodingUTF8); err != nil || got != "alpha" {
+		t.Errorf("utf-8 range: got %q, %v; want alpha", got, err)
+	}
+	// UTF-16 range for alpha: units 11..16.
+	r16 := &lsp.Range{Start: lsp.Position{Line: 0, Character: 11}, End: lsp.Position{Line: 0, Character: 16}}
+	if got, err := oldNameFromRange(content, r16, lsp.PositionEncodingUTF16); err != nil || got != "alpha" {
+		t.Errorf("utf-16 range: got %q, %v; want alpha", got, err)
+	}
+	// The UTF-8 range read as UTF-16 must not silently yield alpha.
+	if got, err := oldNameFromRange(content, r8, lsp.PositionEncodingUTF16); err == nil && got == "alpha" {
+		t.Errorf("utf-8 range as utf-16 yielded %q; encodings must not be interchangeable", got)
 	}
 }
 
@@ -577,7 +630,7 @@ func TestApplyWorkspaceEdit_Empty(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := applyWorkspaceEdit(testCtx(), tc.edit)
+			_, err := applyWorkspaceEdit(testCtx(), tc.edit, lsp.PositionEncodingUTF16)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("error = %v, want substring %q", err, tc.wantErr)
 			}
@@ -591,7 +644,7 @@ func TestApplyWorkspaceEdit_UnsupportedURI(t *testing.T) {
 	edit := &lsp.WorkspaceEdit{Changes: map[string][]lsp.TextEdit{
 		"untitled:Untitled-1": {{Range: rng(0, 0, 0, 7), NewText: "xyz"}},
 	}}
-	_, err := applyWorkspaceEdit(testCtx(), edit)
+	_, err := applyWorkspaceEdit(testCtx(), edit, lsp.PositionEncodingUTF16)
 	if err == nil || !strings.Contains(err.Error(), "only file:// URIs are applied") {
 		t.Fatalf("error = %v, want unsupported-URI failure", err)
 	}

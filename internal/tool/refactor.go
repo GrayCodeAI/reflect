@@ -934,7 +934,7 @@ func (rt RefactorTool) renameSymbol(ctx context.Context, file, oldName, newName 
 				}
 				// Apply failures (permissions, protected paths, credentials)
 				// must not be masked by the fallback: propagate them.
-				if _, err := applyWorkspaceEdit(ctx, outcome.Edit); err != nil {
+				if _, err := applyWorkspaceEdit(ctx, outcome.Edit, outcome.Encoding); err != nil {
 					return nil, err
 				}
 				return &RefactoringResult{

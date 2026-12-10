@@ -19,12 +19,21 @@ const (
 )
 
 // OfferedPositionEncodings returns the encodings offered to servers in
-// `initialize`, in preference order. Only UTF-16 is offered: the
-// existing position-producing/consuming tooling (internal/tool rename
-// path) is UTF-16-correct, and servers that ignore the capability
-// default to UTF-16 per spec, so UTF-16 is safe on the wire either way.
+// `initialize`, in preference order: UTF-16 first, then UTF-8.
+//
+// UTF-16 is preferred so dual-support servers stay on the encoding every
+// existing consumer already followed, including the passthrough sites
+// whose unit is the negotiated encoding by construction (tool-input
+// columns forwarded to the server, and displayed server columns).
+// UTF-8 is offered second so a server that cannot do UTF-16 negotiates
+// UTF-8 instead of being silently forced onto the spec-default UTF-16;
+// every splicing site (rename edits, prepare-rename ranges, formatting
+// edits) converts through the negotiated encoding. A server that
+// declares nothing, or declares an encoding that was not offered (e.g.
+// UTF-32), negotiates the spec default, UTF-16. See
+// docs/plans/top20-improve5-batch-c.md.
 func OfferedPositionEncodings() []PositionEncoding {
-	return []PositionEncoding{PositionEncodingUTF16}
+	return []PositionEncoding{PositionEncodingUTF16, PositionEncodingUTF8}
 }
 
 // NormalizePositionEncoding maps an encoding name to a supported one.
@@ -135,6 +144,22 @@ func ColumnToByteOffset(line string, column int, enc PositionEncoding) (int, err
 			return len(line), nil
 		}
 		return 0, fmt.Errorf("column %d beyond end of line (line is %d %s units)", column+1, units, NormalizePositionEncoding(enc).unitName())
+	}
+}
+
+// EncodedLength returns the length of s in units of enc: bytes for
+// UTF-8, UTF-16 code units for UTF-16 (and for the empty/unknown spec
+// default), and runes for UTF-32. It is the inverse of
+// ColumnToByteOffset for a prefix string: the column of the byte offset
+// len(s) in s under enc.
+func EncodedLength(s string, enc PositionEncoding) int {
+	switch NormalizePositionEncoding(enc) {
+	case PositionEncodingUTF8:
+		return len(s)
+	case PositionEncodingUTF32:
+		return utf8.RuneCountInString(s)
+	default:
+		return UTF16Length(s)
 	}
 }
 

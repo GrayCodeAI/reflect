@@ -115,12 +115,14 @@ func (m *LSPManager) FormatFile(ctx context.Context, filePath string) (bool, err
 }
 
 // ApplyTextEdits applies LSP text edits to content, interpreting
-// Character offsets as UTF-16 code units — the LSP spec default and
-// the only encoding this client offers in `initialize` (see
-// OfferedPositionEncodings). Edits are applied in reverse document
-// order so earlier offsets stay valid; any edit outside the document
-// is rejected rather than partially applied. CRLF content is
-// normalised to LF for application and restored afterwards.
+// Character offsets as UTF-16 code units — the LSP spec default.
+// Callers holding a negotiated client must use
+// ApplyTextEditsWithEncoding with client.PositionEncoding() instead;
+// this wrapper exists for callers (and tests) with no negotiated
+// encoding. Edits are applied in reverse document order so earlier
+// offsets stay valid; any edit outside the document is rejected
+// rather than partially applied. CRLF content is normalised to LF
+// for application and restored afterwards.
 func ApplyTextEdits(content string, edits []TextEdit) (string, error) {
 	return ApplyTextEditsWithEncoding(content, edits, PositionEncodingUTF16)
 }

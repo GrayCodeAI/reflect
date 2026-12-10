@@ -48,7 +48,7 @@ func (LSPTool) Schema() ToolSchema {
 			"action":   {Type: "string", Enum: []interface{}{"diagnostics", "definition", "references", "implementations", "prepare_rename", "rename"}, Description: "LSP action"},
 			"path":     {Type: "string", Description: "File path"},
 			"line":     {Type: "integer", Description: "Line number (1-based)"},
-			"column":   {Type: "integer", Description: "Column number (1-based)"},
+			"column":   {Type: "integer", Description: "Column number (1-based), in the language server's negotiated position encoding units (UTF-16 unless the server negotiated UTF-8, where it is a byte column); columns in results use the same units. Ignored when symbol is given"},
 			"symbol":   {Type: "string", Description: "Symbol name to look up (alternative to line/column); for rename/prepare_rename the current name, used to auto-locate and label the preview"},
 			"new_name": {Type: "string", Description: "New symbol name (required for rename/prepare_rename)"},
 			"root":     {Type: "string", Description: "Project root directory (default: current dir)"},
@@ -126,6 +126,11 @@ func (t LSPTool) executeLanguageServer(ctx context.Context, action, path string,
 	uri := (&url.URL{Scheme: "file", Path: filepath.ToSlash(absPath)}).String()
 	var result string
 	err = t.Manager.Execute(ctx, lang, action != "rename", func(client *lsp.LSPClient) error {
+		// Positions flow in negotiated-encoding units end to end here: the
+		// caller's 1-based column is forwarded verbatim (see the column
+		// contract on LSPInput) and the server's Characters are displayed
+		// verbatim. Nothing is spliced from these numbers, so there is no
+		// local conversion to apply.
 		if err := client.DidOpen(ctx, uri, lang, 1, string(text)); err != nil {
 			return err
 		}
@@ -211,6 +216,10 @@ type lspRenameOutcome struct {
 	Edits   int
 	PerFile []lspRenameFileEdits
 	Edit    *lsp.WorkspaceEdit
+	// Encoding is the position encoding negotiated with the server (the
+	// zero value means the spec-default UTF-16). Edit ranges in Edit are
+	// expressed in this encoding and must be applied with it.
+	Encoding lsp.PositionEncoding
 }
 
 // executeRename implements the rename and prepare_rename actions. Both go
@@ -248,7 +257,7 @@ func (t LSPTool) executeRename(ctx context.Context, p LSPInput) (string, error) 
 	var b strings.Builder
 	b.WriteString(formatRenamePreview(outcome))
 	if !readOnly {
-		summary, err := applyWorkspaceEdit(ctx, outcome.Edit)
+		summary, err := applyWorkspaceEdit(ctx, outcome.Edit, outcome.Encoding)
 		if err != nil {
 			return "", err
 		}
@@ -295,19 +304,32 @@ func lspRenameEdits(ctx context.Context, mgr *lsp.LSPManager, path string, line,
 	if err != nil {
 		return nil, fmt.Errorf("lsp rename: read %s: %w", absPath, err)
 	}
+	autoLocate := false
 	if line < 1 || column < 1 {
 		if oldHint == "" {
 			return nil, fmt.Errorf("lsp rename: line and column (1-based) are required when symbol is not provided")
 		}
-		l, c, found := findSymbolPosition(string(text), oldHint)
-		if !found {
-			return nil, fmt.Errorf("lsp rename: symbol %q not found in %s; %s", oldHint, path, fallbackHint)
-		}
-		line, column = l, c
+		autoLocate = true
 	}
 	uri := (&url.URL{Scheme: "file", Path: filepath.ToSlash(absPath)}).String()
 	outcome := &lspRenameOutcome{OldName: oldHint, NewName: newName}
+	// resolvedLine/resolvedColumn are the 1-based position actually sent to
+	// the server. The auto-located values are only known inside the Execute
+	// closure, once the negotiated position encoding is available: the
+	// column must be expressed in that encoding (UTF-8 columns are byte
+	// offsets), never in a pre-client guess.
+	resolvedLine, resolvedColumn := line, column
 	err = mgr.Execute(ctx, lang, readOnly, func(client *lsp.LSPClient) error {
+		enc := client.PositionEncoding()
+		outcome.Encoding = enc
+		if autoLocate {
+			l, c, found := findSymbolPosition(string(text), oldHint, enc)
+			if !found {
+				return fmt.Errorf("symbol %q not found in %s; %s", oldHint, path, fallbackHint)
+			}
+			line, column = l, c
+		}
+		resolvedLine, resolvedColumn = line, column
 		if err := client.DidOpen(ctx, uri, lang, 1, string(text)); err != nil {
 			return fmt.Errorf("didOpen: %w", err)
 		}
@@ -319,7 +341,7 @@ func lspRenameEdits(ctx context.Context, mgr *lsp.LSPManager, path string, line,
 		if err != nil {
 			return fmt.Errorf("prepare rename: %w", err)
 		}
-		if old, serr := oldNameFromRange(string(text), prepare); serr == nil && old != "" {
+		if old, serr := oldNameFromRange(string(text), prepare, enc); serr == nil && old != "" {
 			outcome.OldName = old
 		}
 		edit, err := client.Rename(ctx, uri, line-1, column-1, newName)
@@ -333,7 +355,7 @@ func lspRenameEdits(ctx context.Context, mgr *lsp.LSPManager, path string, line,
 		return nil, fmt.Errorf("lsp rename via %s server: %w; %s", lang, err, fallbackHint)
 	}
 	if outcome.Edit == nil || len(outcome.Edit.Changes) == 0 {
-		return nil, fmt.Errorf("the %s language server returned no rename edits for %s:%d:%d — the symbol may not be renamable at this position, or the server lacks rename support; %s", lang, path, line, column, fallbackHint)
+		return nil, fmt.Errorf("the %s language server returned no rename edits for %s:%d:%d — the symbol may not be renamable at this position, or the server lacks rename support; %s", lang, path, resolvedLine, resolvedColumn, fallbackHint)
 	}
 	if err := outcome.summarize(); err != nil {
 		return nil, err
@@ -394,8 +416,12 @@ func formatRenamePreview(o *lspRenameOutcome) string {
 // permission-checked (allowed directories, sensitive paths, protected paths),
 // the computed content is scanned for credentials, and the writes are staged
 // into an atomic Transaction whose Commit rolls everything back if any file
-// fails. It never writes files directly.
-func applyWorkspaceEdit(ctx context.Context, edit *lsp.WorkspaceEdit) (string, error) {
+// fails. It never writes files directly. enc is the position encoding the
+// edit's ranges are expressed in (the encoding negotiated with the server
+// that produced them; the zero value means the spec-default UTF-16) —
+// applying ranges under any other encoding would splice at wrong byte
+// offsets on non-ASCII lines.
+func applyWorkspaceEdit(ctx context.Context, edit *lsp.WorkspaceEdit, enc lsp.PositionEncoding) (string, error) {
 	if edit == nil || len(edit.Changes) == 0 {
 		return "", fmt.Errorf("workspace edit is empty; nothing to apply")
 	}
@@ -430,7 +456,7 @@ func applyWorkspaceEdit(ctx context.Context, edit *lsp.WorkspaceEdit) (string, e
 		if err != nil {
 			return "", fmt.Errorf("read %s: %w", path, err)
 		}
-		newContent, err := applyTextEdits(string(data), edits)
+		newContent, err := applyTextEdits(string(data), edits, enc)
 		if err != nil {
 			return "", fmt.Errorf("apply rename edits to %s: %w", path, err)
 		}
@@ -452,11 +478,12 @@ func applyWorkspaceEdit(ctx context.Context, edit *lsp.WorkspaceEdit) (string, e
 	return fmt.Sprintf("Applied rename to %d file(s) (%d edit(s)); transaction %s committed.", staged, totalEdits, tx.ID), nil
 }
 
-// applyTextEdits applies LSP text edits to content. Positions are 0-based line
-// and UTF-16 character offsets per the LSP specification. Edits are applied
-// from the last position to the first so earlier offsets stay valid;
-// overlapping edits are rejected.
-func applyTextEdits(content string, edits []lsp.TextEdit) (string, error) {
+// applyTextEdits applies LSP text edits to content. Positions are 0-based
+// line and character offsets in enc units (the encoding negotiated with
+// the server that produced the edits; the zero value is the spec-default
+// UTF-16). Edits are applied from the last position to the first so
+// earlier offsets stay valid; overlapping edits are rejected.
+func applyTextEdits(content string, edits []lsp.TextEdit, enc lsp.PositionEncoding) (string, error) {
 	if len(edits) == 0 {
 		return content, nil
 	}
@@ -467,11 +494,11 @@ func applyTextEdits(content string, edits []lsp.TextEdit) (string, error) {
 	}
 	spans := make([]span, 0, len(edits))
 	for i, e := range edits {
-		start, err := positionOffset(starts, content, e.Range.Start)
+		start, err := positionOffset(starts, content, e.Range.Start, enc)
 		if err != nil {
 			return "", fmt.Errorf("edit %d: %w", i, err)
 		}
-		end, err := positionOffset(starts, content, e.Range.End)
+		end, err := positionOffset(starts, content, e.Range.End, enc)
 		if err != nil {
 			return "", fmt.Errorf("edit %d: %w", i, err)
 		}
@@ -510,9 +537,10 @@ func lineStartOffsets(content string) []int {
 	return starts
 }
 
-// positionOffset converts a 0-based LSP position (UTF-16 character units)
-// into a byte offset in content.
-func positionOffset(lineStarts []int, content string, pos lsp.Position) (int, error) {
+// positionOffset converts a 0-based LSP position (character units in enc,
+// the encoding negotiated with the producing server) into a byte offset
+// in content.
+func positionOffset(lineStarts []int, content string, pos lsp.Position, enc lsp.PositionEncoding) (int, error) {
 	if pos.Line < 0 {
 		return 0, fmt.Errorf("negative line %d", pos.Line)
 	}
@@ -526,27 +554,18 @@ func positionOffset(lineStarts []int, content string, pos lsp.Position) (int, er
 	// A CRLF line terminator is not part of the LSP line, so trim it before
 	// mapping the character column.
 	line := strings.TrimSuffix(content[lineStarts[pos.Line]:lineEnd], "\r")
-	byteOff, err := utf16ColumnToByteOffset(line, pos.Character)
+	byteOff, err := lsp.ColumnToByteOffset(line, pos.Character, enc)
 	if err != nil {
 		return 0, fmt.Errorf("line %d: %w", pos.Line+1, err)
 	}
 	return lineStarts[pos.Line] + byteOff, nil
 }
 
-// utf16ColumnToByteOffset maps a 0-based UTF-16 character column to the byte
-// offset of that column in line. Runes outside the BMP count as two units, per
-// the LSP specification's default UTF-16 position encoding. The conversion
-// itself lives in internal/lsp (shared with format-on-edit); this wrapper
-// keeps the rename path's UTF-16 assumption explicit — the client only ever
-// negotiates UTF-16.
-func utf16ColumnToByteOffset(line string, column int) (int, error) {
-	return lsp.ColumnToByteOffset(line, column, lsp.PositionEncodingUTF16)
-}
-
 // oldNameFromRange extracts the symbol text covered by a PrepareRename range.
-// A nil range or an empty range carries no name: some servers answer
+// enc is the position encoding negotiated with the server that produced the
+// range. A nil range or an empty range carries no name: some servers answer
 // prepareRename with a null/error payload that decodes to a zero range.
-func oldNameFromRange(content string, r *lsp.Range) (string, error) {
+func oldNameFromRange(content string, r *lsp.Range, enc lsp.PositionEncoding) (string, error) {
 	if r == nil {
 		return "", nil
 	}
@@ -554,11 +573,11 @@ func oldNameFromRange(content string, r *lsp.Range) (string, error) {
 		return "", nil
 	}
 	starts := lineStartOffsets(content)
-	start, err := positionOffset(starts, content, r.Start)
+	start, err := positionOffset(starts, content, r.Start, enc)
 	if err != nil {
 		return "", fmt.Errorf("prepare-rename range: %w", err)
 	}
-	end, err := positionOffset(starts, content, r.End)
+	end, err := positionOffset(starts, content, r.End, enc)
 	if err != nil {
 		return "", fmt.Errorf("prepare-rename range: %w", err)
 	}
@@ -569,9 +588,11 @@ func oldNameFromRange(content string, r *lsp.Range) (string, error) {
 }
 
 // findSymbolPosition locates the first word-boundary occurrence of symbol in
-// text and returns its 1-based line and 1-based UTF-16 column. Identifiers are
-// ASCII in practice, but the column walk is UTF-16-aware for correctness.
-func findSymbolPosition(text, symbol string) (int, int, bool) {
+// text and returns its 1-based line and 1-based column in enc units (the
+// encoding negotiated with the server the position will be sent to; UTF-8
+// columns are byte columns). Identifiers are ASCII in practice, but the
+// column walk is encoding-aware for correctness on non-ASCII prefixes.
+func findSymbolPosition(text, symbol string, enc lsp.PositionEncoding) (int, int, bool) {
 	if symbol == "" {
 		return 0, 0, false
 	}
@@ -586,13 +607,8 @@ func findSymbolPosition(text, symbol string) (int, int, bool) {
 	if idx := strings.LastIndex(prefix, "\n"); idx >= 0 {
 		lineStart = idx + 1
 	}
-	column := utf16Length(text[lineStart:loc[0]]) + 1
+	column := lsp.EncodedLength(text[lineStart:loc[0]], enc) + 1
 	return line, column, true
-}
-
-// utf16Length returns the length of s in UTF-16 code units.
-func utf16Length(s string) int {
-	return lsp.UTF16Length(s)
 }
 
 // pathFromFileURI converts a file:// URI from a language server into a
