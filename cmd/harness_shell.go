@@ -8,6 +8,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/sandbox"
 	"github.com/GrayCodeAI/reflect/internal/sandbox/e2b"
 	"github.com/GrayCodeAI/reflect/internal/tool"
+	"github.com/GrayCodeAI/reflect/internal/workspace"
 )
 
 func profileSandbox(raw json.RawMessage) (sandbox.Config, error) {
@@ -41,6 +42,21 @@ func e2bShell(raw json.RawMessage) (*e2b.Shell, error) {
 func validateE2BShell(raw json.RawMessage) error {
 	_, err := e2bShell(raw)
 	return err
+}
+
+// profileWorkspace is the harness-profile → Workspace seam (P1-6/G07).
+// Minimal-invasive wiring: shell.sandbox/shell.e2b stay BashTool backends
+// exactly as-is (profileShell below); the default/shell.settings shell maps
+// to the v1 LocalWorkspace rooted at root. Docker/SSH Workspace impls are
+// deferred — other shell choices return an honest error rather than a
+// silently-wrong local workspace.
+func profileWorkspace(plan profile.Plan, root string) (workspace.Workspace, error) {
+	switch name := plan.Choice("shell"); name {
+	case "", "shell.settings":
+		return workspace.NewLocalAt(root)
+	default:
+		return nil, fmt.Errorf("shell provider %q has no Workspace implementation in v1 (LocalWorkspace only; shell.sandbox/shell.e2b stay BashTool backends)", name)
+	}
 }
 
 func profileShell(plan profile.Plan) (tool.BashTool, error) {

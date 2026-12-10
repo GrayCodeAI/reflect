@@ -27,7 +27,6 @@ import (
 	cloud "github.com/GrayCodeAI/reflect/internal/platform/cloud"
 	"github.com/GrayCodeAI/reflect/internal/plugin"
 	"github.com/GrayCodeAI/reflect/internal/session"
-	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 	"github.com/spf13/cobra"
 )
 
@@ -42,6 +41,8 @@ var (
 	execWorktree     bool
 	execWorktreeName string
 	execFanout       int
+	execFanoutVerify string
+	execFanoutApply  string
 	execEphemeral    bool
 	execJSON         bool
 	execSteerFile    string
@@ -123,6 +124,8 @@ func init() {
 	execCmd.Flags().StringVar(&execTag, "tag", "", "Session tag for categorization")
 	execCmd.Flags().BoolVarP(&execWorktree, "worktree", "w", false, "Run in an isolated git worktree")
 	execCmd.Flags().IntVar(&execFanout, "fanout", 0, "Best-of-N: run the same prompt N times (2-5) in parallel-kept worktrees and print a comparison report; pick the winner to merge")
+	execCmd.Flags().StringVar(&execFanoutVerify, "fanout-verify-cmd", "", "With --fanout: run this command in each candidate worktree (via the Workspace seam) and record pass/fail as compare evidence")
+	execCmd.Flags().StringVar(&execFanoutApply, "fanout-apply-branch", "", "Apply one human-picked fanout branch onto HEAD (fast-forward/cherry-pick only, never auto-merge) and exit")
 	execCmd.Flags().StringVar(&execWorktreeName, "worktree-name", "", "Branch name for worktree (auto-generated if empty)")
 	execCmd.Flags().BoolVar(&execEphemeral, "ephemeral", false, "Skip session persistence (CI mode)")
 	execCmd.Flags().BoolVarP(&execJSON, "json", "j", false, "JSON output (alias for --output-format json)")
@@ -163,6 +166,16 @@ func runExec(command *cobra.Command, args []string) error {
 	if (execFanout > 1 || execWorktree) && (plan.Choice("tools") == "tools.ssh" || execSessionID != "" || resumeID != "" || continueFlag || forkSessionFlag || sessionIDFlag != "") {
 		return errors.New("local worktree isolation requires a fresh local session")
 	}
+	// Apply one human-picked fan-out branch (ff/cherry-pick only; conflicts
+	// block with ErrHumanRequired). No agent run happens on this path.
+	if execFanoutApply != "" {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		return applyFanoutBranchCmd(cwd, execFanoutApply)
+	}
+
 	// Best-of-N fan-out: run the same prompt in N isolated worktrees and
 	// print a comparison report so the winner can be picked and merged.
 	if execFanout > 1 {
@@ -855,6 +868,7 @@ type fanoutAttempt struct {
 	Duration   string `json:"duration"`
 	Model      string `json:"model,omitempty"`
 	Error      string `json:"error,omitempty"`
+	Setup      string `json:"setup,omitempty"` // worktree setup-hook outcome
 }
 
 // runExecFanout runs the same prompt in N sequentially-executed, isolated
@@ -887,6 +901,7 @@ func runExecFanout(prompt string, n int) error {
 		}
 		att.Branch = branch
 		att.Worktree = wtPath
+		att.Setup = runFanoutSetupHook(cwd, wtPath).Outcome
 
 		origWd, wdErr := os.Getwd()
 		if wdErr != nil {
@@ -928,10 +943,15 @@ func runExecFanout(prompt string, n int) error {
 		attempts = append(attempts, att)
 	}
 
+	// Structured compare evidence (diffstat, verify, conflicts, ranked
+	// recommendation). HumanRequired is always true: no auto-merge, ever.
+	compare := buildFanoutCompare(context.Background(), cwd, base, attempts, execFanoutVerify)
 	if execOutputFormat == "json" || execJSON {
 		out := map[string]interface{}{
 			"mode":     "fanout",
+			"base":     base,
 			"attempts": attempts,
+			"compare":  compare,
 			"any_ok":   anyOK,
 		}
 		enc := json.NewEncoder(os.Stdout)
@@ -940,7 +960,7 @@ func runExecFanout(prompt string, n int) error {
 			return err
 		}
 	} else {
-		printFanoutReport(attempts)
+		printFanoutCompare(compare)
 	}
 
 	// Completion notification (Orca's "know when your agent finishes"),
@@ -981,30 +1001,8 @@ func fanoutSummaryLines(attempts []fanoutAttempt) string {
 	return strings.Join(lines, "\n")
 }
 
-func printFanoutReport(attempts []fanoutAttempt) {
-	fmt.Fprintln(os.Stderr, auditTint("\n=== fan-out comparison (worktrees kept for inspection) ===", infoSky))
-	for _, a := range attempts {
-		status := auditTint(icons.Check()+" ok", doneGreen)
-		if !a.OK {
-			status = auditTint(icons.Close()+" failed", errorCoral)
-			if a.Error != "" {
-				status += auditTint(" — "+a.Error, errorCoral)
-			}
-		}
-		fmt.Fprintf(os.Stderr, "\n#%d %s\n  branch:   %s\n  worktree: %s\n  tokens:   in=%d out=%d turns=%d\n  duration: %s\n",
-			a.Attempt, status, a.Branch, a.Worktree, a.TokensIn, a.TokensOut, a.TurnsTaken, a.Duration)
-		if a.Response != "" {
-			fmt.Fprintf(os.Stderr, "  tail:     %s\n", strings.ReplaceAll(a.Response, "\n", " "))
-		}
-		fmt.Fprintf(os.Stderr, "  compare:  git diff main...%s\n", a.Branch)
-	}
-	fmt.Fprintln(os.Stderr, "\nPick the winner, then merge its branch (e.g. git merge <branch>) and remove the rest:")
-	for _, a := range attempts {
-		if a.Branch != "" {
-			fmt.Fprintf(os.Stderr, "  git worktree remove --force %s && git branch -D %s\n", a.Worktree, a.Branch)
-		}
-	}
-}
+// printFanoutReport is superseded by printFanoutCompare (exec_fanout_compare.go)
+// which renders workspace.FormatCompareReport plus cleanup hints.
 
 // execOnceInWorktree runs the full single-attempt pipeline (settings → system
 // prompt → registry → session → stream) inside the current working directory

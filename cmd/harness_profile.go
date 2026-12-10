@@ -120,6 +120,9 @@ func composeHarness(loadBundle func(string) (profile.Layer, error), recoverPacka
 		}
 	}
 	alternatives = append(alternatives, profile.Provider{Name: "tools.ssh", Kind: "tools"})
+	// Workspace seam (P1-6/G07): shell.sandbox/shell.e2b stay BashTool backends
+	// as-is; profileWorkspace (harness_shell.go) maps the default shell to a
+	// LocalWorkspace and honestly errors for these until Docker/SSH impls land.
 	alternatives = append(alternatives, profile.Provider{Name: "shell.sandbox", Kind: "shell", Validate: func(raw json.RawMessage) error { _, err := profileSandbox(raw); return err }})
 	alternatives = append(alternatives, profile.Provider{Name: "shell.e2b", Kind: "shell", Validate: validateE2BShell})
 	for _, name := range []string{"app.acp", "app.web", "app.headless"} {
