@@ -408,6 +408,50 @@ func TestValidationResult_Error(t *testing.T) {
 	}
 }
 
+func TestMigrateLegacyAutonomySetting_CollapsesFiveTiersToThree(t *testing.T) {
+	cases := []struct{ in, want int }{
+		{0, 0}, // Supervised -> Manual
+		{1, 0}, // Basic -> Manual (stricter)
+		{2, 2}, // Semi -> Semi-auto
+		{3, 2}, // Full -> Semi-auto (stricter)
+		{4, 4}, // YOLO -> YOLO
+		{99, 0},
+		{-1, 0},
+	}
+	for _, c := range cases {
+		if got := MigrateLegacyAutonomySetting(c.in); got != c.want {
+			t.Errorf("MigrateLegacyAutonomySetting(%d) = %d, want %d", c.in, got, c.want)
+		}
+		// Idempotent for canonical values (safe on every load).
+		if got := MigrateLegacyAutonomySetting(MigrateLegacyAutonomySetting(c.in)); got != c.want {
+			t.Errorf("migration of %d not idempotent: second pass = %d, want %d", c.in, got, c.want)
+		}
+	}
+}
+
+func TestMergeSettings_MigratesLegacyAutonomyOnLoadBoundary(t *testing.T) {
+	// Legacy Full (3) persisted without the explicit flag migrates to
+	// Semi-auto (2) and is preserved as an explicit choice.
+	merged := MergeSettings(Settings{}, Settings{Autonomy: 3})
+	if merged.Autonomy != 2 || !merged.AutonomyExplicit {
+		t.Fatalf("legacy Full merge = (%d, explicit=%v), want (2, true)", merged.Autonomy, merged.AutonomyExplicit)
+	}
+	// Legacy Basic (1) migrates to Manual (0) but stays explicit so it is
+	// not confused with unset (which resolves to the Semi-auto default).
+	merged = MergeSettings(Settings{}, Settings{Autonomy: 1})
+	if merged.Autonomy != 0 || !merged.AutonomyExplicit {
+		t.Fatalf("legacy Basic merge = (%d, explicit=%v), want (0, true)", merged.Autonomy, merged.AutonomyExplicit)
+	}
+	if merged.PolicySchemaVersion != CurrentPolicySchemaVersion {
+		t.Fatalf("schema = %d, want %d", merged.PolicySchemaVersion, CurrentPolicySchemaVersion)
+	}
+	// Re-merging migrated settings is a fixed point.
+	again := MergeSettings(merged, Settings{})
+	if again.Autonomy != merged.Autonomy || again.AutonomyExplicit != merged.AutonomyExplicit {
+		t.Fatalf("re-merge drifted: (%d,%v) -> (%d,%v)", merged.Autonomy, merged.AutonomyExplicit, again.Autonomy, again.AutonomyExplicit)
+	}
+}
+
 func TestPolicySchemaVersionMigratesLegacySettings(t *testing.T) {
 	var s Settings
 	if err := json.Unmarshal([]byte(`{"autonomy":0}`), &s); err != nil {

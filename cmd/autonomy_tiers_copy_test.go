@@ -12,9 +12,8 @@ func TestAutonomyTierDescriptions_PlainLanguage(t *testing.T) {
 		level safety.AutonomyLevel
 		need  []string
 	}{
-		{safety.AutonomyBasic, []string{"Explore only", "commands ask"}},
-		{safety.AutonomySemi, []string{"File changes auto-approve", "commands ask"}},
-		{safety.AutonomyFull, []string{"Commands auto-run", "risky"}},
+		{safety.AutonomyManual, []string{"Prompts for permission on every tool call"}},
+		{safety.AutonomySemiAuto, []string{"auto-approve", "risky actions ask"}},
 		{safety.AutonomyYOLO, []string{"Minimal prompts", "highest-risk"}},
 	}
 	for _, tc := range cases {
@@ -28,14 +27,14 @@ func TestAutonomyTierDescriptions_PlainLanguage(t *testing.T) {
 }
 
 func TestFormatAutonomyTierMessage_NoArrowJargon(t *testing.T) {
-	msg := formatAutonomyTierMessage(safety.AutonomyFull)
+	msg := formatAutonomyTierMessage(safety.AutonomySemiAuto)
 	if strings.Contains(msg, "→") {
 		t.Fatalf("expected no arrow jargon, got %q", msg)
 	}
-	if len(msg) > 120 {
+	if len(msg) > 160 {
 		t.Fatalf("message too long (%d chars): %q", len(msg), msg)
 	}
-	if !strings.Contains(msg, "Operator") {
+	if !strings.Contains(msg, "Semi-auto") {
 		t.Fatalf("expected tier name in message, got %q", msg)
 	}
 }

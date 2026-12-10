@@ -57,19 +57,20 @@ func cloneBoolMap(src map[string]bool) map[string]bool {
 }
 
 // ProfileFromLevel derives the default profile for an autonomy level.
+// Legacy intermediate values (Basic=1, Full=3) are normalized onto the
+// collapsed modes first, so a migrated Full profile behaves as Semi-auto
+// and a migrated Basic profile behaves as Manual.
 func ProfileFromLevel(level AutonomyLevel) *AutonomyProfile {
-	if level < AutonomySupervised || level > AutonomyYOLO {
-		level = AutonomySupervised
-	}
+	level = NormalizeAutonomyLevel(level)
 	return &AutonomyProfile{
 		Level:           level,
-		AutoContinue:    level >= AutonomyBasic,
-		AutoApplyEdits:  level >= AutonomySemi,
-		AutoExecuteBash: level >= AutonomyFull,
-		AutoCommit:      level >= AutonomyFull,
-		// AutoNetwork defaults to true for all tiers except Supervised (where
+		AutoContinue:    level >= AutonomySemiAuto,
+		AutoApplyEdits:  level >= AutonomySemiAuto,
+		AutoExecuteBash: level >= AutonomyYOLO,
+		AutoCommit:      level >= AutonomyYOLO,
+		// AutoNetwork defaults to true for all modes except Manual (where
 		// everything asks anyway).
-		AutoNetwork: level >= AutonomyBasic,
+		AutoNetwork: level >= AutonomySemiAuto,
 		overrides:   make(map[string]bool),
 	}
 }
@@ -153,31 +154,22 @@ func (p *AutonomyProfile) NeedsPermission(toolName string, isSafe bool) bool {
 	level := p.Level
 	autoBash := p.AutoExecuteBash
 	autoNetwork := p.AutoNetwork
+	bashOverriddenOff := false
+	if v, ok := p.overrides["autoexecutebash"]; ok && !v {
+		bashOverriddenOff = true
+	}
 	p.mu.RUnlock()
 
-	switch level {
+	switch NormalizeAutonomyLevel(level) {
 	case AutonomyYOLO:
 		return false
-	case AutonomyFull:
-		// Bash: auto-allow safe commands unless the user overrode bash off.
-		if isShellExecutionTool(toolName) {
-			if !autoBash {
-				return true // override: always ask for bash
-			}
-			return !isSafe
-		}
-		// Network tools respect the override.
-		if isNetworkTool(toolName) {
-			return !autoNetwork
-		}
-		return false
-	case AutonomySemi:
+	case AutonomySemiAuto:
 		if isReadOnlyTool(toolName) {
 			return false
 		}
-		// Writes are auto-allowed at Semi only when the file-write classifier
-		// marks them safe (within project, not a secrets file). Unsafe writes
-		// prompt the user.
+		// Writes are auto-allowed in Semi-auto only when the file-write
+		// classifier marks them safe (within project, not a secrets file).
+		// Unsafe writes prompt the user.
 		if isWriteTool(toolName) {
 			return !isSafe
 		}
@@ -185,22 +177,18 @@ func (p *AutonomyProfile) NeedsPermission(toolName string, isSafe bool) bool {
 			return !autoNetwork
 		}
 		// Bash: safe (read-only) commands auto-allow; otherwise ask unless
-		// explicitly overridden on. Mirrors Full-tier behaviour so common
-		// read-only shell calls (ls, git status/log/diff, cat, ...) do not
-		// prompt at the Builder tier.
+		// explicitly overridden on, so common read-only shell calls
+		// (ls, git status/log/diff, cat, ...) do not prompt in Semi-auto.
 		if isShellExecutionTool(toolName) {
 			if isSafe {
-				return false
+				// An explicit auto_execute_bash=false override always asks,
+				// even for safe commands.
+				return bashOverriddenOff
 			}
 			return !autoBash
 		}
 		return true
-	case AutonomyBasic:
-		if isReadOnlyTool(toolName) {
-			return false
-		}
-		return true
-	default: // Supervised
+	default: // Manual (and legacy Basic, normalized onto Manual)
 		return true
 	}
 }

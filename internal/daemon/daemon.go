@@ -218,11 +218,11 @@ type Config struct {
 }
 
 // DefaultMaxAutonomy is the highest autonomy tier a daemon client may
-// request when the operator has not configured a higher cap. Semi
-// auto-approves reads and writes but still gates Bash behind permission,
-// which is the most permissive setting that remains safe without a human
-// in the loop.
-const DefaultMaxAutonomy = safety.AutonomySemi
+// request when the operator has not configured a higher cap. It is the
+// single default mode (Semi-auto): safe reads/writes auto-approve but
+// risky shell commands still gate behind permission, which is the most
+// permissive setting that remains safe without a human in the loop.
+const DefaultMaxAutonomy = safety.DefaultAutonomyLevel
 
 // DefaultConfig returns reasonable defaults.
 func DefaultConfig() Config {

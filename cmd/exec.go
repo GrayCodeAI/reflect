@@ -279,11 +279,11 @@ func runExec(command *cobra.Command, args []string) error {
 
 	// Prompt-injection guard: when the prompt originates from an untrusted
 	// GitHub Actions event (an outside contributor's issue/PR/comment body),
-	// clamp autonomy to read-only auto-approval so attacker-controlled text
-	// cannot drive writes or Bash. Maintainers can opt out with
+	// clamp autonomy to Manual so attacker-controlled text cannot drive
+	// writes or Bash without approval. Maintainers can opt out with
 	// REFLECT_GHA_TRUST_EVENT=1.
 	if ghaCtx.Active && !ghaCtx.Trusted {
-		const ceiling = safety.AutonomyBasic
+		const ceiling = safety.AutonomyManual
 		if sess.PermSvc().RuntimeState().Autonomy > ceiling {
 			fmt.Fprintf(os.Stderr, "%s\n", auditTint(fmt.Sprintf("reflect: untrusted GitHub event (author_association=%q); capping autonomy at %s", ghaCtx.AuthorAssociation, ceiling), warnAmber))
 			sess.PermSvc().SetAutonomy(ceiling)

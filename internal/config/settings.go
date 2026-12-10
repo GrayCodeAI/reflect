@@ -55,7 +55,7 @@ type Settings struct {
 	RepoMap                 *bool                `json:"repo_map,omitempty"`
 	RepoMapMaxTokens        int                  `json:"repo_map_max_tokens,omitempty"`
 	AutoCommit              *bool                `json:"auto_commit,omitempty"`                // auto-commit file changes
-	Autonomy                int                  `json:"autonomy,omitempty"`                   // autonomy level 0-4
+	Autonomy                int                  `json:"autonomy,omitempty"`                   // autonomy mode: 0=Manual, 2=Semi-auto, 4=YOLO (legacy 1/3 migrate on load)
 	AutonomyExplicit        bool                 `json:"autonomy_explicit,omitempty"`          // distinguishes persisted Supervised (0) from unset
 	AutonomyOverrides       map[string]bool      `json:"autonomy_overrides,omitempty"`         // per-flag overrides (e.g. "auto_execute_bash": false)
 	NeverAllow              []string             `json:"never_allow,omitempty"`                // personal hard ceiling: deny rules even YOLO can't override
@@ -79,7 +79,39 @@ type Settings struct {
 	PaginatorShowLineNums   *bool                `json:"paginator_show_line_nums,omitempty"` // show line numbers in scrollback
 }
 
-const CurrentPolicySchemaVersion = 1
+// CurrentPolicySchemaVersion 2 is the collapsed three-mode encoding
+// (Manual=0, Semi-auto=2, YOLO=4). Version 1 (and 0) used five tiers
+// (0=Supervised, 1=Basic, 2=Semi, 3=Full, 4=YOLO); migrating it maps
+// Basic→Manual (0) and Full→Semi-auto (2) — always stricter-or-equal.
+const CurrentPolicySchemaVersion = 2
+
+// MigrateLegacyAutonomySetting maps a persisted autonomy integer onto the
+// collapsed encoding. It is idempotent for canonical values (0, 2, 4), so
+// it is safe to apply on every load/merge regardless of schema version.
+func MigrateLegacyAutonomySetting(n int) int {
+	switch n {
+	case 2, 3: // Semi, legacy Full/Operator
+		return 2
+	case 4: // YOLO
+		return 4
+	default: // Manual, Supervised, legacy Basic (1), invalid — fail closed
+		return 0
+	}
+}
+
+// migratePolicySettings normalizes the autonomy fields of s in place and
+// stamps the current policy schema version.
+func migratePolicySettings(s *Settings) {
+	if s.Autonomy != 0 {
+		// A persisted non-zero value is an explicit choice (pre-explicit-field
+		// files relied on this). Marking it explicit preserves the choice
+		// when a legacy value like Basic (1) migrates onto Manual (0),
+		// which would otherwise be indistinguishable from unset.
+		s.Autonomy = MigrateLegacyAutonomySetting(s.Autonomy)
+		s.AutonomyExplicit = true
+	}
+	s.PolicySchemaVersion = CurrentPolicySchemaVersion
+}
 
 // Auto repo-map defaults: when the repo_map setting is unset (nil), a small
 // churn-weighted map is injected automatically for git repos with more than
@@ -241,9 +273,7 @@ func LoadGlobalSettings() Settings {
 	// Relay owns the stored model/provider selection. Stale values left in
 	// settings.json must not act as a host override.
 	s = stripHostModelSelection(s)
-	if s.PolicySchemaVersion == 0 {
-		s.PolicySchemaVersion = CurrentPolicySchemaVersion
-	}
+	migratePolicySettings(&s)
 	return s
 }
 
@@ -257,9 +287,7 @@ func LoadSettings() Settings {
 		// authority stays in the user profile or explicit runtime overrides.
 		s = MergeSettings(s, projectSafeSettings(*project))
 	}
-	if s.PolicySchemaVersion == 0 {
-		s.PolicySchemaVersion = CurrentPolicySchemaVersion
-	}
+	migratePolicySettings(&s)
 	return s
 }
 
@@ -431,6 +459,9 @@ func MergeSettings(base, override Settings) Settings {
 			}
 		}
 	}
+	// Normalize any legacy autonomy encoding that arrived via base or
+	// override so merged settings are always in the collapsed encoding.
+	migratePolicySettings(&base)
 	return base
 }
 

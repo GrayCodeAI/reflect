@@ -76,17 +76,28 @@ type PermissionEngine struct {
 	// agent state or user-granted bypass can loosen an administrator-set
 	// ceiling. Nil means fail-open (no governance policy installed).
 	Governance *governance.Engine
-	// Rules is the unified remembered-rule store (proposal B). When non-nil it
-	// is the single source of truth for remembered allow/deny decisions,
-	// superseding UnifiedGrants/Memory/ExactRules.
+	// Rules is the primary (single consulted) rule store. Legacy stores are
+	// read-once-migrated into it by MigrateLegacyRules and then frozen as
+	// decision inputs; Memory remains a writable facade mirrored into it.
 	Rules *permissions.RememberedRules
-	// UnifiedGrants is the precedence-ordered view of session permission rules.
-	// When non-nil it replaces the direct Memory.Check lookup. Deprecated in
-	// favour of Rules; kept for backward compatibility.
+	// legacyMigrated records that Memory/UnifiedGrants have been migrated
+	// into Rules for this engine lineage.
+	legacyMigrated bool
+	// migratedExactRules tracks the persisted exact rules currently mirrored
+	// into Rules so SyncExactRules can reconcile revocations.
+	migratedExactRules []permissions.RememberedRule
+	// exactSyncedFor is the exact-rule store instance last synced into
+	// Rules; assigning a different store (direct field assignment) triggers
+	// a one-time sync on next use.
+	exactSyncedFor *permissions.StableRuleStore
+	// UnifiedGrants is a legacy precedence-ordered view over session rule
+	// stores. Deprecated: migrated into Rules once, then frozen (no longer
+	// consulted by the decision path).
 	UnifiedGrants *permissions.UnifiedGrants
-	// ExactRules is the optional persisted project rule store. It is kept
-	// separate from session memory so durable rules are explicit and auditable.
-	// Deprecated in favour of Rules.
+	// ExactRules is the optional persisted project exact-rule store. Its
+	// rules are migrated into Rules (ScopeProject) and reconciled on
+	// Remember/Revoke through the permission service; the decision path no
+	// longer consults it directly.
 	ExactRules *permissions.StableRuleStore
 	// Profile is the per-flag autonomy profile consulted by the decision path.
 	// When non-nil its NeedsPermission is the single autonomy policy path.
@@ -218,30 +229,33 @@ func (pe *PermissionEngine) clone() *PermissionEngine {
 		return nil
 	}
 	return &PermissionEngine{
-		Autonomy:         pe.Autonomy,
-		AutonomyExplicit: pe.AutonomyExplicit,
-		Stage:            pe.Stage,
-		DryRun:           pe.DryRun,
-		SpecSlug:         pe.SpecSlug,
-		specDone:         pe.specDone,
-		Phase:            pe.Phase,
-		Phases:           pe.Phases,
-		Revision:         pe.Revision,
-		Memory:           pe.Memory,
-		ExactRules:       pe.ExactRules,
-		UnifiedGrants:    pe.UnifiedGrants,
-		Rules:            pe.Rules,
-		Profile:          pe.Profile,
-		KnownTools:       pe.KnownTools,
-		UntrustedTools:   pe.UntrustedTools,
-		Governance:       pe.Governance,
-		Classifier:       pe.Classifier,
-		BypassKill:       pe.BypassKill,
-		PromptFn:         pe.PromptFn,
-		Metrics:          pe.Metrics,
-		auditLog:         pe.auditLog,
-		specAllowTests:   pe.specAllowTests,
-		neverAllow:       pe.NeverAllow(),
+		Autonomy:           pe.Autonomy,
+		AutonomyExplicit:   pe.AutonomyExplicit,
+		Stage:              pe.Stage,
+		DryRun:             pe.DryRun,
+		SpecSlug:           pe.SpecSlug,
+		specDone:           pe.specDone,
+		Phase:              pe.Phase,
+		Phases:             pe.Phases,
+		Revision:           pe.Revision,
+		Memory:             pe.Memory,
+		ExactRules:         pe.ExactRules,
+		UnifiedGrants:      pe.UnifiedGrants,
+		Rules:              pe.Rules,
+		legacyMigrated:     pe.legacyMigrated,
+		migratedExactRules: append([]permissions.RememberedRule(nil), pe.migratedExactRules...),
+		exactSyncedFor:     pe.exactSyncedFor,
+		Profile:            pe.Profile,
+		KnownTools:         pe.KnownTools,
+		UntrustedTools:     pe.UntrustedTools,
+		Governance:         pe.Governance,
+		Classifier:         pe.Classifier,
+		BypassKill:         pe.BypassKill,
+		PromptFn:           pe.PromptFn,
+		Metrics:            pe.Metrics,
+		auditLog:           pe.auditLog,
+		specAllowTests:     pe.specAllowTests,
+		neverAllow:         pe.NeverAllow(),
 	}
 }
 
@@ -254,15 +268,11 @@ func NewPermissionEngine() *PermissionEngine {
 		Governance: governance.New(),
 	}
 	pe.UnifiedGrants = permissions.NewUnifiedGrants(pe.Memory)
-	// Unified rule store (proposal B): seed from the legacy memory grants so
-	// callers that consult pe.Rules see the same data.
+	// Primary rule store: migrate the legacy stores read-once into Rules
+	// (which then is the only store the decision path consults) and attach
+	// the Memory write-through mirror.
 	pe.Rules = permissions.NewRememberedRules()
-	for _, g := range pe.Memory.Grants() {
-		pe.Rules.Add(permissions.RememberedRule{
-			Tool: g.Tool, Pattern: g.Pattern, Exact: g.Exact, Allow: g.Allow,
-			Source: g.Source, Scope: permissions.ScopeSession, Label: g.Label,
-		})
-	}
+	pe.MigrateLegacyRules()
 	pe.Metrics = metrics.NewPermissionMetrics()
 	pe.auditLog = newPermissionAuditLog(256)
 	pe.Profile = ProfileFromLevel(pe.Autonomy)
@@ -273,11 +283,12 @@ func NewPermissionEngine() *PermissionEngine {
 // Returns (granted bool, denyReason string).
 // If the user must be asked, it blocks on PromptFn with a 5-minute timeout.
 //
-// Order (Year 0 PACK-04):
-//  1. DryRun
-//  2. PreToolUse decision hooks (can deny before autonomy short-circuits)
-//  3. Spec-stage gate
-//  4. Autonomy / bypass / classifier / auto-mode / memory / user prompt
+// Decision order (P0-1): DryRun → governance ceiling → never-allow →
+// PreToolUse hooks → spec workflow guard (workflow layer) → destructive
+// hard floor → single primary rule store → untrusted/unknown prompt →
+// autonomy mode + classifiers → bypass → user prompt. Governance stays
+// first among the policy gates so no hook or bypass can loosen the
+// administrator ceiling (hooks can only deny, never grant).
 func (pe *PermissionEngine) CheckTool(ctx context.Context, tc ToolCallInfo) (bool, string) {
 	d := pe.CheckToolDecision(ctx, tc)
 	return d.Outcome == DecisionAllow, d.Message
@@ -308,11 +319,17 @@ func (pe *PermissionEngine) CheckToolSnapshot(ctx context.Context, tc ToolCallIn
 	clone.Memory = NewPermissionMemoryFromSnapshot(snapshot.Rules)
 	clone.neverAllow = append([]string(nil), snapshot.NeverAllow...)
 	clone.ExactRules = snapshot.ExactRules
-	// Rebuild UnifiedGrants so it wraps the snapshot's Memory (not the
-	// original engine's live Memory, which may differ from the snapshot).
+	// The snapshot carries its own session-rule state, so the clone gets a
+	// fresh primary store migrated from the snapshot (never the live
+	// engine's Rules, which may differ after the snapshot was taken).
+	clone.Rules = permissions.NewRememberedRules()
+	clone.legacyMigrated = false
+	clone.migratedExactRules = nil
+	clone.exactSyncedFor = nil
 	if clone.UnifiedGrants != nil {
 		clone.UnifiedGrants = permissions.NewUnifiedGrants(clone.Memory)
 	}
+	clone.MigrateLegacyRules()
 	return clone.CheckToolDecision(ctx, tc)
 }
 
@@ -365,6 +382,9 @@ func (pe *PermissionEngine) EvaluateTool(ctx context.Context, tc ToolCallInfo) D
 }
 
 func (pe *PermissionEngine) evaluateToolDecision(ctx context.Context, tc ToolCallInfo, recordTelemetry bool) Decision {
+	// Collapse any legacy intermediate level onto the canonical modes
+	// before policy evaluation (stricter-or-equal migration).
+	pe.Autonomy = NormalizeAutonomyLevel(pe.Autonomy)
 	if pe.DryRun {
 		return Decision{Outcome: DecisionDeny, Reason: ReasonDryRun, Message: "dry-run: tool execution disabled"}
 	}
@@ -399,10 +419,10 @@ func (pe *PermissionEngine) evaluateToolDecision(ctx context.Context, tc ToolCal
 		return Decision{Outcome: DecisionDeny, Reason: ReasonHookDenied, Message: reason}
 	}
 
-	// Spec-stage gate (proposal C): enforced here for previews and as the
-	// authoritative check; also enforced by ToolService.ExecuteOne before the
-	// permission check (defense in depth). Isolated behind specStageDecision.
-	if d, handled := pe.specStageDecision(ctx, tc, toolName); handled {
+	// Workflow-layer spec guard (see workflow_guard.go): invoked by the
+	// engine as a named step, and also enforced by the tool execution layer
+	// before the permission check (defense in depth).
+	if d, handled := pe.workflowGuard().Evaluate(ctx, tc, toolName); handled {
 		return d
 	}
 
@@ -420,22 +440,11 @@ func (pe *PermissionEngine) evaluateToolDecision(ctx context.Context, tc ToolCal
 		}
 	}
 
-	// Persisted exact rules are explicit user policy. They are checked before
-	// broader session grants so a durable deny cannot be shadowed by a learned
-	// allow, and a durable allow remains exact rather than becoming a glob.
-	if pe.ExactRules != nil {
-		if decision, found := pe.resolveExactRule(tc.Name, toolName, ToolIdentity(tc.Name, tc.Args), summary); found {
-			if decision == stableid.Allow {
-				return Decision{Outcome: DecisionAllow, Reason: ReasonGrantAllowed, Message: "Permission allowed by persisted exact rule."}
-			}
-			return Decision{Outcome: DecisionDeny, Reason: ReasonGrantDenied, Message: "Permission denied by persisted exact rule."}
-		}
-	}
-	// Explicit remembered decisions are policy rules. They must be consulted
-	// before autonomy can short-circuit the request, especially for deny rules.
-	// Unified lookup (proposal B): one precedence-ordered check across the
-	// grant stores — deny > allow, most specific wins. Falls back to legacy
-	// separate lookups when UnifiedGrants is not wired.
+	// Explicit remembered decisions are policy rules, consulted from the
+	// single primary rule store (legacy Memory/UnifiedGrants/persisted
+	// exact rules were migrated into it read-once and frozen). They are
+	// checked before autonomy can short-circuit the request, especially
+	// for deny rules; inside the store, deny wins over allow.
 	if allowed, found, msg := pe.lookupRememberedRule(tc, toolName, summary); found {
 		if allowed {
 			return Decision{Outcome: DecisionAllow, Reason: ReasonGrantAllowed, Message: msg}
@@ -555,11 +564,141 @@ func (pe *PermissionEngine) isRegisteredOrPolicyKnown(name string) bool {
 	return ok
 }
 
-// lookupRememberedRule consults the unified rule store (proposal B). The
-// RememberedRules table is the single source of truth; the legacy
-// UnifiedGrants/Memory fields are consulted only as fallbacks for callers that
-// have not migrated yet.
+// ensurePrimaryRuleStore lazily migrates the legacy rule stores into the
+// primary store exactly once for this engine lineage, and (re)attaches the
+// PermissionMemory write-through mirror. Engines built as struct literals
+// (Rules nil, legacyMigrated false) migrate on first use; engines from
+// NewPermissionEngine are already migrated.
+func (pe *PermissionEngine) ensurePrimaryRuleStore() {
+	if pe.Rules == nil {
+		pe.Rules = permissions.NewRememberedRules()
+	}
+	if pe.Memory != nil {
+		pe.Memory.AttachMirror(pe.Rules)
+	}
+	if !pe.legacyMigrated {
+		if pe.Memory != nil {
+			for _, g := range pe.Memory.Grants() {
+				pe.Rules.Add(permissions.RememberedRuleFromGrant(g, permissions.ScopeSession))
+			}
+		}
+		if pe.UnifiedGrants != nil {
+			for _, g := range pe.UnifiedGrants.All(time.Now()) {
+				pe.Rules.Add(permissions.RememberedRuleFromGrant(g, permissions.ScopeSession))
+			}
+		}
+		pe.legacyMigrated = true
+	}
+	// A newly assigned exact-rule store (direct field assignment, as in
+	// inspection and tests) is synced read-once on first use after the
+	// assignment; after that it is reconciled only at service mutation
+	// points via MigrateLegacyRules.
+	if pe.ExactRules != pe.exactSyncedFor {
+		pe.syncExactRules()
+	}
+}
+
+// MigrateLegacyRules migrates the legacy rule stores (PermissionMemory,
+// UnifiedGrants, persisted exact rules) into the primary Rules store and
+// freezes them as decision inputs: after migration the decision path
+// consults only Rules. Session-rule writes through PermissionMemory keep
+// flowing into Rules via the mirror, and persisted exact rules are
+// reconciled (adds on Remember, removes on Revoke) on every call, so
+// service mutation points call this after changing any legacy store.
+// It is idempotent: RememberedRules.Add dedupes identical rules.
+func (pe *PermissionEngine) MigrateLegacyRules() {
+	if pe == nil {
+		return
+	}
+	pe.ensurePrimaryRuleStore()
+	pe.syncExactRules()
+}
+
+// ResetRuleMigration forgets that legacy stores were migrated. Call it
+// after replacing Memory or Rules wholesale (snapshot installs, SetMemory)
+// before calling MigrateLegacyRules, so the new contents are migrated.
+func (pe *PermissionEngine) ResetRuleMigration() {
+	if pe == nil {
+		return
+	}
+	pe.legacyMigrated = false
+	pe.migratedExactRules = nil
+	pe.exactSyncedFor = nil
+	if pe.Memory != nil && pe.Rules != nil {
+		pe.Memory.AttachMirror(pe.Rules)
+	}
+}
+
+// syncExactRules reconciles the persisted exact-rule store into the primary
+// store: newly remembered rules are added, revoked rules are removed.
+func (pe *PermissionEngine) syncExactRules() {
+	if pe.Rules == nil {
+		pe.Rules = permissions.NewRememberedRules()
+	}
+	current := migratedExactRulesFromStore(pe.ExactRules)
+	// Reconcile against the migrated rules actually present in the shared
+	// primary store (ScopeProject + Exact marks them), not only this
+	// engine copy's tracking slice: evaluation clones share Rules but
+	// discard their tracking after syncing, so clone-added rules must
+	// still be removable here when they are later revoked.
+	for _, existing := range pe.Rules.Rules() {
+		if existing.Scope == permissions.ScopeProject && existing.Exact && !containsRuleTuple(current, existing) {
+			pe.Rules.RemoveRule(existing)
+		}
+	}
+	for _, rule := range current {
+		pe.Rules.Add(rule)
+	}
+	pe.migratedExactRules = current
+	pe.exactSyncedFor = pe.ExactRules
+}
+
+func containsRuleTuple(rules []permissions.RememberedRule, want permissions.RememberedRule) bool {
+	for _, r := range rules {
+		if r.Tool == want.Tool && r.Identity == want.Identity && r.Pattern == want.Pattern &&
+			r.Exact == want.Exact && r.Allow == want.Allow && r.Source == want.Source &&
+			r.Expires.Equal(want.Expires) {
+			return true
+		}
+	}
+	return false
+}
+
+// migratedExactRulesFromStore converts persisted stable-id exact rules to
+// primary-store rules. The stableid kind does not encode a tool name (a
+// command rule may be Bash or PowerShell, a file-mutation rule Write or
+// Edit), so the migrated rule uses tool "*" with the exact identity still
+// required — this preserves the legacy resolution behavior (including the
+// pre-prefix canonical form, whose whole canonical string is the identity).
+func migratedExactRulesFromStore(store *permissions.StableRuleStore) []permissions.RememberedRule {
+	if store == nil {
+		return nil
+	}
+	var out []permissions.RememberedRule
+	for _, snap := range store.List() {
+		identity := snap.Key.Canonical
+		if i := strings.IndexByte(identity, 0); i >= 0 {
+			identity = identity[i+1:]
+		}
+		source := permissions.SourceUserDeny
+		if snap.Decision == stableid.Allow {
+			source = permissions.SourceUserAllow
+		}
+		out = append(out, permissions.RememberedRule{
+			Tool: "*", Identity: identity, Pattern: identity, Exact: true,
+			Allow: snap.Decision == stableid.Allow, Source: source,
+			Scope: permissions.ScopeProject, Label: "persisted exact rule",
+		})
+	}
+	return out
+}
+
+// lookupRememberedRule consults the single primary rule store. Post-
+// migration this is the ONLY rule store the decision path reads: legacy
+// stores were migrated read-once (see MigrateLegacyRules) and are frozen —
+// Memory writes reach the primary store only through its mirror.
 func (pe *PermissionEngine) lookupRememberedRule(tc ToolCallInfo, toolName, summary string) (bool, bool, string) {
+	pe.ensurePrimaryRuleStore()
 	identity := ToolIdentity(tc.Name, tc.Args)
 	if pe.Rules != nil {
 		if allowed, found := pe.Rules.Check(toolName, summary, identity, time.Now()); found {
@@ -569,48 +708,7 @@ func (pe *PermissionEngine) lookupRememberedRule(tc ToolCallInfo, toolName, summ
 			return false, true, "Permission denied (rule)."
 		}
 	}
-	if pe.UnifiedGrants != nil {
-		if allowed, found := pe.UnifiedGrants.CheckWithIdentity(toolName, summary, identity, time.Now()); found {
-			if allowed {
-				return true, true, "Permission allowed by remembered rule."
-			}
-			return false, true, "Permission denied (rule)."
-		}
-	}
-	if pe.Memory != nil {
-		if md := pe.Memory.CheckWithIdentity(tc.Name, summary, identity); md != nil {
-			if *md {
-				return true, true, "Permission allowed by remembered rule."
-			}
-			return false, true, "Permission denied (rule)."
-		}
-	}
 	return false, false, ""
-}
-
-func (pe *PermissionEngine) resolveExactRule(rawName, toolName, identity, summary string) (stableid.Decision, bool) {
-	kind := stableid.KindStructuredTool
-	switch toolName {
-	case "Bash", "PowerShell":
-		kind = stableid.KindCommand
-	case "Write", "Edit", "NotebookEdit":
-		kind = stableid.KindFileMutation
-	}
-	canonical := kind.String() + "\x00" + identity
-	if decision, ok := pe.ExactRules.Resolve(kind, canonical); ok {
-		return decision, true
-	}
-	// Accept the pre-prefix form used by the original exact-rule API so an
-	// upgrade does not silently discard a user's existing project policy.
-	if decision, ok := pe.ExactRules.Resolve(kind, identity); ok {
-		return decision, true
-	}
-	if rawName != toolName {
-		if decision, ok := pe.ExactRules.Resolve(stableid.KindStructuredTool, rawName); ok {
-			return decision, true
-		}
-	}
-	return stableid.Deny, false
 }
 
 // SetNeverAllow replaces the personal hard-ceiling rule set. Each spec has the
@@ -656,23 +754,6 @@ func (pe *PermissionEngine) SetSpecAllowTests(allow bool) {
 	pe.specAllowTests = allow
 }
 
-// isSafeTestCommand reports whether a Bash command is a safe test invocation
-// (read-only, non-destructive). Used to gate test runs during spec stage.
-func isSafeTestCommand(cmd string) bool {
-	trimmed := strings.TrimSpace(strings.ToLower(cmd))
-	safePrefixes := []string{
-		"go test", "npm test", "npm run test", "pytest", "cargo test",
-		"mix test", "bun test", "deno test", "npx jest", "npx vitest",
-		"make test", "bundle exec rspec",
-	}
-	for _, prefix := range safePrefixes {
-		if strings.HasPrefix(trimmed, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
 // AuditLog returns the engine's audit log, or nil if disabled.
 func (pe *PermissionEngine) AuditLog() *permissionAuditLog {
 	return pe.auditLog
@@ -683,75 +764,27 @@ func (pe *PermissionEngine) PermissionMetrics() *metrics.PermissionMetrics {
 	return pe.Metrics
 }
 
-// specStageDecision handles the spec-workflow gate. It returns (decision, true)
-// when the spec stage applies and the decision is final; otherwise (zero, false)
-// and the caller continues with the normal permission flow. Extracted from
-// evaluateToolDecision (proposal C) so the spec gate can later move out of the
-// permission engine into a plan-mode flag on the session.
-// SpecStageDecision is the exported entry point used by the tool execution
-// layer (proposal C).
+// workflowGuard builds the workflow-layer spec guard from this engine's
+// spec-workflow state. The guard logic itself lives in workflow_guard.go;
+// the engine only invokes it as a named decision step.
+func (pe *PermissionEngine) workflowGuard() SpecWorkflowGuard {
+	return SpecWorkflowGuard{
+		Stage:      pe.Stage,
+		Slug:       pe.SpecSlug,
+		Done:       int(pe.specDone),
+		AllowTests: pe.specAllowTests,
+		Prompt:     pe.promptDecisionWithSummary,
+	}
+}
+
+// SpecStageDecision is the exported entry point used by the session/tool
+// execution layer. It delegates to the workflow-layer SpecWorkflowGuard.
 func (pe *PermissionEngine) SpecStageDecision(ctx context.Context, tc ToolCallInfo, toolName string) (Decision, bool) {
 	return pe.specStageDecision(ctx, tc, toolName)
 }
 
 func (pe *PermissionEngine) specStageDecision(ctx context.Context, tc ToolCallInfo, toolName string) (Decision, bool) {
-	toolName = canonicalToolName(toolName)
-	if pe.Stage == SpecStageNone || pe.Stage == SpecStageImplementing {
-		return Decision{}, false
-	}
-	switch toolName {
-	case "Proposal", "Specify", "Design", "Plan", "Tasks", "AskUserQuestion", "SpecStatus", "SpecEdit", "SpecList", "SpecReset", "SpecConfig", "Clarify", "Analyze", "Checklist", "Constitution", "Converge":
-		if !pe.specToolAllowed(toolName) {
-			return Decision{Outcome: DecisionDeny, Reason: ReasonSpecGate, Message: pe.specStageReason(toolName)}, true
-		}
-		return Decision{Outcome: DecisionAllow, Reason: ReasonSpecGate}, true
-	case "ApproveImplementation":
-		if pe.Stage != SpecStageTasks {
-			return Decision{Outcome: DecisionDeny, Reason: ReasonSpecGate, Message: "Spec stage active: ApproveImplementation is available only after Tasks completes."}, true
-		}
-		return pe.promptDecisionWithSummary(ctx, tc, specApprovalSummary(pe.SpecSlug)), true
-	default:
-		if tool.IsReadOnly(tc.Name) {
-			return Decision{Outcome: DecisionAllow, Reason: ReasonSpecGate}, true
-		}
-		if pe.specAllowTests && tc.Name == "Bash" {
-			if cmd, ok := tc.Args["command"].(string); ok && isSafeTestCommand(cmd) {
-				return Decision{Outcome: DecisionAllow, Reason: ReasonSpecGate}, true
-			}
-		}
-		return Decision{Outcome: DecisionDeny, Reason: ReasonSpecGate, Message: "Spec stage active: only spec workflow tools (and reads) are allowed until ApproveImplementation. Tip: finish the current spec stage, then run ApproveImplementation to unlock edits."}, true
-	}
-}
-
-func (pe *PermissionEngine) specToolAllowed(toolName string) bool {
-	switch toolName {
-	case "Proposal":
-		return pe.Stage == SpecStageNone || pe.Stage == SpecStageProposal
-	case "Specify", "Design":
-		if pe.SpecSlug != "" && !pe.constitutionExists() {
-			return false
-		}
-		return pe.Stage >= SpecStageProposal && pe.Stage < SpecStagePlan
-	case "Plan":
-		return pe.specDone&(doneSpecify|doneDesign) == doneSpecify|doneDesign
-	case "Tasks":
-		return pe.Stage == SpecStagePlan
-	default:
-		return true
-	}
-}
-
-func (pe *PermissionEngine) constitutionExists() bool {
-	if pe.SpecSlug == "" {
-		return false
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return false
-	}
-	path := filepath.Join(cwd, ".reflect", "specs", pe.SpecSlug, "constitution.md")
-	_, err = os.Stat(path)
-	return err == nil
+	return pe.workflowGuard().Evaluate(ctx, tc, toolName)
 }
 
 func (pe *PermissionEngine) phaseGatesPass() bool {
@@ -776,44 +809,7 @@ func (pe *PermissionEngine) phaseGatesPass() bool {
 }
 
 func (pe *PermissionEngine) unresolvedClarifications() int {
-	if pe.SpecSlug == "" {
-		return 0
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return 0
-	}
-	specPath := filepath.Join(cwd, ".reflect", "specs", pe.SpecSlug, "spec.md")
-	data, err := os.ReadFile(specPath)
-	if err != nil {
-		return 0
-	}
-	matches := reNeedsClarify.FindAllString(string(data), -1)
-	return len(matches)
-}
-
-func (pe *PermissionEngine) specStageReason(toolName string) string {
-	switch toolName {
-	case "Proposal":
-		return "Proposal is only available when no spec workflow is active."
-	case "Specify", "Design":
-		if pe.SpecSlug != "" && !pe.constitutionExists() {
-			return "Constitution required: call Constitution tool with action='init' before Specify/Design."
-		}
-		return "Spec stage active: Specify/Design require Proposal and must complete before Plan."
-	case "Plan":
-		if pe.specDone&(doneSpecify|doneDesign) != doneSpecify|doneDesign {
-			return "Spec stage active: Plan requires both Specify and Design to be complete."
-		}
-		if pe.unresolvedClarifications() > 0 {
-			return fmt.Sprintf("Spec stage active: resolve %d [NEEDS CLARIFICATION] marker(s) before advancing to Plan.", pe.unresolvedClarifications())
-		}
-		return "Spec stage active: Plan phase gates not documented."
-	case "Tasks":
-		return "Spec stage active: Tasks is available only after Plan completes."
-	default:
-		return "Spec stage active: tool is not available at the current stage."
-	}
+	return unresolvedClarificationsForSlug(pe.SpecSlug)
 }
 
 // checkPreToolHooks runs decision hooks for PreToolUse / pre_tool.

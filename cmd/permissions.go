@@ -244,10 +244,9 @@ func inspectPermission(kind stableid.Kind, identity, toolOverride string) (permi
 	pe.ExactRules = store
 	applyConfiguredPermissionRules(pe.Memory, settings, true)
 	pe.SetNeverAllow(settings.NeverAllow)
-	level := safety.AutonomySupervised
-	if !settings.AutonomyExplicit {
-		level = autonomyFromSettings(settings.Autonomy)
-	}
+	// Same single resolution as session startup, including the one
+	// default (Semi-auto) for unset installs.
+	level := resolveAutonomyFromSettings(settings.Autonomy, settings.AutonomyExplicit)
 	pe.Autonomy = level
 	if dangerouslySkipPermissions {
 		pe.Autonomy = safety.AutonomyYOLO

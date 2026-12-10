@@ -7,13 +7,18 @@ func TestProfileFromLevel_Defaults(t *testing.T) {
 	if !p.AutoContinue || !p.AutoApplyEdits || p.AutoExecuteBash || !p.AutoNetwork {
 		t.Fatalf("Semi defaults wrong: %#v", p)
 	}
+	// Legacy Full collapsed into Semi-auto: bash does not auto-execute by
+	// default (safe commands still auto-allow via NeedsPermission).
 	p = ProfileFromLevel(AutonomyFull)
-	if !p.AutoExecuteBash {
-		t.Fatal("Full should auto-execute bash")
+	if p.Level != AutonomySemiAuto || p.AutoExecuteBash {
+		t.Fatal("Full should migrate to Semi-auto without auto-execute bash")
+	}
+	if !ProfileFromLevel(AutonomyYOLO).AutoExecuteBash {
+		t.Fatal("YOLO should auto-execute bash")
 	}
 	p = ProfileFromLevel(AutonomySupervised)
 	if p.AutoContinue || p.AutoApplyEdits || p.AutoExecuteBash || p.AutoNetwork {
-		t.Fatal("Supervised should auto-nothing")
+		t.Fatal("Manual should auto-nothing")
 	}
 }
 

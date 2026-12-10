@@ -16,16 +16,21 @@ import (
 
 func TestNormalizePermissionTier(t *testing.T) {
 	level, label, ok := normalizePermissionTier("always_ask")
-	if !ok || level != safety.AutonomySupervised || label != "Always Ask" {
-		t.Fatalf("always_ask = (%v, %q, %v)", level, label, ok)
+	if !ok || level != safety.AutonomyManual || label != "Manual" {
+		t.Fatalf("always_ask = (%v, %q, %v), want Manual alias", level, label, ok)
 	}
 	level, label, ok = normalizePermissionTier("operator")
-	if !ok || level != safety.AutonomyFull || label != "Operator" {
-		t.Fatalf("operator = (%v, %q, %v)", level, label, ok)
+	if !ok || level != safety.AutonomySemiAuto || label != "Semi-auto" {
+		t.Fatalf("operator = (%v, %q, %v), want Semi-auto alias", level, label, ok)
 	}
 	level, label, ok = normalizePermissionTier("auto")
-	if !ok || level != safety.AutonomyYOLO || label != "Autonomous" {
-		t.Fatalf("auto = (%v, %q, %v)", level, label, ok)
+	if !ok || level != safety.AutonomyYOLO || label != "YOLO" {
+		t.Fatalf("auto = (%v, %q, %v), want YOLO", level, label, ok)
+	}
+	// Canonical names.
+	level, label, ok = normalizePermissionTier("semi-auto")
+	if !ok || level != safety.AutonomySemiAuto || label != "Semi-auto" {
+		t.Fatalf("semi-auto = (%v, %q, %v)", level, label, ok)
 	}
 }
 
@@ -89,7 +94,7 @@ func TestAutonomyCenterSummary(t *testing.T) {
 		},
 	}
 	out := autonomyCenterSummary(model)
-	for _, fragment := range []string{"Autonomy Center", "Tier: Builder", "Spec stage: Specify", "Rules: 1 allow, 1 deny"} {
+	for _, fragment := range []string{"Autonomy Center", "Tier: Semi-auto", "Spec stage: Specify", "Rules: 1 allow, 1 deny"} {
 		if !strings.Contains(out, fragment) {
 			t.Fatalf("summary %q missing %q", out, fragment)
 		}
@@ -158,11 +163,12 @@ func TestPermissionTierSettingValue(t *testing.T) {
 		level safety.AutonomyLevel
 		want  int
 	}{
-		{safety.AutonomySupervised, 0},
-		{safety.AutonomyBasic, 1},
-		{safety.AutonomySemi, 2},
-		{safety.AutonomyFull, 3},
+		{safety.AutonomyManual, 0},
+		{safety.AutonomySemiAuto, 2},
 		{safety.AutonomyYOLO, 4},
+		// Deprecated aliases persist as their collapsed modes.
+		{safety.AutonomyBasic, 0},
+		{safety.AutonomyFull, 2},
 	}
 	for _, c := range cases {
 		if got := permissionTierSettingValue(c.level); got != c.want {
@@ -201,9 +207,7 @@ func TestEffectivePermissionTier_ReadsThroughRealSession(t *testing.T) {
 
 func TestAutonomyTierDescriptions(t *testing.T) {
 	seen := make(map[string]bool)
-	for _, level := range []safety.AutonomyLevel{
-		safety.AutonomyBasic, safety.AutonomySemi, safety.AutonomyFull, safety.AutonomyYOLO,
-	} {
+	for _, level := range safety.AllAutonomyLevels() {
 		summary := autonomyTierDescription(level)
 		if summary == "" {
 			t.Errorf("level %v: empty summary", level)

@@ -24,7 +24,9 @@ func TestBatchHonorsDenyRules(t *testing.T) {
 	registry := tool.NewRegistry(tool.FileReadTool{}, tool.BatchTool{})
 	s := NewSession("", "", "test", registry)
 	s.PermSvc().SetAllowedDirs([]string{dir})
-	s.PermSvc().SetAutonomy(safety.AutonomyFull)
+	// YOLO is the allow-all mode post-collapse (former Full is now
+	// Semi-auto); the deny rules below must still win over it.
+	s.PermSvc().SetAutonomy(safety.AutonomyYOLO)
 	s.PermSvc().SetNeverAllow([]string{"Read"})
 	s.PermSvc().ReplaceSessionRules(nil, []string{"Read"})
 	s.Tools().SetWorkingDir(dir)

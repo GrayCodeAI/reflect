@@ -419,8 +419,9 @@ func generateDaemonAPIKey() (string, error) {
 
 // daemonAutonomyFromFlag resolves the --autonomy flag / REFLECT_DAEMON_AUTONOMY
 // env var into the server-side autonomy cap. An empty value leaves the
-// default cap (AutonomySemi) in place; invalid values fail closed at
-// "supervised" rather than silently allowing full autonomy.
+// default cap (Semi-auto, the single default mode) in place; retired names
+// migrate onto the collapsed modes and invalid values fail closed at
+// Manual rather than silently allowing full autonomy.
 func daemonAutonomyFromFlag(s string) safety.AutonomyLevel {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -429,20 +430,7 @@ func daemonAutonomyFromFlag(s string) safety.AutonomyLevel {
 	if s == "" {
 		return daemon.DefaultMaxAutonomy
 	}
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "0", "supervised":
-		return safety.AutonomySupervised
-	case "1", "basic":
-		return safety.AutonomyBasic
-	case "2", "semi", "accept_edits", "acceptedits":
-		return safety.AutonomySemi
-	case "3", "full":
-		return safety.AutonomyFull
-	case "4", "yolo", "dont_ask", "dontask":
-		return safety.AutonomyYOLO
-	default:
-		return safety.AutonomySupervised
-	}
+	return safety.ParseAutonomyLevel(s)
 }
 
 func runDaemonStop(_ *cobra.Command, _ []string) error {

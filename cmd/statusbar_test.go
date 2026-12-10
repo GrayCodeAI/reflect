@@ -41,7 +41,7 @@ func TestRenderStatusBarSecondaryRight_OmitsDuplicatedAutonomy(t *testing.T) {
 	sess := engine.NewSession("", "test-model", "system", nil)
 	sess.PermSvc().SetAutonomy(safety.AutonomyBasic)
 
-	if got := renderStatusBarSecondaryRight(&chatModel{session: sess}); strings.Contains(got, "Scout") {
+	if got := renderStatusBarSecondaryRight(&chatModel{session: sess}); strings.Contains(got, "Manual") {
 		t.Fatalf("secondary status = %q, want autonomy shown only in top footer", got)
 	}
 }
@@ -50,7 +50,7 @@ func TestRenderPermissionStatus_ShowsActiveTierAndTrust(t *testing.T) {
 	sess := engine.NewSession("", "test-model", "system", nil)
 	sess.PermSvc().SetAutonomy(safety.AutonomyFull)
 	got := renderPermissionStatus(&chatModel{session: sess})
-	if strings.Contains(got, "Permission") || !strings.Contains(got, "Operator") {
+	if strings.Contains(got, "Permission") || !strings.Contains(got, "Semi-auto") {
 		t.Fatalf("permission status = %q, want active tier", got)
 	}
 }

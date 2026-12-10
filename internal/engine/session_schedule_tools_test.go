@@ -17,7 +17,7 @@ func TestTurnScheduleToolsUseOwnerJournal(t *testing.T) {
 	registry := tool.NewRegistry(tool.ScheduleCreateTool{}, tool.ScheduleListTool{}, tool.ScheduleDeleteTool{})
 	newSession := func() *Session {
 		s := NewSessionWithClient(NewMockClientForTest(), "test", "fixture", "", registry, false)
-		s.PermSvc().SetAutonomy(safety.AutonomyFull)
+		s.PermSvc().SetAutonomy(safety.AutonomyYOLO) // allow-all mode; this test is about journal scoping, not permissions
 		s.SetWorkingDir(t.TempDir())
 		s.ResumeTurnSchedules()
 		return s

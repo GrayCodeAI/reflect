@@ -79,13 +79,15 @@ func TestSSHWorkspaceProfileBindsOnlyRemoteTools(t *testing.T) {
 		if s.AutoCommit() || s.LifecycleSvc().Pipeline().FileMentionDetector != nil || s.LifecycleSvc().Pipeline().LintLoop.Enabled || s.LifecycleSvc().Pipeline().TestLoop.Enabled {
 			t.Fatal("SSH session retained local workspace automation")
 		}
-		s.PermSvc().SetAutonomy(safety.AutonomyBasic)
+		// Semi-auto (the former Basic read-auto behavior's surviving
+		// neighbor): reads auto-approve, remote writes still ask.
+		s.PermSvc().SetAutonomy(safety.AutonomySemiAuto)
 		s.SetPermissionFn(func(r safety.PermissionRequest) { r.Response <- false })
 		if allowed, reason := s.PermSvc().CheckTool(t.Context(), safety.ToolCallInfo{Name: "RemoteRead", Args: map[string]any{"path": "README"}}); !allowed {
 			t.Fatalf("ordinary read denied: %s", reason)
 		}
 		if allowed, _ := s.PermSvc().CheckTool(t.Context(), safety.ToolCallInfo{Name: "RemoteWrite", Args: map[string]any{"path": "README"}}); allowed {
-			t.Fatal("basic mode granted a remote write")
+			t.Fatal("semi-auto mode granted a remote write")
 		}
 		read, ok := reg.Get("RemoteRead")
 		if !ok {
