@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -17,6 +18,11 @@ var errNoInteractivePromptInput = errors.New("no interactive terminal available 
 type promptInput struct {
 	reader *bufio.Reader
 	close  func()
+	// unblock, when non-nil, interrupts a blocked ReadString on the
+	// reader (used by readLineCtx on ctx expiry). Only the /dev/tty
+	// branch sets it (closing the tty fails the read); the stdin branch
+	// leaves it nil because stdin must never be closed.
+	unblock func()
 }
 
 func openPromptInput() promptInput {
@@ -36,6 +42,13 @@ func openPromptInput() promptInput {
 		close: func() {
 			_ = tty.Close()
 		},
+		// Closing the tty fails a blocked ReadString, letting
+		// readLineCtx retire its goroutine instead of abandoning it.
+		// (close may run again via the promptInput.close deferred by
+		// callers; a second Close just returns an ignored error.)
+		unblock: func() {
+			_ = tty.Close()
+		},
 	}
 }
 
@@ -49,6 +62,51 @@ func (p promptInput) readLine(prompt string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(answer), nil
+}
+
+// readLineCtx is readLine with a deadline: it abandons the wait when ctx
+// expires and returns ctx.Err(). The blocking ReadString runs in a
+// goroutine feeding a buffered (cap 1) channel, so the goroutine can
+// always deliver its result and exit once unblocked. On expiry, a
+// non-nil unblock (the /dev/tty branch) closes the tty to fail the
+// blocked read and free the goroutine. On the stdin branch unblock is
+// nil — stdin is never closed — so the goroutine stays blocked in
+// ReadString(os.Stdin) for the process lifetime: a documented
+// abandonment (one leaked goroutine, and input typed later could be
+// consumed by it rather than a subsequent prompt's fresh reader).
+// Callers that time out fail closed, so the leak never gates progress.
+func (p promptInput) readLineCtx(ctx context.Context, prompt string) (string, error) {
+	if p.reader == nil {
+		return "", errNoInteractivePromptInput
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	_, _ = fmt.Fprint(os.Stderr, prompt)
+	type lineResult struct {
+		line string
+		err  error
+	}
+	ch := make(chan lineResult, 1)
+	go func() {
+		line, err := p.reader.ReadString('\n')
+		ch <- lineResult{line: line, err: err}
+	}()
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			return "", r.err
+		}
+		return strings.TrimSpace(r.line), nil
+	case <-ctx.Done():
+		if p.unblock != nil {
+			p.unblock()
+		}
+		return "", ctx.Err()
+	}
 }
 
 func configureInteractivePrompts(sess *engine.Session, input promptInput) {

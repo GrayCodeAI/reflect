@@ -319,6 +319,17 @@ type ToolContext struct {
 	// AfterFileMutate, when set, runs after a file-mutating tool successfully
 	// writes a file (shadow after/ snapshot). Nil-safe.
 	AfterFileMutate func(path string)
+	// AuditLog, when set, receives one AuditEntry per completed guarded
+	// file mutation (writeGuardedFile, Write-tool rename, Patch delete —
+	// the same surface as the Before/AfterFileMutate hooks) backing the
+	// /audit summary. Nil means recording is unwired (direct tool calls,
+	// tests) and mutations proceed silently. Supplied per-execution by
+	// engine.ToolService via OpenAuditLog; recording never fails a tool.
+	AuditLog *AuditLog
+	// AuditToolName is the name of the tool executing under this context,
+	// recorded as AuditEntry.Tool. Empty falls back to "unknown" at the
+	// recording site. Set per-execution alongside AuditLog.
+	AuditToolName string
 }
 
 // notifyBeforeFileMutate / notifyAfterFileMutate invoke the ToolContext

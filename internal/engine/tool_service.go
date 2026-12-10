@@ -59,6 +59,14 @@ type ToolService struct {
 	deps           toolExecutionDeps
 	metrics        *metrics.Registry
 	auditLog       *securitylog.Log
+	// fileAuditLog is the lazily opened tool.AuditLog backing the /audit
+	// file-modification summary; fileAuditTried ensures the open is
+	// attempted once per service (a nil log after trying means recording
+	// is disabled via REFLECT_AUDIT_LOG=off or the open failed — either
+	// way tools proceed unaudited).
+	fileAuditMu    sync.Mutex
+	fileAuditLog   *tool.AuditLog
+	fileAuditTried bool
 	pipeline       *tool.Pipeline
 	// guardrails is the named input/tool/output middleware layer (P1-2).
 	// Materialized lazily from the environment; empty = pass-through.
@@ -504,6 +512,30 @@ func (s *ToolService) WithAuditLog(l *securitylog.Log) *ToolService {
 	return s
 }
 
+// ensureFileAuditLog returns the service's lazily opened file-modification
+// audit log (tool.OpenAuditLog), opening it on first use. It returns nil
+// when recording is disabled (REFLECT_AUDIT_LOG=off) or the state dir is
+// unwritable — audited best-effort, never a reason to fail tool calls.
+// The open is attempted once per service; failure warns once.
+func (s *ToolService) ensureFileAuditLog() *tool.AuditLog {
+	if s == nil {
+		return nil
+	}
+	s.fileAuditMu.Lock()
+	defer s.fileAuditMu.Unlock()
+	if s.fileAuditTried {
+		return s.fileAuditLog
+	}
+	s.fileAuditTried = true
+	l, err := tool.OpenAuditLog()
+	if err != nil {
+		slog.Warn("file audit log unavailable; /audit will stay empty", "error", err)
+		return nil
+	}
+	s.fileAuditLog = l
+	return s.fileAuditLog
+}
+
 // Tracer returns the tool/runtime tracer shared by session loop spans.
 func (s *ToolService) Tracer() *oteltrace.Tracer {
 	if s == nil {
@@ -819,6 +851,8 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		AskUserFn:           s.deps.askUser,
 		AskUserQuestionFn:   askQuestion,
 		HierarchyClaim:      s,
+		AuditLog:            s.ensureFileAuditLog(),
+		AuditToolName:       tc.Name,
 		CommitMessageChatFn: commitChat,
 		SpecSlugGet:         func() string { return s.deps.permissions.SpecSlug() },
 		SpecSlugSet:         func(slug string) { s.deps.permissions.SetSpecSlug(slug) },

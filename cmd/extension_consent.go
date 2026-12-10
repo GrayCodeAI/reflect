@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -34,6 +35,9 @@ func installTUIExtensionConsentPrompter(ref *progRef) func() {
 // once and the answer is persisted the same way.
 func tuiExtensionConsentPrompter(ref *progRef) extensionconsent.Prompter {
 	return func(ctx context.Context, req extensionconsent.Request) (bool, error) {
+		if ctx == nil {
+			ctx = context.Background()
+		}
 		if ref != nil && ref.program() != nil {
 			response := make(chan bool, 1)
 			ref.Send(consentAskMsg{req: req, response: response})
@@ -46,21 +50,44 @@ func tuiExtensionConsentPrompter(ref *progRef) extensionconsent.Prompter {
 				return false, nil
 			}
 		}
-		return terminalConsentPrompt(req)
+		// Pre-program fallback: bound the line prompt with the same
+		// interactivePromptTimeout the TUI card uses, so an unattended
+		// terminal denies (fail-closed) instead of hanging startup
+		// forever. The caller's own deadline/cancellation still wins
+		// through context.WithTimeout parenting.
+		promptCtx, cancel := context.WithTimeout(ctx, interactivePromptTimeout)
+		defer cancel()
+		return terminalConsentPrompt(promptCtx, req)
 	}
 }
 
 // terminalConsentPrompt is the pre-TUI line prompt. It fails closed when
 // the session cannot prompt (quiet, piped stdin, no TTY), mirroring
 // confirmDestructive. It is a var so tests can stub the terminal.
-var terminalConsentPrompt = func(req extensionconsent.Request) (bool, error) {
+var terminalConsentPrompt = func(ctx context.Context, req extensionconsent.Request) (bool, error) {
 	if !CanPrompt() {
 		return false, nil
 	}
-	input := openPromptInput()
-	defer input.close()
-	answer, err := input.readLine(formatConsentLinePrompt(req))
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return promptConsentLine(ctx, req, openPromptInput())
+}
+
+// promptConsentLine runs one consent line prompt over an already-open
+// input, honoring ctx via readLineCtx. A deadline expiry maps to
+// (false, nil) — the TUI branch's timeout deny — while caller
+// cancellation and IO errors propagate. Split from terminalConsentPrompt
+// so tests can inject a fake promptInput.
+func promptConsentLine(ctx context.Context, req extensionconsent.Request, input promptInput) (bool, error) {
+	if input.close != nil {
+		defer input.close()
+	}
+	answer, err := input.readLineCtx(ctx, formatConsentLinePrompt(req))
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return false, nil
+		}
 		return false, err
 	}
 	return parseConfirm(answer), nil

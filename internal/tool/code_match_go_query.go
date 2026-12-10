@@ -32,6 +32,9 @@ import (
 //	(expression_switch_statement initializer: (short_var_declaration) @i value: (identifier) @v (expression_case value: (expression_list (int_literal) @x) @l) @c (default_case) @d) @sw
 //	(type_switch_statement alias: (expression_list (identifier) @a) @al value: (identifier) @v (type_case type: (type_identifier) @t) @c) @sw
 //	(select_statement (communication_case communication: (receive_statement left: (expression_list (identifier) @x) @l right: (unary_expression) @r) @comm) @cc (communication_case communication: (send_statement channel: (identifier) @ch value: (int_literal) @v) @s) @sc (default_case) @d) @sel
+//	(goto_statement (label_name) @l) @g
+//	(break_statement (label_name) @l) @b   (continue_statement likewise)
+//	(labeled_statement label: (label_name) @l (assignment_statement) @s) @ls
 //
 // Field names follow the tree-sitter-go grammar as linked into cgo builds
 // (the bundled smacker/go-tree-sitter golang grammar, verified empirically
@@ -52,6 +55,13 @@ import (
 // switch_statement), expression_case/type_case/default_case (not
 // case_clause), range_clause under for_statement (not range_statement),
 // and case bodies are direct statement children (no statement_list node).
+// Label shapes likewise follow the bundled grammar, verified empirically
+// against its parse trees and query compilation (improve5 batch D):
+// goto/break/continue carry an unfielded label_name child (the grammar
+// has no label field on them — label: fails cgo compilation), while
+// labeled_statement has a label field but an unfielded statement child
+// (statement: fails cgo compilation). This dialect mirrors that exactly
+// instead of accepting spellings only one build would honor.
 //
 // Anything outside the supported node/field tables below is a compile-time
 // error (before any file is walked), never a silent empty result. Constructs
@@ -288,6 +298,8 @@ var supportedGoQueryNodes = map[string]bool{
 	"break_statement":             true, // *ast.BranchStmt token.BREAK
 	"continue_statement":          true, // *ast.BranchStmt token.CONTINUE
 	"fallthrough_statement":       true, // *ast.BranchStmt token.FALLTHROUGH
+	"goto_statement":              true, // *ast.BranchStmt token.GOTO
+	"labeled_statement":           true, // *ast.LabeledStmt
 	"block":                       true, // *ast.BlockStmt
 	"call_expression":             true, // *ast.CallExpr
 	"selector_expression":         true, // *ast.SelectorExpr
@@ -300,6 +312,7 @@ var supportedGoQueryNodes = map[string]bool{
 	"identifier":                  true, // *ast.Ident
 	"type_identifier":             true, // *ast.Ident in a type position
 	"field_identifier":            true, // *ast.Ident (selector field / struct field name)
+	"label_name":                  true, // *ast.Ident in a label position (labeled_statement / goto / break / continue)
 	"string_literal":              true, // *ast.BasicLit (token.STRING); legacy alias for either string form
 	"interpreted_string_literal":  true, // *ast.BasicLit (token.STRING with "..." quotes)
 	"raw_string_literal":          true, // *ast.BasicLit (token.STRING with backquotes)
@@ -387,6 +400,11 @@ var supportedGoQueryFields = map[string]map[string]bool{
 	"communication_case":          {"communication": true},
 	"send_statement":              {"channel": true, "value": true},
 	"receive_statement":           {"left": true, "right": true},
+	// Bundled grammar: labeled_statement has a label field; its statement
+	// child is unfielded. goto/break/continue have no fields at all (their
+	// label_name child is unfielded) — deliberately absent here so those
+	// spellings error honestly, exactly as cgo compilation rejects them.
+	"labeled_statement": {"label": true},
 }
 
 // compileGoQuery parses and validates pattern for the pure-Go Go dialect.
@@ -414,7 +432,7 @@ func validateGoQueryNode(node *queryNode, language string) error {
 		return fmt.Errorf("invalid pattern for go: node type %q is not a Go node (python/typescript/tsx patterns require a cgo build)", node.Type)
 	}
 	if !supportedGoQueryNodes[node.Type] {
-		return fmt.Errorf("invalid pattern for go: unsupported node type %q in pure-Go structural search (supported: assignment_statement, binary_expression, block, break_statement, call_expression, communication_case, composite_literal, const_declaration, const_spec, continue_statement, dec_statement, default_case, defer_statement, expression_case, expression_list, expression_statement, expression_switch_statement, fallthrough_statement, field_declaration, for_clause, for_statement, func_literal, function_declaration, go_statement, if_statement, import_declaration, import_spec, inc_statement, index_expression, interface_type, method_declaration, parameter_declaration, parenthesized_expression, range_clause, receive_statement, return_statement, select_statement, selector_expression, send_statement, short_var_declaration, slice_expression, string_literal/interpreted_string_literal/raw_string_literal, struct_type, type_assertion_expression, type_case, type_declaration, type_spec, type_switch_statement, unary_expression, var_declaration, var_spec, and identifier/type_identifier/field_identifier plus the literal/list helper types; note the bundled tree-sitter-go grammar names the switch forms expression_switch_statement/expression_case/type_case/default_case and the range form range_clause under for_statement (there are no switch_statement/range_statement/case_clause/statement_list nodes), and calls spec targets var_spec/const_spec (there is no value_spec node); use a cgo build for the full tree-sitter Go grammar)", node.Type)
+		return fmt.Errorf("invalid pattern for go: unsupported node type %q in pure-Go structural search (supported: assignment_statement, binary_expression, block, break_statement, call_expression, communication_case, composite_literal, const_declaration, const_spec, continue_statement, dec_statement, default_case, defer_statement, expression_case, expression_list, expression_statement, expression_switch_statement, fallthrough_statement, field_declaration, for_clause, for_statement, func_literal, function_declaration, go_statement, goto_statement, if_statement, import_declaration, import_spec, inc_statement, index_expression, interface_type, labeled_statement, label_name, method_declaration, parameter_declaration, parenthesized_expression, range_clause, receive_statement, return_statement, select_statement, selector_expression, send_statement, short_var_declaration, slice_expression, string_literal/interpreted_string_literal/raw_string_literal, struct_type, type_assertion_expression, type_case, type_declaration, type_spec, type_switch_statement, unary_expression, var_declaration, var_spec, and identifier/type_identifier/field_identifier plus the literal/list helper types; note the bundled tree-sitter-go grammar names the switch forms expression_switch_statement/expression_case/type_case/default_case and the range form range_clause under for_statement (there are no switch_statement/range_statement/case_clause/statement_list nodes), and calls spec targets var_spec/const_spec (there is no value_spec node; goto/break/continue labels are unfielded label_name children and labeled_statement's statement child is unfielded — the bundled grammar has no label field on goto_statement/break_statement/continue_statement and no statement field on labeled_statement); use a cgo build for the full tree-sitter Go grammar)", node.Type)
 	}
 	allowed := supportedGoQueryFields[node.Type]
 	for _, field := range node.Fields {

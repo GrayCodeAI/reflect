@@ -80,7 +80,9 @@ func (FileWriteTool) Execute(ctx context.Context, input json.RawMessage) (string
 	}
 	// Preserve the existing file's mode when overwriting; new files use 0o644.
 	mode := os.FileMode(0o644)
+	existed := false
 	if info, statErr := os.Stat(path); statErr == nil {
+		existed = true
 		if info.Mode().Perm() != 0 {
 			mode = info.Mode().Perm()
 		}
@@ -124,6 +126,14 @@ func (FileWriteTool) Execute(ctx context.Context, input json.RawMessage) (string
 		return "", fmt.Errorf("rename: %w", err)
 	}
 	notifyAfterFileMutate(ctx, path)
+	// Best-effort accountability record (Write bypasses writeGuardedFile
+	// via its atomic rename, so it records here directly); never fails
+	// the write.
+	writeAction := "write"
+	if !existed {
+		writeAction = "create"
+	}
+	recordFileAudit(ctx, path, writeAction, len(p.Content))
 	if autoCommitEnabled(ctx) {
 		if err := AutoCommit(ctx, path, "Write", "wrote file"); err != nil {
 			slog.Warn("auto-commit failed", "path", path, "error", err)
