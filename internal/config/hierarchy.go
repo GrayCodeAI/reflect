@@ -207,8 +207,12 @@ func FormatLoadedInstructionsWithReport(files []LoadedInstruction, budget int) F
 		if b.Len()+len(block) > budget {
 			remaining := budget - b.Len()
 			if remaining > 0 {
-				b.WriteString(block[:remaining])
-				delivered[i].DeliveredBytes = remaining
+				// Snap the mid-block cut to a rune boundary and report
+				// the post-snap length so delivered-byte accounting
+				// stays exact against the bytes actually written.
+				snapped := truncateToUTF8Boundary(block, remaining)
+				b.WriteString(snapped)
+				delivered[i].DeliveredBytes = len(snapped)
 			}
 			b.WriteString("\n[... hierarchy instructions truncated to budget ...]\n")
 			break
@@ -407,9 +411,12 @@ func prepareHierarchyFile(rf ruleFile, root string, opts HierarchyOptions) (Load
 	var warnings []string
 	truncated := false
 	if len(content) > MaxHierarchyFileBytes {
-		content = content[:MaxHierarchyFileBytes] + "\n[... hierarchy file truncated ...]\n"
+		snapped := truncateToUTF8Boundary(content, MaxHierarchyFileBytes)
+		content = snapped + "\n[... hierarchy file truncated ...]\n"
 		truncated = true
-		warnings = append(warnings, fmt.Sprintf("hierarchy file %s truncated to %d bytes", rf.path, MaxHierarchyFileBytes))
+		// Report the post-snap prefix length: the bytes actually
+		// emitted before the marker, not the nominal cap.
+		warnings = append(warnings, fmt.Sprintf("hierarchy file %s truncated to %d bytes", rf.path, len(snapped)))
 	}
 	kind := "agents"
 	if strings.Contains(filepath.ToSlash(rf.path), "/.reflect/rules/") {

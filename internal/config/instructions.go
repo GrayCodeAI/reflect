@@ -287,7 +287,7 @@ func readInstructionFile(path string, user bool) (LoadedInstruction, bool) {
 	raw := string(data)
 	truncated := false
 	if len(data) > maxInstructionFileSize {
-		raw = raw[:maxInstructionFileSize]
+		raw = truncateToUTF8Boundary(raw, maxInstructionFileSize)
 		truncated = true
 	}
 	// Expand `@path` references relative to the file's own directory,
@@ -332,7 +332,10 @@ func applyInstructionTotalCap(files []LoadedInstruction) {
 			excess -= n
 			continue
 		}
-		files[i].Content = files[i].Content[:n-excess]
+		// Snap to a rune boundary; inspectors report len(Content),
+		// so the post-snap length is the exact included-byte count.
+		// The total may land up to 3 bytes under the cap (within budget).
+		files[i].Content = truncateToUTF8Boundary(files[i].Content, n-excess)
 		files[i].Truncated = true
 		excess = 0
 	}
@@ -379,7 +382,7 @@ func applyUnifiedInstructionBudget(startup []LoadedInstruction, cross []CrossAge
 				f.Truncated = true
 			},
 			truncate: func(keep int) {
-				f.Content = f.Content[:keep]
+				f.Content = truncateToUTF8Boundary(f.Content, keep)
 				f.Truncated = true
 			},
 		})
@@ -399,9 +402,10 @@ func applyUnifiedInstructionBudget(startup []LoadedInstruction, cross []CrossAge
 				rec.Injected = 0
 			},
 			truncate: func(keep int) {
-				rec.Content = rec.Content[:keep]
+				rec.Content = truncateToUTF8Boundary(rec.Content, keep)
 				rec.Truncated = true
-				rec.Injected = keep
+				// Injected must be the post-snap length actually emitted.
+				rec.Injected = len(rec.Content)
 			},
 		})
 	}
@@ -419,7 +423,7 @@ func applyUnifiedInstructionBudget(startup []LoadedInstruction, cross []CrossAge
 				f.Truncated = true
 			},
 			truncate: func(keep int) {
-				f.Content = f.Content[:keep]
+				f.Content = truncateToUTF8Boundary(f.Content, keep)
 				f.Truncated = true
 			},
 		})

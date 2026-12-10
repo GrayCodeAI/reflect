@@ -396,7 +396,7 @@ type toolExecutionDeps struct {
 
 // NewToolService constructs a ToolService with the given registry.
 func NewToolService(registry *tool.Registry) *ToolService {
-	return &ToolService{registry: registry, guardrails: guardrail.NewChainFromEnv()}
+	return &ToolService{registry: registry, guardrails: newGuardrailChainFromEnv()}
 }
 
 // Pipeline returns the tool interception pipeline (waterfall over the pre/post stages).
@@ -414,15 +414,17 @@ func (s *ToolService) Pipeline() *tool.Pipeline {
 
 // Guardrails returns the guardrail middleware chain (input/tool/output
 // scopes, P1-2). It is materialized on first access from the environment
-// (REFLECT_GUARDRAILS=off disables it); with nothing registered every
-// check is a pass-through. Tool-scope checks run in ExecuteOne for every
-// tool class including MCP — there is no bypass path.
+// (REFLECT_GUARDRAILS=off disables it; REFLECT_GUARDRAIL_SECRET_OUTPUT=1
+// additionally registers the built-in secret-output guardrail — off by
+// default); with nothing registered every check is a pass-through.
+// Tool-scope checks run in ExecuteOne for every tool class including MCP
+// — there is no bypass path.
 func (s *ToolService) Guardrails() *guardrail.Chain {
 	if s == nil {
 		return guardrail.NewChain()
 	}
 	if s.guardrails == nil {
-		s.guardrails = guardrail.NewChainFromEnv()
+		s.guardrails = newGuardrailChainFromEnv()
 	}
 	return s.guardrails
 }

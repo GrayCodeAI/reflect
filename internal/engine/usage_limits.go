@@ -568,6 +568,10 @@ type QuotaStore struct {
 	data   *quotaFile
 	loaded bool
 	now    func() time.Time
+	// historyCompactWarned suppresses repeat quota-history compaction
+	// warnings; guarded by mu (the persisting prune path serializes
+	// every append/compaction), so at most one warning per store.
+	historyCompactWarned bool
 }
 
 // DefaultQuotaPath returns the default persisted quota-counter location.
@@ -784,9 +788,13 @@ func (q *QuotaStore) pruneExpiredLocked(scope, key string, c *quotaCounter, keep
 }
 
 // appendQuotaHistoryLocked appends one bounded JSONL write (all lines in
-// a single Write call, O_APPEND) to the history file. The history file
-// is read back read-only only via ReadQuotaHistory; the writer never
-// reads it. The caller handles failure as non-fatal.
+// a single Write call, O_APPEND) to the history file, then tail-compacts
+// it when the valid-record count exceeds QuotaHistoryRetainedRecords.
+// Compaction runs only here — the persisting prune path, under the store
+// lock — never on a read: ReadQuotaHistory stays a pure reader and its
+// parser is unchanged. Compaction failure is non-fatal (the appended
+// records stay in place, one warning per store) and is not returned; the
+// caller handles an append failure as non-fatal.
 func (q *QuotaStore) appendQuotaHistoryLocked(records []quotaHistoryRecord) error {
 	path := q.quotaHistoryPath()
 	if path == "" {
@@ -809,14 +817,122 @@ func (q *QuotaStore) appendQuotaHistoryLocked(records []quotaHistoryRecord) erro
 	if err != nil {
 		return fmt.Errorf("quota history: open: %w", err)
 	}
-	defer func() { _ = f.Close() }()
 	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
 		return fmt.Errorf("quota history: chmod: %w", err)
 	}
 	if _, err := f.Write(buf); err != nil {
+		_ = f.Close()
 		return fmt.Errorf("quota history: write: %w", err)
 	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("quota history: close: %w", err)
+	}
+	q.maybeCompactQuotaHistoryLocked(path)
 	return nil
+}
+
+// maybeCompactQuotaHistoryLocked tail-compacts the history file at path
+// when it holds more than QuotaHistoryRetainedRecords valid records.
+// The caller must hold q.mu (appendQuotaHistoryLocked is only called
+// from the persisting prune path under the lock, so compaction never
+// races a writer append). Failure is swallowed after a single warning
+// per store: the history file simply stays uncompacted until a later
+// append succeeds at it.
+func (q *QuotaStore) maybeCompactQuotaHistoryLocked(path string) {
+	if path == "" {
+		return
+	}
+	if _, err := compactQuotaHistoryFile(path, QuotaHistoryRetainedRecords); err != nil && !q.historyCompactWarned {
+		q.historyCompactWarned = true
+		slog.Warn("usage quota: quota-history compaction failed (continuing)", "path", path, "error", err)
+	}
+}
+
+// compactQuotaHistoryFile rewrites path keeping only the last keep valid
+// records (in file order) when the file holds more than keep valid
+// records, and reports whether a rewrite happened. Validity is exactly
+// the reader's: a line counts only when it is not oversize, parses as
+// JSON, and passes validQuotaHistoryRecord; blank, malformed, oversize,
+// and structurally invalid lines are dropped on rewrite. When the valid
+// count is at or under keep the file is left byte-identical and the
+// result is (false, nil). The rewrite goes to a 0600 temp file in the
+// same directory and is renamed over path, so a concurrent reader keeps
+// the old inode. On any failure the original file is untouched.
+func compactQuotaHistoryFile(path string, keep int) (bool, error) {
+	if keep <= 0 {
+		keep = QuotaHistoryRetainedRecords
+	}
+	f, err := os.Open(path) // #nosec G304 -- path derived from the host-configured quota file
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("quota history: compact open %s: %w", path, err)
+	}
+	ring := make([][]byte, keep)
+	next, filled, valid := 0, 0, 0
+	reader := bufio.NewReaderSize(f, 32*1024)
+	for {
+		line, oversize, rerr := readQuotaHistoryLine(reader)
+		if !oversize && len(bytes.TrimSpace(line)) > 0 {
+			var rec QuotaHistoryRecord
+			if jsonErr := json.Unmarshal(line, &rec); jsonErr == nil && validQuotaHistoryRecord(rec) {
+				ring[next] = append([]byte(nil), line...)
+				next = (next + 1) % keep
+				if filled < keep {
+					filled++
+				}
+				valid++
+			}
+		}
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			_ = f.Close()
+			return false, fmt.Errorf("quota history: compact read %s: %w", path, rerr)
+		}
+	}
+	if err := f.Close(); err != nil {
+		return false, fmt.Errorf("quota history: compact close %s: %w", path, err)
+	}
+	if valid <= keep {
+		return false, nil
+	}
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".quota-history-compact-*.tmp")
+	if err != nil {
+		return false, fmt.Errorf("quota history: compact create temp: %w", err)
+	}
+	tmpName := tmp.Name()
+	for i := 0; i < filled; i++ {
+		line := ring[(next+i)%keep]
+		if _, err := tmp.Write(line); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			return false, fmt.Errorf("quota history: compact write: %w", err)
+		}
+		if _, err := tmp.Write([]byte{'\n'}); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			return false, fmt.Errorf("quota history: compact write: %w", err)
+		}
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return false, fmt.Errorf("quota history: compact chmod: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return false, fmt.Errorf("quota history: compact close temp: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return false, fmt.Errorf("quota history: compact rename: %w", err)
+	}
+	return true, nil
 }
 
 // Bounds for quota-history readback, mirroring the classifier-audit
@@ -825,6 +941,17 @@ func (q *QuotaStore) appendQuotaHistoryLocked(records []quotaHistoryRecord) erro
 const (
 	DefaultQuotaHistoryLimit = 50
 	MaxQuotaHistoryLimit     = 500
+
+	// QuotaHistoryRetainedRecords caps the valid records kept in the
+	// on-disk history file: the persisting prune path tail-compacts the
+	// file (under the store lock) to the last this-many valid records
+	// whenever an append pushes it past the cap. The value is 20x the
+	// reader maximum (MaxQuotaHistoryLimit = 500, itself 10x the
+	// 50-record default), so compaction only ever discards records no
+	// reader could return, while writer growth stays bounded to roughly
+	// 10k short JSON lines (on the order of 1–2 MiB). Reads never
+	// compact; see compactQuotaHistoryFile.
+	QuotaHistoryRetainedRecords = 10_000
 
 	// maxQuotaHistoryLineBytes caps one JSONL line held in memory;
 	// longer lines are drained and skipped as malformed. Real

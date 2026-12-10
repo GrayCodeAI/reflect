@@ -51,7 +51,7 @@ func expandContextReferences(content, baseDir, root string) string {
 		// The caller already truncated to maxInstructionFileSize; keep the
 		// budget enforcement explicit so referenced content never dominates.
 		if len(out) > maxRefBytes {
-			out = out[:maxRefBytes]
+			out = truncateToUTF8Boundary(out, maxRefBytes)
 		}
 	}
 	return out
