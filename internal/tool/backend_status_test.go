@@ -17,8 +17,8 @@ func TestMediaBackendNotConfigured(t *testing.T) {
 		t.Fatal("MediaBackendAvailable = true with no engine installed")
 	}
 	status := MediaBackendStatus()
-	if status.Wired || !strings.Contains(status.Detail, "unwired") || !strings.Contains(status.Detail, "REFLECT_MEDIA") || !strings.Contains(status.Detail, "media_engine") {
-		t.Fatalf("MediaBackendStatus = %+v, want unwired naming media_engine + REFLECT_MEDIA", status)
+	if status.Wired || !strings.Contains(status.Detail, "unwired") || !strings.Contains(status.Detail, "REFLECT_MEDIA") || !strings.Contains(status.Detail, "REFLECT_MEDIA_API_KEY") || strings.Contains(status.Detail, "media_engine") {
+		t.Fatalf("MediaBackendStatus = %+v, want unwired naming REFLECT_MEDIA + credential env vars, with no build-tag prerequisite", status)
 	}
 	if desc := (GenerateMediaTool{}).Description(); !strings.Contains(desc, "Unavailable") || !strings.Contains(desc, "REFLECT_MEDIA") {
 		t.Fatalf("GenerateMedia description must disclose the unwired backend: %q", desc)

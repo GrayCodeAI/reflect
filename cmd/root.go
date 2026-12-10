@@ -125,6 +125,11 @@ Run reflect and use /config to set up your first provider.`, registeredProviderC
 	// not just the bare root command. This keeps `reflect --cwd X <sub>` working
 	// and validates the path once, early.
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		// Composition root: wire env-gated media/STT backends before any
+		// subcommand builds its tool catalog or session. No-op unless
+		// REFLECT_MEDIA=1 / REFLECT_STT=1 (see cmd/media_backends.go). This
+		// hook is inherited by every subcommand, including daemon start.
+		wireOptionalMediaBackends()
 		if err := applyCwdFlag(); err != nil {
 			return err
 		}
