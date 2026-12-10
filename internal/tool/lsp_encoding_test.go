@@ -71,7 +71,7 @@ func (s *fakeEncodingServer) run() {
 		}
 		resp, err := json.Marshal(map[string]interface{}{
 			"jsonrpc": "2.0",
-			"id":      json.RawMessage(req.ID),
+			"id":      req.ID,
 			"result":  result,
 		})
 		if err != nil {
