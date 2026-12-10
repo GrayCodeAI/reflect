@@ -76,6 +76,9 @@ func doctorOutput(settings reflectconfig.Settings) string {
 	}
 	b.WriteString(fmt.Sprintf("  Model:       %s\n", effectiveModel))
 
+	// Backend status (media/STT/ComputerUse/CodeMatch wiring honesty, P0-3)
+	b.WriteString("\n" + formatBackendStatuses() + "\n")
+
 	// Session directory status
 	b.WriteString("\nSession directory:\n")
 	sessDir := storage.SessionsDir()
@@ -247,23 +250,24 @@ func doctorJSON(settings reflectconfig.Settings) string {
 	}
 
 	d := struct {
-		GoVersion  string          `json:"go_version"`
-		OS         string          `json:"os"`
-		Arch       string          `json:"arch"`
-		Shell      string          `json:"shell"`
-		Term       string          `json:"term"`
-		ColorTerm  string          `json:"colorterm"`
-		Version    string          `json:"version"`
-		BuildDate  string          `json:"build_date,omitempty"`
-		Provider   string          `json:"provider"`
-		APIKey     string          `json:"api_key"`
-		Model      string          `json:"model"`
-		SessionDir *sessionDirInfo `json:"session_directory,omitempty"`
-		MCPServers int             `json:"mcp_servers"`
-		Plugins    int             `json:"plugins"`
-		AgentsMD   string          `json:"agents_md"`
-		Git        *gitInfo        `json:"git,omitempty"`
-		Disk       string          `json:"disk"`
+		GoVersion  string               `json:"go_version"`
+		OS         string               `json:"os"`
+		Arch       string               `json:"arch"`
+		Shell      string               `json:"shell"`
+		Term       string               `json:"term"`
+		ColorTerm  string               `json:"colorterm"`
+		Version    string               `json:"version"`
+		BuildDate  string               `json:"build_date,omitempty"`
+		Provider   string               `json:"provider"`
+		APIKey     string               `json:"api_key"`
+		Model      string               `json:"model"`
+		SessionDir *sessionDirInfo      `json:"session_directory,omitempty"`
+		MCPServers int                  `json:"mcp_servers"`
+		Plugins    int                  `json:"plugins"`
+		AgentsMD   string               `json:"agents_md"`
+		Backends   []backendStatusEntry `json:"backends"`
+		Git        *gitInfo             `json:"git,omitempty"`
+		Disk       string               `json:"disk"`
 	}{
 		GoVersion:  runtime.Version(),
 		OS:         runtime.GOOS,
@@ -280,6 +284,7 @@ func doctorJSON(settings reflectconfig.Settings) string {
 		MCPServers: mcpCount,
 		Plugins:    plugins,
 		AgentsMD:   agentsState,
+		Backends:   backendStatuses(),
 		Git:        git,
 		Disk:       diskSpaceInfo(),
 	}

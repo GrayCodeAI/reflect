@@ -343,17 +343,17 @@ Features adopted from open-source agent projects. All are off by default unless 
 | Tool-catalog shrink | `REFLECT_TOOL_SHRINK=1` | Compress the tool catalog sent on every request |
 | Compaction segments | `REFLECT_COMPACTION_SEGMENT_DETAIL=verbose\|balanced\|minimal\|none` | Persist verbatim compacted turns to disk |
 | Skill curator | `reflect skills curator status/run/pin/unpin/archive` + `REFLECT_SKILL_CURATOR=1` | Auto-archive cold agent-created skills (recoverable) |
-| Structural code match | `CodeMatch` tool | Tree-sitter query search over Go/Python/TS/TSX |
+| Structural code match | `CodeMatch` tool | Tree-sitter query search over Go/Python/TS/TSX. **Unavailable in release builds** (they use `CGO_ENABLED=0`, and CodeMatch needs a cgo build); hidden from the default tool catalog when unavailable — see `reflect doctor` |
 | Composable toolsets | `reflect toolset [name]` + `Toolset` tool | Named tool groups (research, dev, ops, full_stack) |
 | App verification | `AppVerify` tool | Boot-smoke check with readiness polling and evidence artifacts |
-| Media generation | `GenerateMedia` tool | Image/video generation with local persistence. Backend via `tool.SetMediaEngine`; an OpenAI-compatible client ships in `relay/client` (`ImageClient`), wired by the host (boundary-guarded — reflect routes through the relay facade) |
-| Voice transcription | Telegram voice notes + `stt` package | Transcribe Telegram voice/audio into the prompt. Backend via `stt.SetTranscriber`; an OpenAI-compatible client ships in `relay/client` (`AudioClient`), wired by the host |
+| Media generation | `GenerateMedia` tool | Image/video generation with local persistence. **Unavailable in release builds unless a host wires a backend**: release wiring needs a `-tags media_engine` build, `REFLECT_MEDIA=1`, and a published Relay facade (video is not wired); hidden from the default tool catalog while unwired — see `reflect doctor`. Backend seam: `tool.SetMediaEngine` |
+| Voice transcription | Telegram voice notes + `stt` package | Transcribe Telegram voice/audio into the prompt. **Unavailable in release builds unless a host wires a backend** (`-tags media_engine` + `REFLECT_STT=1` + published Relay facade; seam: `stt.SetTranscriber`). The TUI `/voice` command instead needs external `whisper` plus `sox` or `ffmpeg` binaries (see `reflect doctor`) |
 | Bounded autonomous budgets | `internal/engine` (`AutonomousBudget`) | Track turns/tokens/time/continuations; report why a run stopped (budget vs gate-passed vs error) |
 | Agent family messaging | `internal/multiagent` (`FamilyMessenger`) | Direct parent/sibling/child messages with pending caps + rate limits |
 | Path reservations | `internal/multiagent` ledger | Detect overlapping-file changes between parallel branches |
 | Live agent status | `GET /v1/agent/status` (daemon) | Machine-readable working/idle/stale per session |
 | X/Twitter search | `SearchX` tool | Live X search by forwarding a query to an xAI endpoint with server-side search; returns a cited summary. Requires `XAI_API_KEY` (or `GROK_API_KEY`) |
-| Desktop computer-use | `ComputerUse` tool | snapshot/click/type/scroll/press/screenshot via a pluggable `tool.SetComputerBackend` seam (host wires a native macOS accessibility backend) |
+| Desktop computer-use | `ComputerUse` tool | snapshot/click/type/scroll/press/screenshot via a pluggable `tool.SetComputerBackend` seam. **Unavailable in release builds: no production backend is wired** (the seam has no production caller); hidden from the default tool catalog while unwired — see `reflect doctor` |
 | Token-cheaper file views | `Read` tool `--minify` | Read-only, comment-stripped, whitespace-dense file view (Go via `go/parser`; other languages string-aware; never touches disk) — fewer tokens per read |
 | Classified provider hints | `internal/errhint` | Buckets provider errors (Auth/RateLimit/Connectivity/ModelNotFound/ContextOverflow) into a one-line fixable next step. Wired into TUI error rows (`friendlyErrorMessage`) and `reflect exec` CLI errors |
 | Atomic install transactions | `internal/installtxn` | Cross-process staged install/remove with rollback. Wired into skill install (atomic `SKILL.md` publish) |

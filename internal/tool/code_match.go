@@ -34,6 +34,9 @@ func (CodeMatchTool) RiskLevel() string { return "low" }
 func (CodeMatchTool) Aliases() []string { return []string{"code_match", "match_code"} }
 
 func (CodeMatchTool) Description() string {
+	if !CodeMatchAvailable() {
+		return "Unavailable in this build: " + codeMatchMissing + ". Use Grep or CodeSearch for textual/structural search instead; run `reflect doctor` for backend status."
+	}
 	return `Structural code search with tree-sitter query patterns. Matches the AST, not text: comments/strings cannot false-positive. Pattern is a tree-sitter query S-expression; use @captures to extract parts. Examples - Go functions: "(function_declaration name: (identifier) @name) @fn" | Go calls of one function: "(call_expression function: (identifier) @callee) @call" | Python defs: "(function_definition name: (identifier) @name) @fn". Language auto-detects per file; restrict with language=go|python|typescript|tsx.`
 }
 

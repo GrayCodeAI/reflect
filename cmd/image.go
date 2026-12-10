@@ -6,6 +6,9 @@ import (
 	"encoding/base64"
 	"fmt"
 	"image"
+	_ "image/gif"  // register gif for image.DecodeConfig (pixel cap)
+	_ "image/jpeg" // register jpeg for image.DecodeConfig (pixel cap)
+	_ "image/png"  // register png for image.DecodeConfig (pixel cap)
 	"io"
 	"mime"
 	"os"
@@ -13,6 +16,9 @@ import (
 	"regexp"
 	"strings"
 
+	_ "golang.org/x/image/bmp" // register bmp so DecodeConfig can enforce the pixel cap on .bmp files too
+
+	"github.com/GrayCodeAI/reflect/internal/attachment"
 	"github.com/GrayCodeAI/reflect/internal/tui"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
@@ -26,41 +32,127 @@ type ImageAttachment struct {
 
 // ReadImageFile reads an image file and returns a base64-encoded attachment.
 // Supports common image formats: png, jpg, jpeg, gif, webp, bmp.
+//
+// The file is held to the same admission caps as the attachment store
+// (attachment.DefaultLimits: per-file bytes and pixels, plus the per-message
+// count/combined caps applied to the one-image batch): oversize or
+// over-pixel files are rejected before any base64 copy is made. This closes
+// the TUI bypass where ReadImageFile read whole files unchecked while the
+// attachment path enforced 10MiB/16Mpx (audit §9, report G36/P0-3).
 func ReadImageFile(path string) (*ImageAttachment, error) {
+	limits := attachment.DefaultLimits()
+	att, size, err := readImageFileWithLimits(path, limits)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateImageBatchSizes(limits, []int64{size}); err != nil {
+		return nil, err
+	}
+	return att, nil
+}
+
+// ReadImageFiles reads several image files as one message batch, enforcing
+// the DefaultLimits caps across the batch: at most MaxImagesPerMessage
+// images and MaxMessageImageBytes combined, on top of the per-file byte and
+// pixel caps. Current TUI callers attach one image per turn (which the
+// per-message caps trivially satisfy); this helper keeps the caps enforced
+// if/when multi-image paste lands.
+func ReadImageFiles(paths []string) ([]*ImageAttachment, error) {
+	limits := attachment.DefaultLimits()
+	// Fail fast on the count cap before touching the filesystem (zero sizes:
+	// only the count is known at this point).
+	if err := validateImageBatchSizes(limits, make([]int64, len(paths))); err != nil {
+		return nil, err
+	}
+	atts := make([]*ImageAttachment, 0, len(paths))
+	sizes := make([]int64, 0, len(paths))
+	for _, path := range paths {
+		att, size, err := readImageFileWithLimits(path, limits)
+		if err != nil {
+			return nil, err
+		}
+		atts = append(atts, att)
+		sizes = append(sizes, size)
+	}
+	if err := validateImageBatchSizes(limits, sizes); err != nil {
+		return nil, err
+	}
+	return atts, nil
+}
+
+// validateImageBatchSizes applies the per-message count and combined-byte
+// caps (and, for completeness, the per-file byte cap) from limits.
+func validateImageBatchSizes(limits attachment.Limits, sizes []int64) error {
+	if len(sizes) > limits.MaxImagesPerMessage {
+		return fmt.Errorf("too many images: %d exceeds the maximum of %d images per message", len(sizes), limits.MaxImagesPerMessage)
+	}
+	var total int64
+	for _, size := range sizes {
+		if size > int64(limits.MaxImageBytes) {
+			return fmt.Errorf("image exceeds the maximum size (%d > %d bytes)", size, limits.MaxImageBytes)
+		}
+		total += size
+	}
+	if total > int64(limits.MaxMessageImageBytes) {
+		return fmt.Errorf("images exceed the maximum combined size (%d > %d bytes)", total, limits.MaxMessageImageBytes)
+	}
+	return nil
+}
+
+func readImageFileWithLimits(path string, limits attachment.Limits) (*ImageAttachment, int64, error) {
 	clean := filepath.Clean(path)
 
-	// Check file exists
 	info, err := os.Stat(clean)
 	if err != nil {
-		return nil, fmt.Errorf("image file not found: %s", path)
+		return nil, 0, fmt.Errorf("image file not found: %s", path)
 	}
 	if info.IsDir() {
-		return nil, fmt.Errorf("path is a directory, not an image: %s", path)
+		return nil, 0, fmt.Errorf("path is a directory, not an image: %s", path)
 	}
 
-	// Check extension
 	ext := strings.ToLower(filepath.Ext(clean))
 	if !isImageExtension(ext) {
-		return nil, fmt.Errorf("unsupported image format: %s (supported: png, jpg, jpeg, gif, webp, bmp)", ext)
+		return nil, 0, fmt.Errorf("unsupported image format: %s (supported: png, jpg, jpeg, gif, webp, bmp)", ext)
 	}
 
-	// Read file
-	data, err := os.ReadFile(clean)
+	// Byte cap before reading: reject on stat size, then still bound the
+	// read so a file swapped/grown after stat cannot bypass the cap.
+	if info.Size() > int64(limits.MaxImageBytes) {
+		return nil, 0, fmt.Errorf("image exceeds the maximum size (%d > %d bytes): %s", info.Size(), limits.MaxImageBytes, path)
+	}
+	f, err := os.Open(clean) // #nosec G304 -- clean is the caller-selected image path
 	if err != nil {
-		return nil, fmt.Errorf("failed to read image: %w", err)
+		return nil, 0, fmt.Errorf("failed to read image: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, int64(limits.MaxImageBytes)+1))
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to read image: %w", err)
+	}
+	if len(data) > limits.MaxImageBytes {
+		return nil, 0, fmt.Errorf("image exceeds the maximum size (%d > %d bytes): %s", len(data), limits.MaxImageBytes, path)
 	}
 
-	// Detect MIME type
+	// Pixel cap from the decoded header (same overflow-safe comparison the
+	// attachment store uses). An undecodable header is not a usable image
+	// attachment, so it is rejected here rather than forwarded unchecked.
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, 0, fmt.Errorf("invalid image %s: %w", path, err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > limits.MaxImagePixels/cfg.Height {
+		return nil, 0, fmt.Errorf("image dimensions %dx%d exceed the maximum of %d pixels: %s", cfg.Width, cfg.Height, limits.MaxImagePixels, path)
+	}
+
 	mimeType := mime.TypeByExtension(ext)
 	if mimeType == "" {
 		mimeType = "image/png" // default
 	}
-
 	return &ImageAttachment{
 		Base64:   base64.StdEncoding.EncodeToString(data),
 		MIMEType: mimeType,
 		FilePath: clean,
-	}, nil
+	}, int64(len(data)), nil
 }
 
 // ReadImageBytes creates an ImageAttachment from raw bytes.

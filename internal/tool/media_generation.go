@@ -105,7 +105,10 @@ func (GenerateMediaTool) Name() string      { return "GenerateMedia" }
 func (GenerateMediaTool) RiskLevel() string { return "medium" }
 func (GenerateMediaTool) Aliases() []string { return []string{"generate-media", "media"} }
 func (GenerateMediaTool) Description() string {
-	return "Generate an image or short video from a text prompt (and optionally edit an existing local image or URL). The generated asset is saved locally and its path is returned so you can reference it directly."
+	if !MediaBackendAvailable() {
+		return "Unavailable in this build: no media engine is wired (" + mediaBackendMissing + "). Run `reflect doctor` for backend status; do not promise media generation."
+	}
+	return "Generate an image or short video from a text prompt (and optionally edit an existing local image or URL). The generated asset is saved locally and its path is returned so you can reference it directly. Video generation is not wired via the Relay backend even when an image engine is installed."
 }
 
 // Schema returns the typed input schema. Parameters() delegates to it so the
@@ -148,7 +151,7 @@ func (GenerateMediaTool) Execute(ctx context.Context, input json.RawMessage) (st
 		return "", fmt.Errorf("prompt is required")
 	}
 	if mediaEngine == nil {
-		return "", fmt.Errorf("no media engine installed — configure a provider-backed media backend first")
+		return "", mediaBackendNotConfigured()
 	}
 	if p.Count <= 0 {
 		p.Count = 1

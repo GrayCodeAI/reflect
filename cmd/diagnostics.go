@@ -17,7 +17,6 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/resilience/health"
 	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/storage"
-	"github.com/GrayCodeAI/reflect/internal/stt"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
@@ -69,10 +68,7 @@ func doctorReport(settings reflectconfig.Settings) string {
 	b.WriteString("\n" + reflectconfig.FormatCatalogHealth(reflectconfig.CatalogHealthReport(context.Background())) + "\n")
 	preflight := reflectconfig.EnginePreflightReportWithSettings(context.Background(), settings, reflectconfig.EnginePreflightOptions{})
 	b.WriteString("\n" + reflectconfig.FormatEnginePreflight(preflight) + "\n")
-	b.WriteString("\nBackends (Gap-05):\n")
-	b.WriteString(fmt.Sprintf("  media:      %s\n", backendStatus(tool.MediaEngineName(), tool.MediaEngineName() != "")))
-	b.WriteString(fmt.Sprintf("  stt:        %s\n", backendStatus("", stt.Enabled())))
-	b.WriteString(fmt.Sprintf("  computer:   %s\n", backendStatus(tool.ComputerBackendName(), tool.ComputerBackendName() != "")))
+	b.WriteString("\n" + formatBackendStatuses() + "\n")
 	b.WriteString("\n" + reflectconfig.CredentialStorageStatus(context.Background()).Formatted + "\n")
 	if deployReport, err := reflectconfig.DeploymentStatusReportWithSettings(context.Background(), settings, modelName); err == nil {
 		b.WriteString("\n" + deployReport + "\n")
@@ -127,19 +123,6 @@ func doctorReport(settings reflectconfig.Settings) string {
 
 	b.WriteString("\n" + healthCheckReport(settings, providerName) + "\n")
 	return strings.TrimRight(b.String(), "\n")
-}
-
-// backendStatus formats a pluggable backend's wiring state for the doctor
-// report (Gap-05 P2). Unwired backends fail safe by default, so the report
-// states that explicitly without leaking any credential.
-func backendStatus(name string, enabled bool) string {
-	if !enabled {
-		return "unwired (default — tool fails safe)"
-	}
-	if name == "" {
-		return "wired"
-	}
-	return "wired (" + name + ")"
 }
 
 func healthCheckReport(settings reflectconfig.Settings, provider string) string {

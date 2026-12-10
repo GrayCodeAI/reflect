@@ -19,6 +19,9 @@ func (ComputerUseTool) Name() string      { return "ComputerUse" }
 func (ComputerUseTool) RiskLevel() string { return "high" }
 func (ComputerUseTool) Aliases() []string { return []string{"computer_use", "computer"} }
 func (ComputerUseTool) Description() string {
+	if !ComputerBackendAvailable() {
+		return "Unavailable in this build: no computer backend is wired (" + computerBackendMissing + "). Run `reflect doctor` for backend status; do not promise desktop automation."
+	}
 	return "Operate the host desktop (snapshot UI, click, type, scroll, keypress, screenshot) via a pluggable backend. Requires a wired computer backend (see SetComputerBackend)."
 }
 
@@ -90,7 +93,7 @@ func (ComputerUseTool) Execute(ctx context.Context, input json.RawMessage) (stri
 		return "", fmt.Errorf("action is required")
 	}
 	if computerBackend == nil {
-		return "", fmt.Errorf("no computer backend installed — wire one via SetComputerBackend")
+		return "", computerBackendNotConfigured()
 	}
 	switch p.Action {
 	case "snapshot":
