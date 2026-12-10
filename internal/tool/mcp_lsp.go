@@ -93,7 +93,7 @@ func (t MCPLanguageServerTool) Execute(ctx context.Context, input json.RawMessag
 
 	switch p.Action {
 	case "definition", "references", "rename", "diagnostics", "symbols":
-		return (LSPTool{Manager: t.Manager}).run(ctx, LSPInput{
+		return LSPTool(t).run(ctx, LSPInput{
 			Action:  p.Action,
 			Path:    p.File,
 			Line:    p.Line,
