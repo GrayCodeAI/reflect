@@ -12,7 +12,9 @@
 package skillcurator
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gofrs/flock"
 )
 
 // Status is a skill's lifecycle state.
@@ -103,10 +107,17 @@ func New(cfg Config) (*Curator, error) {
 	return c, nil
 }
 
+// load replaces the in-memory state with the persisted one. A missing
+// file resets to the empty state; a parse error leaves the in-memory
+// state untouched so a mutator aborting on it never clobbers unreadable
+// state with a fresh copy. The pinned set is rebuilt from scratch (not
+// merged) so reloads observe other instances' unpins.
 func (c *Curator) load() error {
 	raw, err := os.ReadFile(c.cfg.StateFile) // #nosec G304 -- curator-owned state path
 	if err != nil {
 		if os.IsNotExist(err) {
+			c.state = state{Usage: map[string]*Usage{}}
+			c.pinned = map[string]bool{}
 			return nil
 		}
 		return err
@@ -119,8 +130,87 @@ func (c *Curator) load() error {
 		st.Usage = map[string]*Usage{}
 	}
 	c.state = st
+	c.pinned = map[string]bool{}
 	for _, p := range st.Pinned {
 		c.pinned[p] = true
+	}
+	return nil
+}
+
+// recordUseLockTimeout bounds how long RecordUse waits for the
+// cross-instance state lock before skipping the (best-effort) recording.
+// Holders keep the lock only for one small load+save cycle, so waiters
+// normally acquire within milliseconds; the bound is the ceiling for a
+// wedged holder, after which recording is skipped rather than stalling
+// skill execution.
+const (
+	recordUseLockTimeout    = 2 * time.Second
+	recordUseLockRetryDelay = 10 * time.Millisecond
+)
+
+// stateLockPath is the advisory lock file guarding cross-instance and
+// cross-process read-modify-write cycles on the state file. The file is
+// intentionally retained after unlock: flock ownership, not its presence,
+// provides exclusion, and the kernel releases it on holder crash.
+func (c *Curator) stateLockPath() string {
+	return c.cfg.StateFile + ".lock"
+}
+
+// lockState acquires the advisory state lock. The caller must hold c.mu
+// (lock ordering is instance mutex -> flock, everywhere, and load/save
+// acquire neither). A fresh flock handle is used per acquisition because
+// flock locks are per open-file-description: distinct handles — other
+// instances, other processes — genuinely contend, whereas one shared
+// handle would not exclude same-process callers on the same fd.
+//
+// timeout <= 0 blocks indefinitely; timeout > 0 bounds the wait and
+// reports locked=false (err=nil) when the bound expires.
+func (c *Curator) lockState(timeout time.Duration) (unlock func(), locked bool, err error) {
+	if err := os.MkdirAll(filepath.Dir(c.cfg.StateFile), 0o750); err != nil {
+		return nil, false, fmt.Errorf("skillcurator: create state dir: %w", err)
+	}
+	f := flock.New(c.stateLockPath())
+	if timeout <= 0 {
+		if err := f.Lock(); err != nil {
+			return nil, false, fmt.Errorf("skillcurator: lock state: %w", err)
+		}
+		return func() { _ = f.Unlock() }, true, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	ok, err := f.TryLockContext(ctx, recordUseLockRetryDelay)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("skillcurator: lock state: %w", err)
+	}
+	if !ok {
+		return nil, false, nil
+	}
+	return func() { _ = f.Unlock() }, true, nil
+}
+
+// lockStateBlocking acquires the state lock without a bound (CLI and
+// review mutators). It returns the unlock func to defer.
+func (c *Curator) lockStateBlocking() (func(), error) {
+	unlock, locked, err := c.lockState(0)
+	if err != nil {
+		return nil, err
+	}
+	if !locked {
+		return nil, fmt.Errorf("skillcurator: state lock not acquired")
+	}
+	return unlock, nil
+}
+
+// reloadLocked re-reads persisted state. Callers hold c.mu and the state
+// flock, so no other instance/process can save between the reload and the
+// caller's own save — this is what prevents lost increments/pins when
+// RecordSkillUsage constructs a fresh Curator per call.
+func (c *Curator) reloadLocked() error {
+	if err := c.load(); err != nil {
+		return fmt.Errorf("skillcurator: reload state: %w", err)
 	}
 	return nil
 }
@@ -135,21 +225,70 @@ func (c *Curator) save() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(c.cfg.StateFile), 0o750); err != nil {
+	dir := filepath.Dir(c.cfg.StateFile)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
-	tmp := c.cfg.StateFile + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil { // #nosec G306 -- curator-owned state
+	// Unique temp name per save: a fixed ".tmp" sibling is shared by
+	// concurrent savers, so one could rename or remove another's partial
+	// file. CreateTemp also gives 0600; chmod keeps that explicit.
+	tmp, err := os.CreateTemp(dir, filepath.Base(c.cfg.StateFile)+".tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, c.cfg.StateFile)
+	tmpName := tmp.Name()
+	removeTemp := true
+	defer func() {
+		if removeTemp {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, c.cfg.StateFile); err != nil {
+		return err
+	}
+	removeTemp = false
+	return nil
 }
 
 // RecordUse records that a skill was invoked now. It lazily marks the skill
 // active on first use. Never touches installed (non-agent) skills' files.
+//
+// Best-effort: RecordUse waits at most recordUseLockTimeout for the
+// cross-instance state lock, then skips recording; lock or reload errors
+// also skip silently. Recording failures must never fail skill execution.
 func (c *Curator) RecordUse(name string) {
+	c.recordUse(name, recordUseLockTimeout)
+}
+
+func (c *Curator) recordUse(name string, timeout time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	unlock, locked, err := c.lockState(timeout)
+	if err != nil || !locked {
+		return // contention bound expired or lock unavailable: skip recording
+	}
+	defer unlock()
+	if err := c.reloadLocked(); err != nil {
+		return // never clobber unreadable state with a fresh copy
+	}
+	if c.state.Usage == nil {
+		c.state.Usage = map[string]*Usage{}
+	}
 	u, ok := c.state.Usage[name]
 	if !ok {
 		u = &Usage{}
@@ -164,6 +303,14 @@ func (c *Curator) RecordUse(name string) {
 func (c *Curator) Pin(name string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	unlock, err := c.lockStateBlocking()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := c.reloadLocked(); err != nil {
+		return err
+	}
 	c.pinned[name] = true
 	return c.save()
 }
@@ -172,6 +319,14 @@ func (c *Curator) Pin(name string) error {
 func (c *Curator) Unpin(name string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	unlock, err := c.lockStateBlocking()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := c.reloadLocked(); err != nil {
+		return err
+	}
 	delete(c.pinned, name)
 	return c.save()
 }
@@ -181,6 +336,14 @@ func (c *Curator) Unpin(name string) error {
 func (c *Curator) Archive(name, reason string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	unlock, err := c.lockStateBlocking()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := c.reloadLocked(); err != nil {
+		return err
+	}
 	if c.pinned[name] {
 		return fmt.Errorf("skillcurator: %s is pinned; refuse to archive", name)
 	}
@@ -272,11 +435,20 @@ func (c *Curator) List() ([]Skill, error) {
 func (c *Curator) MaybeRun(now time.Time) ([]string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	unlock, err := c.lockStateBlocking()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if err := c.reloadLocked(); err != nil {
+		return nil, err
+	}
 	if !c.state.LastRunAt.IsZero() && now.Sub(c.state.LastRunAt) < time.Duration(c.cfg.IntervalHours)*time.Hour {
 		return nil, nil // not due
 	}
 	c.state.LastRunAt = now
-	// Unlock for the file walk; re-lock for mutations.
+	// reviewLocked runs under both locks; it only renames skill dirs and
+	// re-enters no curator method, so the lock order cannot deadlock.
 	archived, err := c.reviewLocked(now)
 	if err != nil {
 		return nil, err
@@ -385,6 +557,14 @@ func cutKV(line, key string) (string, bool) {
 func (c *Curator) ForceReview() ([]string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	unlock, err := c.lockStateBlocking()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if err := c.reloadLocked(); err != nil {
+		return nil, err
+	}
 	c.state.LastRunAt = time.Now()
 	archived, err := c.reviewLocked(time.Now())
 	if err != nil {

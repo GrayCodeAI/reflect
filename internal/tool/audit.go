@@ -67,8 +67,16 @@ func (a *AuditLog) Record(entry AuditEntry) {
 	if err != nil {
 		return
 	}
-	_, _ = a.f.Write(data)
-	_, _ = a.f.Write([]byte("\n"))
+	// Single Write of line+\n (the rotate path above funnels here too):
+	// multiple AuditLog handles — one per ToolService — append to the same
+	// daily file under different per-instance mutexes, so two Writes could
+	// interleave across handles, merging lines that readers silently drop.
+	// One O_APPEND Write is atomic-ish for small writes on POSIX (mirrors
+	// the quota-history writer in internal/engine/usage_limits.go). Honest
+	// limit: this does not fully serialize across processes for very large
+	// writes or non-local filesystems; audit lines are small, bounded by
+	// path length, so in practice they cannot interleave on a local fs.
+	_, _ = a.f.Write(append(data, '\n'))
 }
 
 // rotateLocked switches the open file to today's daily audit file.
