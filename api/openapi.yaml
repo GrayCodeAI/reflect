@@ -78,6 +78,17 @@ components:
         duration:
           type: string
           description: Wall-clock duration, e.g. "1.234s"
+        dropped_queued_prompts:
+          type: integer
+          description: >-
+            Number of follow-up/enqueue prompts dropped because the
+            per-request queued-turn cap (8) was reached. Present only
+            when > 0; the delivered response is still a success. On
+            the SSE stream the same drop is reported as an
+            `event: notice` frame before `event: done`.
+        notice:
+          type: string
+          description: Human-readable cap-drop notice (count only, no prompt content). Present only when prompts were dropped.
 
     Session:
       type: object

@@ -1477,7 +1477,7 @@ func (s *Session) RemoveLastExchange() {
 
 // StreamEvent is sent from the engine to the TUI.
 type StreamEvent struct {
-	Type     string // content, thinking, tool_use, tool_result, usage, compact, done, error
+	Type     string // content, thinking, tool_use, tool_result, usage, compact, done, error, notice
 	Content  string
 	ToolName string
 	ToolID   string
@@ -1488,6 +1488,11 @@ type StreamEvent struct {
 	// Compaction metadata (Type == "compact")
 	TokensBefore int
 	TokensAfter  int
+	// DroppedQueuedPrompts is populated only for Type == "notice"
+	// events the daemon emits when queued follow-up/enqueue prompts
+	// are dropped at the per-request cap: the count of dropped
+	// prompts (never prompt content).
+	DroppedQueuedPrompts int
 }
 
 // StreamUsage tracks token usage for a single stream event.
