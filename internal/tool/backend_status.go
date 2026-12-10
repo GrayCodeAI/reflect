@@ -8,16 +8,17 @@ import "fmt"
 // model-facing description, and the doctor report from drifting apart — the
 // D1 honesty failure this file exists to prevent:
 //
-//   - GenerateMedia: no engine is installed in a release binary. Wiring one
-//     needs a `-tags media_engine` build, REFLECT_MEDIA=1, and a published
-//     Relay engine facade; video generation is not wired at all.
+//   - GenerateMedia: no engine is installed unless the host wires one. The
+//     release binary's cmd composition root wires the Relay facade when
+//     REFLECT_MEDIA=1 (plus REFLECT_MEDIA_API_KEY / REFLECT_MEDIA_BASE_URL /
+//     REFLECT_MEDIA_MODEL); video generation is not wired at all.
 //   - ComputerUse: no production caller wires a backend in release builds.
 //   - CodeMatch: full tree-sitter grammars need cgo. Release builds are
 //     CGO_ENABLED=0 and provide Go-only structural search via go/ast
 //     (see code_match_nocgo.go); python/typescript/tsx queries there return
 //     the requires-cgo error below instead of pretending to search.
 const (
-	mediaBackendMissing    = "requires a host-wired media engine (tool.SetMediaEngine); release wiring needs -tags media_engine, REFLECT_MEDIA=1, and a published Relay facade (video generation is not wired)"
+	mediaBackendMissing    = "requires a host-wired media engine (tool.SetMediaEngine); the Relay facade wiring compiled into this binary needs REFLECT_MEDIA=1 plus REFLECT_MEDIA_API_KEY / REFLECT_MEDIA_BASE_URL / REFLECT_MEDIA_MODEL for the image endpoint (video generation is not wired)"
 	computerBackendMissing = "requires a host-wired computer backend (tool.SetComputerBackend); no production backend is wired in release builds"
 	codeMatchMissing       = "CodeMatch requires a cgo build for python/typescript/tsx tree-sitter grammars (linked at compile time; release builds use CGO_ENABLED=0, where Go structural search via go/ast is available but other languages are not)"
 )

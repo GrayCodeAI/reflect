@@ -8,6 +8,7 @@ package gateway
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 
@@ -61,9 +62,11 @@ func New(ctx context.Context, providers []CustomProviderConfig) (*Gateway, error
 	if err != nil {
 		return nil, err
 	}
-	// Gap-05: env-gated opt-in wiring of media/STT backends to the router
-	// facade. No-op unless REFLECT_MEDIA=1 / REFLECT_STT=1.
-	wireOptionalBackends(eng)
+	// Media/STT backend wiring lives in the cmd composition root
+	// (cmd/media_backends.go), not here: gateway cannot import internal/tool
+	// (tool -> config -> gateway would be an import cycle). New only
+	// constructs the engine; cmd wires the env-gated seams onto a Gateway
+	// via its GenerateImage/Transcribe methods.
 	p := newEngineProvider(eng)
 	return &Gateway{
 		Generator:          p,
@@ -164,6 +167,45 @@ func NewFromEngine(eng *relayengine.Engine) *Gateway {
 		GatewayInspector:   p,
 		CatalogMaintenance: p,
 	}
+}
+
+// GenerateImage forwards an image-generation request to the Relay engine
+// facade. It is a concrete *Gateway method (not part of the Provider role
+// interfaces) so the cmd composition root can wire it into the tool media
+// seam (cmd/media_backends.go) without gateway importing internal/tool —
+// that import was the media_engine import cycle. The facade is stateless:
+// API key/base URL travel per call in req.
+func (g *Gateway) GenerateImage(ctx context.Context, req GenerateImageRequest) ([]GenerateImageResult, error) {
+	ep, ok := g.engineProvider()
+	if !ok {
+		return nil, errNoRelayEngine("image generation")
+	}
+	return ep.GenerateImage(ctx, req)
+}
+
+// Transcribe forwards a transcription request to the Relay engine facade;
+// see GenerateImage.
+func (g *Gateway) Transcribe(ctx context.Context, req TranscribeRequest) (string, error) {
+	ep, ok := g.engineProvider()
+	if !ok {
+		return "", errNoRelayEngine("transcription")
+	}
+	return ep.Transcribe(ctx, req)
+}
+
+func (g *Gateway) engineProvider() (*engineProvider, bool) {
+	if g == nil {
+		return nil, false
+	}
+	ep, ok := g.Generator.(*engineProvider)
+	if !ok || ep == nil || ep.eng == nil {
+		return nil, false
+	}
+	return ep, true
+}
+
+func errNoRelayEngine(op string) error {
+	return fmt.Errorf("gateway: no relay engine available for %s", op)
 }
 
 // --- Stateless package-level lookups -------------------------------------
@@ -365,6 +407,13 @@ type (
 	SelectionOptions        = relayengine.SelectionOptions
 	Selection               = relayengine.Selection
 	NativeCompactionRequest = relayengine.NativeCompactionRequest
+	// Media facade types (relay v1.0.0 engine/media.go). Aliased here so the
+	// cmd composition root (cmd/media_backends.go) can build gateway-shaped
+	// requests without importing Relay itself.
+	MediaOptions         = relayengine.MediaOptions
+	GenerateImageRequest = relayengine.GenerateImageRequest
+	GenerateImageResult  = relayengine.GenerateImageResult
+	TranscribeRequest    = relayengine.TranscribeRequest
 )
 
 const (

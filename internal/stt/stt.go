@@ -114,7 +114,7 @@ func DownloadAttachment(ctx context.Context, client *http.Client, downloadURL, d
 // It returns the transcript, or a clear error when no STT backend is installed.
 func Transcribe(ctx context.Context, localPath, language string) (string, error) {
 	if transcriber == nil {
-		return "", fmt.Errorf("backend not configured: stt: no transcriber installed — configure a speech-to-text backend first (release wiring needs -tags media_engine, REFLECT_STT=1, and a published Relay facade; see `reflect doctor`)")
+		return "", fmt.Errorf("backend not configured: stt: no transcriber installed — configure a speech-to-text backend first (the Relay facade wiring compiled into this binary needs REFLECT_STT=1 plus REFLECT_STT_API_KEY / REFLECT_STT_BASE_URL / REFLECT_STT_MODEL; see `reflect doctor`)")
 	}
 	return transcriber.Transcribe(ctx, localPath, language)
 }

@@ -122,6 +122,25 @@ func (p *engineProvider) Generate(ctx context.Context, req relayengine.GenerateR
 	return p.eng.Generate(ctx, req)
 }
 
+// GenerateImage forwards to the Relay engine media facade (stateless:
+// credentials/endpoint travel per call in req). Kept off the Provider
+// role interfaces so existing Provider stubs are unaffected; the cmd
+// composition root reaches it through (*Gateway).GenerateImage.
+func (p *engineProvider) GenerateImage(ctx context.Context, req relayengine.GenerateImageRequest) ([]relayengine.GenerateImageResult, error) {
+	if p == nil || p.eng == nil {
+		return nil, fmt.Errorf("gateway: no relay engine available for image generation")
+	}
+	return p.eng.GenerateImage(ctx, req)
+}
+
+// Transcribe forwards to the Relay engine media facade; see GenerateImage.
+func (p *engineProvider) Transcribe(ctx context.Context, req relayengine.TranscribeRequest) (string, error) {
+	if p == nil || p.eng == nil {
+		return "", fmt.Errorf("gateway: no relay engine available for transcription")
+	}
+	return p.eng.Transcribe(ctx, req)
+}
+
 func (p *engineProvider) Stream(ctx context.Context, req relayengine.GenerateRequest) (relayengine.EventStreamer, error) {
 	return p.eng.Stream(ctx, req)
 }

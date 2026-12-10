@@ -75,13 +75,13 @@ func TestDoctorBackendStatusReportsMissingPrerequisites(t *testing.T) {
 	}
 
 	media := findBackendStatus(t, entries, "media")
-	if media.Wired || media.Status != "unwired" || !strings.Contains(media.Missing, "media_engine") || !strings.Contains(media.Missing, "REFLECT_MEDIA") {
-		t.Fatalf("media status = %+v, want unwired naming media_engine + REFLECT_MEDIA", media)
+	if media.Wired || media.Status != "unwired" || !strings.Contains(media.Missing, "REFLECT_MEDIA") || !strings.Contains(media.Missing, "REFLECT_MEDIA_API_KEY") || strings.Contains(media.Missing, "media_engine") {
+		t.Fatalf("media status = %+v, want unwired naming REFLECT_MEDIA + credential env vars, with no build-tag prerequisite", media)
 	}
 
 	sttEntry := findBackendStatus(t, entries, "stt")
-	if sttEntry.Wired || sttEntry.Status != "unwired" || !strings.Contains(sttEntry.Missing, "media_engine") || !strings.Contains(sttEntry.Missing, "REFLECT_STT") || !strings.Contains(sttEntry.Missing, "whisper") {
-		t.Fatalf("stt status = %+v, want unwired naming media_engine + REFLECT_STT + /voice whisper prerequisite", sttEntry)
+	if sttEntry.Wired || sttEntry.Status != "unwired" || !strings.Contains(sttEntry.Missing, "REFLECT_STT") || !strings.Contains(sttEntry.Missing, "REFLECT_STT_API_KEY") || strings.Contains(sttEntry.Missing, "media_engine") || !strings.Contains(sttEntry.Missing, "whisper") {
+		t.Fatalf("stt status = %+v, want unwired naming REFLECT_STT + credential env vars (no build tag) + /voice whisper prerequisite", sttEntry)
 	}
 
 	computer := findBackendStatus(t, entries, "computer")

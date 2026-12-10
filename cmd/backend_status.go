@@ -6,7 +6,6 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/GrayCodeAI/reflect/internal/provider/gateway"
 	"github.com/GrayCodeAI/reflect/internal/stt"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 )
@@ -14,9 +13,9 @@ import (
 // backendStatusEntry is one row of the doctor "Backend status" section
 // (P0-3). Every pluggable backend whose release build may be unwired gets a
 // row naming its wired state and, when unwired, the exact missing
-// prerequisite — build tag, env gate, Relay facade wiring, host backend, or
-// cgo — so a release-binary user is never told a tool works when it cannot
-// (report D1/G47, audit §1/§10).
+// prerequisite — env gate, credential env vars, Relay facade wiring, host
+// backend, or cgo — so a release-binary user is never told a tool works when
+// it cannot (report D1/G47, audit §1/§10).
 type backendStatusEntry struct {
 	Name    string `json:"name"`
 	Wired   bool   `json:"wired"`
@@ -64,7 +63,7 @@ func mediaBackendStatusEntry() backendStatusEntry {
 		return entry
 	}
 	entry.Status = "unwired"
-	entry.Missing = mediaMissingPrerequisites(gateway.EnvMediaGate)
+	entry.Missing = mediaMissingPrerequisites(EnvMediaGate)
 	return entry
 }
 
@@ -78,7 +77,7 @@ func sttBackendStatusEntry() backendStatusEntry {
 		return entry
 	}
 	entry.Status = "unwired"
-	entry.Missing = mediaMissingPrerequisites(gateway.EnvSTTGate) + "; " + voice + " (external binaries for the TUI /voice path)"
+	entry.Missing = mediaMissingPrerequisites(EnvSTTGate) + "; " + voice + " (external binaries for the TUI /voice path)"
 	return entry
 }
 
@@ -108,22 +107,29 @@ func codeMatchBackendStatusEntry() backendStatusEntry {
 	return entry
 }
 
-// mediaMissingPrerequisites names why the media_engine-gated wiring (media
-// or STT, selected by envGate) installed no backend in this binary.
+// mediaMissingPrerequisites names why the env-gated wiring (media or STT,
+// selected by envGate) installed no backend in this process. The Relay
+// facade wiring is compiled into every binary (cmd/media_backends.go has no
+// build tag), so the missing prerequisite is the env gate — and, once it is
+// open, the companion credential env vars for the upstream endpoint — never
+// a build tag.
 func mediaMissingPrerequisites(envGate string) string {
-	var missing []string
-	if !gateway.MediaEngineBuildTagEnabled {
-		missing = append(missing, "build tag media_engine not set in this binary (Relay facade wiring is compiled out; release builds do not set it)")
-	}
+	credentials := mediaCredentialEnvHint(envGate)
 	if os.Getenv(envGate) != "1" {
-		missing = append(missing, fmt.Sprintf("env %s=1 not set", envGate))
+		return fmt.Sprintf("env %s=1 not set (Relay facade wiring is compiled into this binary; set %s for the upstream endpoint)", envGate, credentials)
 	}
-	if len(missing) == 0 {
-		// Tag set and gate open, yet no backend installed: the published
-		// Relay facade wiring did not provide one (video is never wired).
-		missing = append(missing, "published Relay facade wiring did not install a backend")
+	// Gate open, yet no backend installed: wiring has not run in this
+	// process, or Relay engine construction failed and was skipped
+	// fail-safe (see wireOptionalMediaBackends). Name the credential env
+	// vars so the user can check the endpoint configuration.
+	return fmt.Sprintf("env %s=1 is set but no backend is wired in this process (Relay engine construction failed or wiring has not run; check %s)", envGate, credentials)
+}
+
+func mediaCredentialEnvHint(envGate string) string {
+	if envGate == EnvMediaGate {
+		return strings.Join([]string{envMediaAPIKey, envMediaBaseURL, envMediaModel}, ", ")
 	}
-	return strings.Join(missing, "; ")
+	return strings.Join([]string{envSTTAPIKey, envSTTBaseURL, envSTTModel}, ", ")
 }
 
 // voiceBinaryStatus reports the external binaries the TUI /voice path shells
