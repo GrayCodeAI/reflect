@@ -546,7 +546,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		// Trace: start agent loop span for this turn
 		var loopSpan *oteltrace.Span
 		if s.TracerValue() != nil {
-			ctx, loopSpan = oteltrace.StartAgentLoopSpan(ctx, s.TracerValue(), s.ChatLLM().Provider(), activeModel, len(s.Persistence().RawMessages()))
+			ctx, loopSpan = oteltrace.StartAgentLoopSpan(ctx, s.TracerValue(), s.SessionID(), s.ChatLLM().Provider(), activeModel, len(s.Persistence().RawMessages()))
 		}
 
 		// Issue the LLM call via the ChatService. The service handles
@@ -869,9 +869,15 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			"tools":    len(toolCalls),
 		})
 
-		// End agent loop trace span for this turn
+		// End agent loop trace span for this turn. Token counts (counts
+		// only, never content) tag the span so the turn.end host event
+		// emitted by EndSpanWithError carries them.
 		if loopSpan != nil {
 			loopSpan.SetTag("tools", fmt.Sprintf("%d", len(toolCalls)))
+			if lastUsage != nil {
+				loopSpan.SetTag("prompt_tokens", fmt.Sprintf("%d", lastUsage.PromptTokens))
+				loopSpan.SetTag("completion_tokens", fmt.Sprintf("%d", lastUsage.CompletionTokens))
+			}
 			oteltrace.EndSpanWithError(loopSpan, nil)
 		}
 

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"fmt"
 	"os"
 	"strings"
 
@@ -8,6 +9,7 @@ import (
 
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/engine/project"
+	"github.com/GrayCodeAI/reflect/internal/tool"
 )
 
 // contextSubcommand implements the /context slash command. It
@@ -35,7 +37,7 @@ func (c *contextSubcommand) Handle(m *chatModel, args []string, text string) (te
 		cwd, _ := os.Getwd()
 		pc := project.NewProjectContext(cwd)
 		content := pc.Load()
-		inspector := instructionInspectorText(cwd)
+		inspector := instructionInspectorText(cwd) + m.hierarchyBudgetSuffix()
 		switch {
 		case content == "":
 			m.messages = append(m.messages, displayMsg{role: "system", content: inspector + "\n\nNo project context files found. Run /context init to generate."})
@@ -45,7 +47,7 @@ func (c *contextSubcommand) Handle(m *chatModel, args []string, text string) (te
 		return m, nil
 	}
 	cwd, _ := os.Getwd()
-	content := instructionInspectorText(cwd) + "\n\n" + reflectconfig.BuildContextWithDirs(addDirs)
+	content := instructionInspectorText(cwd) + m.hierarchyBudgetSuffix() + "\n\n" + reflectconfig.BuildContextWithDirs(addDirs)
 	m.messages = append(m.messages, displayMsg{role: "system", content: content})
 	return m, nil
 }
@@ -60,6 +62,29 @@ func (c *contextSubcommand) Handle(m *chatModel, args []string, text string) (te
 // prompt.
 func instructionInspectorText(dir string) string {
 	return reflectconfig.FormatInstructionInventory(reflectconfig.LoadInstructionInventory(dir))
+}
+
+// hierarchyBudgetSuffix returns the one-line session hierarchy-budget
+// usage for /context (`\nhierarchy session budget: D / B bytes used
+// (N files delivered)`), or "" when no session peeker is wired (bare
+// test models, sessions without tools) — those render exactly as before.
+func (m *chatModel) hierarchyBudgetSuffix() string {
+	if m == nil || m.session == nil {
+		return ""
+	}
+	tools := m.session.Tools()
+	if tools == nil {
+		return ""
+	}
+	peeker, ok := any(tools).(tool.HierarchyBudgetPeeker)
+	if !ok {
+		return ""
+	}
+	delivered, budget, _, seen := peeker.HierarchyBudgetStatus()
+	if budget <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("\nhierarchy session budget: %d / %d bytes used (%d files delivered)", delivered, budget, seen)
 }
 
 func init() {

@@ -90,6 +90,18 @@ const hierarchyBinaryProbeBytes = 8 << 10
 // file (0 delivered) is settled so its reservation is released and its
 // claim survives to a later call.
 func appendHierarchyInstructionsForPaths(ctx context.Context, accessed []string, out string) string {
+	// Budget peek: when the session hierarchy budget is exhausted,
+	// skip candidate collection entirely (per-path file probes whose
+	// claims would all refuse anyway). Only a claimer implementing the
+	// optional HierarchyBudgetPeeker can trigger this, and only at 0
+	// remaining; nil/non-peeker claimers proceed exactly as before.
+	if tc := GetToolContext(ctx); tc != nil && tc.HierarchyClaim != nil {
+		if peeker, ok := tc.HierarchyClaim.(HierarchyBudgetPeeker); ok {
+			if _, _, remaining, _ := peeker.HierarchyBudgetStatus(); remaining <= 0 {
+				return out
+			}
+		}
+	}
 	candidates := collectHierarchyCandidates(ctx, accessed)
 	if len(candidates) == 0 {
 		return out

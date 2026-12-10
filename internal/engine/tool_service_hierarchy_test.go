@@ -269,6 +269,58 @@ func TestHierarchySessionBudgetEnvOverride(t *testing.T) {
 	}
 }
 
+func TestHierarchyBudgetStatusPeekAccuracy(t *testing.T) {
+	s := hierarchyBudgetService(1000)
+
+	assertStatus := func(stage string, wantDelivered, wantBudget, wantRemaining, wantSeen int) {
+		t.Helper()
+		d, b, r, seen := s.HierarchyBudgetStatus()
+		if d != wantDelivered || b != wantBudget || r != wantRemaining || seen != wantSeen {
+			t.Fatalf("%s: status=(delivered=%d budget=%d remaining=%d seen=%d), want (%d,%d,%d,%d)",
+				stage, d, b, r, seen, wantDelivered, wantBudget, wantRemaining, wantSeen)
+		}
+	}
+
+	assertStatus("initial", 0, 1000, 1000, 0)
+
+	// In-flight reservation reduces remaining but charges nothing yet.
+	if _, ok := s.ClaimHierarchyInstruction("/a.md", 400); !ok {
+		t.Fatal("claim A failed")
+	}
+	assertStatus("A reserved", 0, 1000, 600, 0)
+
+	s.SettleHierarchyInstruction("/a.md", 400)
+	assertStatus("A settled full", 400, 1000, 600, 1)
+
+	// Session-capped reservation drains the peeked remaining to 0.
+	allowed, ok := s.ClaimHierarchyInstruction("/b.md", 800)
+	if !ok || allowed != 600 {
+		t.Fatalf("claim B: allowed=%d ok=%v, want 600/true", allowed, ok)
+	}
+	assertStatus("B reserved (exhausted peek)", 400, 1000, 0, 1)
+
+	// Sub-threshold partial: bytes count, file not marked delivered.
+	s.SettleHierarchyInstruction("/b.md", 250)
+	assertStatus("B stub partial", 650, 1000, 350, 1)
+
+	// Re-claim delivers the rest of the budget; still not "seen"
+	// (350 < candidate 800 and < partial threshold), seen stays 1.
+	if _, ok := s.ClaimHierarchyInstruction("/b.md", 800); !ok {
+		t.Fatal("re-claim B failed")
+	}
+	s.SettleHierarchyInstruction("/b.md", 350)
+	assertStatus("budget drained", 1000, 1000, 0, 1)
+
+	// Peek is read-only: repeated calls agree, and a nil service is zeros.
+	if d, b, r, seen := s.HierarchyBudgetStatus(); d != 1000 || b != 1000 || r != 0 || seen != 1 {
+		t.Fatalf("repeat peek = (%d,%d,%d,%d), want unchanged (1000,1000,0,1)", d, b, r, seen)
+	}
+	var nilSvc *ToolService
+	if d, b, r, seen := nilSvc.HierarchyBudgetStatus(); d != 0 || b != 0 || r != 0 || seen != 0 {
+		t.Fatalf("nil-service peek = (%d,%d,%d,%d), want all zero", d, b, r, seen)
+	}
+}
+
 func TestHierarchyClaimZeroValueServiceUsesDefaultBudget(t *testing.T) {
 	t.Setenv("REFLECT_HIERARCHY_SESSION_BUDGET_BYTES", "")
 	s := &ToolService{}

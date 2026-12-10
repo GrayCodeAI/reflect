@@ -167,6 +167,28 @@ func (s *ToolService) SettleHierarchyInstruction(instructionPath string, deliver
 	}
 }
 
+// HierarchyBudgetStatus is a read-only peek at the session hierarchy
+// budget (tool.HierarchyBudgetPeeker): delivered bytes charged so far,
+// the resolved session budget, the bytes still available for new claims
+// (budget − delivered − in-flight reserved, clamped at 0 — exactly the
+// ClaimHierarchyInstruction arithmetic), and the number of files marked
+// delivered this session. It never reserves or settles anything.
+func (s *ToolService) HierarchyBudgetStatus() (deliveredBytes, budgetBytes, remainingBytes, deliveredFiles int) {
+	if s == nil {
+		return 0, 0, 0, 0
+	}
+	s.hierarchyMu.Lock()
+	defer s.hierarchyMu.Unlock()
+	budgetBytes = s.hierarchySessionBudgetLocked()
+	deliveredBytes = s.hierarchyDeliveredBytes
+	remainingBytes = budgetBytes - deliveredBytes - s.hierarchyReservedBytes
+	if remainingBytes < 0 {
+		remainingBytes = 0
+	}
+	deliveredFiles = len(s.hierarchySeen)
+	return deliveredBytes, budgetBytes, remainingBytes, deliveredFiles
+}
+
 // hierarchySessionBudgetLocked resolves the session budget once per
 // ToolService from the environment. Callers must hold hierarchyMu.
 func (s *ToolService) hierarchySessionBudgetLocked() int {
@@ -177,6 +199,7 @@ func (s *ToolService) hierarchySessionBudgetLocked() int {
 }
 
 var _ tool.HierarchyClaimer = (*ToolService)(nil)
+var _ tool.HierarchyBudgetPeeker = (*ToolService)(nil)
 
 // semanticIndex returns the cached TF-IDF code-search index, building it from
 // the working directory on first use. It is safe for concurrent callers.
@@ -652,6 +675,16 @@ func (s *ToolService) runPreStage(ctx context.Context, tc types.ToolCall, overri
 	return s.pipeline.Run(tool.StagePreExecute, ctx, tool.ToolRequest{Call: tc, Tool: override}, nil)
 }
 
+// emitApprovalHostEvent records a content-free approval host event:
+// tool name + allow/deny decision only, never the approved arguments.
+func emitApprovalHostEvent(toolName string, allowed bool) {
+	decision := "deny"
+	if allowed {
+		decision = "allow"
+	}
+	oteltrace.EmitHostEvent(oteltrace.ApprovalEvent(toolName, decision))
+}
+
 func bool2tag(isErr bool) string {
 	if isErr {
 		return "pipeline_error"
@@ -676,11 +709,14 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		_, span = oteltrace.StartToolSpan(ctx, s.tracer, tc.Name, tc.ID)
 	}
 	finishDenied := func(tag string, msg string) toolExecResult {
+		denyErr := fmt.Errorf("%s", msg)
 		if span != nil {
 			span.SetTag(tag, "true")
-			span.Finish()
+			// Ended-event path: emits tool.end (status error, kind only —
+			// the denial message never travels in a host event).
+			oteltrace.EndSpanWithError(span, denyErr)
 		}
-		result.output, result.isErr, result.err, result.span = msg, true, fmt.Errorf("%s", msg), nil
+		result.output, result.isErr, result.err, result.span = msg, true, denyErr, nil
 		result.state = ToolStateFailed
 		switch tag {
 		case "denied":
@@ -719,7 +755,7 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		if tripErr := gr.RunTool(ctx, tc.Name, tc.ID, tc.Arguments); tripErr != nil {
 			if span != nil {
 				span.SetTag("guardrail_trip", "true")
-				span.Finish()
+				oteltrace.EndSpanWithError(span, tripErr)
 			}
 			result.output = tripErr.Error()
 			result.isErr = true
@@ -743,6 +779,7 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		}
 	}
 	granted, denyMsg := s.deps.permissions.CheckTool(ctx, safety.ToolCallInfo{Name: tc.Name, ID: tc.ID, Args: tc.Arguments})
+	emitApprovalHostEvent(tc.Name, granted)
 	if s.deps.recordPolicy != nil {
 		s.deps.recordPolicy(tc, "permission", granted, denyMsg)
 	}
@@ -781,8 +818,11 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 	if s.deps.checkApproval != nil {
 		approved, approvalDeny = s.deps.checkApproval(ctx, tc.Name, tc.Arguments)
 	}
-	if s.deps.permissions.ApprovalEnabled() && s.deps.recordPolicy != nil {
-		s.deps.recordPolicy(tc, "approval", approved, approvalDeny)
+	if s.deps.permissions.ApprovalEnabled() {
+		emitApprovalHostEvent(tc.Name, approved)
+		if s.deps.recordPolicy != nil {
+			s.deps.recordPolicy(tc, "approval", approved, approvalDeny)
+		}
 	}
 	if !approved {
 		return finishDenied("approval_denied", approvalDeny)
@@ -1257,7 +1297,10 @@ func (s *ToolService) CompleteResult(ctx context.Context, result toolExecResult,
 		if isErr {
 			result.span.SetTag("error", "true")
 		}
-		result.span.Finish()
+		// Ended-event path: tool.end carries duration + categorical
+		// status (result.err may be nil when post-processing flipped the
+		// result to an error; the error tag above drives the status).
+		oteltrace.EndSpanWithError(result.span, result.err)
 	}
 	result.output = output
 	return result

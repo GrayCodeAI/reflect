@@ -131,6 +131,86 @@ func hierarchyClaimFunc() HierarchyClaimer {
 	return newFakeHierarchyClaimer()
 }
 
+// stubPeekerClaimer wraps the fake claimer with a HierarchyBudgetPeeker
+// reporting a fixed remaining budget, recording claim calls so tests can
+// prove collection/claiming was skipped entirely when exhausted.
+type stubPeekerClaimer struct {
+	inner      *fakeHierarchyClaimer
+	remaining  int
+	claimCalls int
+}
+
+func (s *stubPeekerClaimer) ClaimHierarchyInstruction(path string, candidateBytes int) (int, bool) {
+	s.claimCalls++
+	return s.inner.ClaimHierarchyInstruction(path, candidateBytes)
+}
+
+func (s *stubPeekerClaimer) SettleHierarchyInstruction(path string, deliveredBytes int) {
+	s.inner.SettleHierarchyInstruction(path, deliveredBytes)
+}
+
+func (s *stubPeekerClaimer) HierarchyBudgetStatus() (deliveredBytes, budgetBytes, remainingBytes, deliveredFiles int) {
+	return 0, 1000, s.remaining, 0
+}
+
+var _ HierarchyBudgetPeeker = (*stubPeekerClaimer)(nil)
+
+// TestHierarchyExhaustedPeekerSkipsCollection: with 0 remaining, the
+// peeker short-circuits before candidate collection — no hierarchy text
+// is appended and the claimer never sees a claim.
+func TestHierarchyExhaustedPeekerSkipsCollection(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeToolHierarchyFile(t, filepath.Join(root, ".reflect", "rules", "go.md"),
+		"---\npaths: [\"**/*.go\"]\n---\nGO-RULE-MARKER\n")
+	writeToolHierarchyFile(t, filepath.Join(root, "src", "main.go"), "package main\n")
+
+	claimer := &stubPeekerClaimer{inner: newFakeHierarchyClaimer(), remaining: 0}
+	ctx := hierarchyTestCtx(root, claimer)
+	input := json.RawMessage(`{"path":"` + filepath.Join(root, "src", "main.go") + `"}`)
+	out, err := (FileReadTool{}).Execute(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "package main") {
+		t.Fatalf("file content missing: %q", out)
+	}
+	if strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("exhausted budget must suppress hierarchy delivery: %q", out)
+	}
+	if claimer.claimCalls != 0 {
+		t.Fatalf("exhausted peeker must skip collection entirely: claimCalls=%d, want 0", claimer.claimCalls)
+	}
+}
+
+// TestHierarchyPeekerWithRemainingDelivers: a peeker reporting budget
+// left proceeds through the normal collect/claim/settle flow.
+func TestHierarchyPeekerWithRemainingDelivers(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeToolHierarchyFile(t, filepath.Join(root, ".reflect", "rules", "go.md"),
+		"---\npaths: [\"**/*.go\"]\n---\nGO-RULE-MARKER\n")
+	writeToolHierarchyFile(t, filepath.Join(root, "src", "main.go"), "package main\n")
+
+	claimer := &stubPeekerClaimer{inner: newFakeHierarchyClaimer(), remaining: 1000}
+	ctx := hierarchyTestCtx(root, claimer)
+	input := json.RawMessage(`{"path":"` + filepath.Join(root, "src", "main.go") + `"}`)
+	out, err := (FileReadTool{}).Execute(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "GO-RULE-MARKER") {
+		t.Fatalf("peeker with remaining budget must deliver: %q", out)
+	}
+	if claimer.claimCalls == 0 {
+		t.Fatal("peeker with remaining budget must go through claiming")
+	}
+}
+
 // setupHierarchyTriggerRoot builds a repo root with one **/*.go-scoped rule
 // and a session context whose HierarchyClaim dedups per instruction file.
 func setupHierarchyTriggerRoot(t *testing.T) (string, context.Context) {
