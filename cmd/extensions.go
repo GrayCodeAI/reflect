@@ -11,11 +11,12 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/theme"
 )
 
-// `reflect extensions consent` inspects and revokes the capability-set
-// approvals recorded in the extension consent store. Revoking an ID makes
-// the next load of that extension fail closed (headless) or prompt again
-// (interactive TUI) until consent is renewed through activation/trust or
-// an interactive approval.
+// `reflect extensions consent` inspects, revokes, and re-approves the
+// capability-set approvals recorded in the extension consent store.
+// Revoking an ID makes the next load of that extension fail closed
+// (headless) or prompt again (interactive TUI) until consent is renewed
+// through activation/trust, an interactive approval, or
+// `extensions consent approve <id>` (see extension_consent_approve.go).
 
 var extensionsCmd = &cobra.Command{
 	Use:   "extensions",
@@ -23,12 +24,13 @@ var extensionsCmd = &cobra.Command{
 	Long: `Extensions (plugins, file hooks, settings MCP servers) load only
 when their capability set matches the hash approved in the extension
 consent store. Use 'reflect extensions consent' to list or revoke those
-recorded approvals.`,
+recorded approvals, and 'extensions consent approve <id>' to re-approve
+an extension's current capability set (headless recovery).`,
 }
 
 var extensionsConsentCmd = &cobra.Command{
 	Use:   "consent",
-	Short: "List recorded extension consents (revoke with 'consent revoke <id>')",
+	Short: "List recorded extension consents (revoke/approve with 'consent revoke|approve <id>')",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		return listExtensionConsents(cmd)

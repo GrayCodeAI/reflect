@@ -132,6 +132,16 @@ func consentCapsForPackage(dir string, m *ManifestV2) (string, []string) {
 	return consentID(dir, name), PackageCapabilities(dir, m)
 }
 
+// ConsentCapsForPackageDir returns the consent ID and capability set for
+// the plugin package at dir, computed exactly as the loaders compute them
+// (consentCapsForPackage with the manifest parsed from dir). Exported for
+// the `reflect extensions consent approve` CLI, which re-approves the
+// current capability set by ID; parity with gatePackageConsent is pinned by
+// TestConsentCapsForPackageDirMatchesGate.
+func ConsentCapsForPackageDir(dir string) (string, []string) {
+	return consentCapsForPackage(dir, nil)
+}
+
 // gatePackageConsent enforces the consent store for one package at load
 // time. baselineNew must only be true for packages already consented
 // through activation state/trust (migration baseline in extensionconsent).

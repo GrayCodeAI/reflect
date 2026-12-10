@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/GrayCodeAI/reflect/internal/session"
+	sessionfeature "github.com/GrayCodeAI/reflect/internal/features/session"
 	"github.com/GrayCodeAI/reflect/internal/theme"
 	"github.com/spf13/cobra"
 )
@@ -20,7 +20,9 @@ var searchCmd = &cobra.Command{
 	Short: "Search across saved sessions",
 	Long: `Full-text search across all saved reflect sessions.
 
-Searches message content, tool results, and assistant responses.
+Searches message content, tool results, and assistant responses via the
+FTS5 session index when available, falling back to a linear substring
+scan otherwise.
 
 Examples:
   reflect search "authentication"
@@ -38,7 +40,9 @@ func init() {
 func runSearch(_ *cobra.Command, args []string) error {
 	query := args[0]
 
-	results, err := session.SearchSessions(query, searchLimit)
+	// FTS5-backed unified search with the historical linear substring
+	// scan as fallback (features/session.SearchSessions).
+	results, err := sessionfeature.SearchSessions(query, searchLimit)
 	if err != nil {
 		return fmt.Errorf("search: %w", err)
 	}

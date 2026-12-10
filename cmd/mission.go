@@ -46,6 +46,12 @@ var missionCmd = &cobra.Command{
 Each feature runs in its own worktree with a full engine session.
 Results are committed on separate branches for review/merge.
 
+With --from-tasks, features come from the validated task graph. A task's
+declared_paths (TaskCreate declared_paths, or metadata declared_paths /
+declaredPaths: repo-relative paths/globs it expects to touch) become the
+feature's declared paths and are pre-claimed before dispatch, exactly like
+planner-JSON declared_paths; tasks without them keep legacy behaviour.
+
 With --prd and --verify the mission runs the full staged goal loop:
 a product requirements document per feature, parallel execution,
 verification (read-only validator, or --verify-command), and bounded

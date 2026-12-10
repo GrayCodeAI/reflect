@@ -451,6 +451,11 @@ type chatModel struct {
 	// export path) so it is computed once per selection, not per render frame.
 	sessionPickerDetailID     string
 	sessionPickerDetailCached string
+	// sessionPickerFTSCache memos the last FTS body-match lookup (query +
+	// session IDs in rank order) so repeated filter passes for the same
+	// input do not re-query the index. Cleared when the picker closes.
+	sessionPickerFTSCacheQuery string
+	sessionPickerFTSCacheIDs   []string
 }
 
 const streamRenderInterval = 50 * time.Millisecond

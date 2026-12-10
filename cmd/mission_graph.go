@@ -13,7 +13,7 @@ import (
 var missionFromTasks bool
 
 func init() {
-	missionCmd.Flags().BoolVar(&missionFromTasks, "from-tasks", false, "Execute the validated task graph instead of LLM planning")
+	missionCmd.Flags().BoolVar(&missionFromTasks, "from-tasks", false, "Execute the validated task graph instead of LLM planning (tasks carrying declared_paths are pre-claimed like planner features)")
 }
 
 func missionPrompt(args []string) (string, error) {
@@ -59,6 +59,10 @@ func missionFeaturesFromTasks(store *tool.TaskStore, missionID string) ([]missio
 				ExpectedBehavior: expected,
 				Branch:           fmt.Sprintf("reflect-mission/%s/%s", missionID, task.ID),
 				Status:           status,
+				// Declared paths come from the task's metadata
+				// (TaskCreate declared_paths or metadata.declared_paths);
+				// nil keeps the legacy no-pre-claim behaviour.
+				DeclaredPaths: task.DeclaredPaths(),
 			})
 		}
 	}

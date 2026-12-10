@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"time"
@@ -12,14 +13,88 @@ import (
 
 	sessionfeature "github.com/GrayCodeAI/reflect/internal/features/session"
 	"github.com/GrayCodeAI/reflect/internal/session"
+	"github.com/GrayCodeAI/reflect/internal/sessionquery"
 )
+
+// sessionPickerFTSSearch returns the IDs of sessions whose indexed message
+// bodies match query, in FTS rank order. It reads the existing FTS5 index
+// (svc.DB().Search) WITHOUT syncing: the picker runs on the TUI keypress
+// path and must not block on an index sync per keystroke — CLI search and
+// the SessionQuery tool sync the index. Availability is therefore
+// best-effort: any failure yields no IDs and the picker keeps its exact
+// historical substring behaviour. A var so tests can stub the index.
+var sessionPickerFTSSearch = func(ctx context.Context, query string) ([]string, error) {
+	svc, err := sessionquery.DefaultService()
+	if err != nil {
+		return nil, err
+	}
+	res, err := svc.DB().Search(ctx, sessionquery.SearchParams{Query: query, Limit: 50})
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(res.Matches))
+	seen := make(map[string]bool, len(res.Matches))
+	for _, match := range res.Matches {
+		if !seen[match.SessionID] {
+			seen[match.SessionID] = true
+			ids = append(ids, match.SessionID)
+		}
+	}
+	return ids, nil
+}
 
 // applySessionPickerFilter filters the session entries based on the current search query.
 // Matches against session ID, preview text, and CWD. Results are scored by relevance
-// and recency.
+// and recency. Sessions matched only by FTS5 body search (message content
+// beyond the preview) are appended after the substring-ranked results, in
+// FTS rank order; when FTS is unavailable the result is exactly the
+// historical substring filter.
 func (m *chatModel) applySessionPickerFilter() {
-	m.sessionPickerFiltered = sessionfeature.FilterEntries(m.sessionPickerEntries, m.sessionPickerInput)
+	filtered := sessionfeature.FilterEntries(m.sessionPickerEntries, m.sessionPickerInput)
+	if ids := m.sessionPickerFTSIDs(m.sessionPickerInput); len(ids) > 0 {
+		present := make(map[string]bool, len(filtered))
+		for _, e := range filtered {
+			present[e.ID] = true
+		}
+		byID := make(map[string]session.Entry, len(m.sessionPickerEntries))
+		for _, e := range m.sessionPickerEntries {
+			if _, ok := byID[e.ID]; !ok {
+				byID[e.ID] = e
+			}
+		}
+		for _, id := range ids {
+			if present[id] {
+				continue
+			}
+			if e, ok := byID[id]; ok {
+				filtered = append(filtered, e)
+				present[id] = true
+			}
+		}
+	}
+	m.sessionPickerFiltered = filtered
 	m.sessionPickerSel = 0
+}
+
+// sessionPickerFTSIDs returns FTS body-match session IDs for query, memoized
+// per exact input string. Empty queries and "space:" group queries keep the
+// pure substring semantics (FilterEntries owns them) and never consult FTS.
+func (m *chatModel) sessionPickerFTSIDs(query string) []string {
+	if strings.TrimSpace(query) == "" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(query)), "space:") {
+		return nil
+	}
+	if m.sessionPickerFTSCacheQuery == query {
+		return m.sessionPickerFTSCacheIDs
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	ids, err := sessionPickerFTSSearch(ctx, query)
+	cancel()
+	if err != nil {
+		ids = nil
+	}
+	m.sessionPickerFTSCacheQuery = query
+	m.sessionPickerFTSCacheIDs = ids
+	return ids
 }
 
 // renderSessionPickerOverlay renders the Ctrl+S session picker overlay.
