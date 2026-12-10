@@ -152,7 +152,7 @@ func runEvalExport(cmd *cobra.Command, _ []string) error {
 	if err := os.WriteFile(exportOutputPath, data, 0o600); err != nil {
 		return fmt.Errorf("write ATIF export: %w", err)
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Wrote %s trajectory (%d steps, %s) to %s\n",
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Wrote %s trajectory (%d steps, %s) to %s\n",
 		sessionID, len(traj.Steps), atif.PinnedVersion, exportOutputPath)
 	return nil
 }
@@ -208,7 +208,7 @@ func runEvalImportSeed(cmd *cobra.Command, args []string) error {
 	if err := session.Save(sess); err != nil {
 		return fmt.Errorf("save seeded session: %w", err)
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Seeded session %s from %s trajectory (%d messages)\n%s\n",
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Seeded session %s from %s trajectory (%d messages)\n%s\n",
 		newID, traj.SchemaVersion, len(sessMsgs), atif.WarningFilesNotRestored)
 	return nil
 }

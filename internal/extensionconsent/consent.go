@@ -281,7 +281,7 @@ func (s *Store) Ensure(ctx context.Context, id string, capabilities []string, po
 			Changed:      status == StatusChanged,
 		})
 		if perr != nil {
-			return fmt.Errorf("%w: %v", ErrConsentDenied, perr)
+			return fmt.Errorf("%w: %w", ErrConsentDenied, perr)
 		}
 		if !ok {
 			return ErrConsentDenied

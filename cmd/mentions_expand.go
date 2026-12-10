@@ -15,6 +15,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -58,7 +59,8 @@ var (
 		cmd.Dir = cwd
 		out, err := cmd.Output()
 		if err != nil {
-			if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
+			var ee *exec.ExitError
+			if errors.As(err, &ee) && len(ee.Stderr) > 0 {
 				return "", fmt.Errorf("git diff: %s", strings.TrimSpace(string(ee.Stderr)))
 			}
 			return "", fmt.Errorf("git diff: %w", err)
@@ -132,7 +134,7 @@ func expandFileMention(value, cwd string) (string, error) {
 	// Same sensitive-path block as the Read tool and the legacy
 	// handleMentions: never inject a blocked path into context.
 	if reason := tool.IsSensitivePath(resolved); reason != "" {
-		return "", fmt.Errorf("Refused to read @%s: %s", rawPath, reason)
+		return "", fmt.Errorf("refused to read @%s: %s", rawPath, reason)
 	}
 	data, err := readMentionFile(resolved)
 	if err != nil {

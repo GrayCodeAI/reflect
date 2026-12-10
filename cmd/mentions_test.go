@@ -33,7 +33,7 @@ func TestHandleMentions_BlocksSensitivePaths(t *testing.T) {
 	if m.messages[0].role != "error" {
 		t.Fatalf("expected error message, got role %q", m.messages[0].role)
 	}
-	if !strings.Contains(m.messages[0].content, "Refused to read") {
+	if !strings.Contains(m.messages[0].content, "refused to read") {
 		t.Fatalf("expected refusal message, got %q", m.messages[0].content)
 	}
 	if !strings.Contains(m.messages[0].content, ".env") {

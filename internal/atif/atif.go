@@ -156,5 +156,4 @@ func TextFromRaw(raw json.RawMessage) (string, error) {
 	return b.String(), nil
 }
 
-func intPtr(v int) *int           { return &v }
-func floatPtr(v float64) *float64 { return &v }
+func intPtr(v int) *int { return &v }

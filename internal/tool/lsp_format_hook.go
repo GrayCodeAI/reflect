@@ -30,11 +30,16 @@ var lspManagersByDir sync.Map // map[string]*lsp.LSPManager
 
 func lspManagerForDir(dir string) *lsp.LSPManager {
 	if v, ok := lspManagersByDir.Load(dir); ok {
-		return v.(*lsp.LSPManager)
+		if mgr, ok := v.(*lsp.LSPManager); ok {
+			return mgr
+		}
 	}
 	mgr := lsp.NewManagerFromProject(dir)
 	actual, _ := lspManagersByDir.LoadOrStore(dir, mgr)
-	return actual.(*lsp.LSPManager)
+	if existing, ok := actual.(*lsp.LSPManager); ok {
+		return existing
+	}
+	return mgr
 }
 
 // postWriteLSPFormat runs format-after-edit when REFLECT_LSP_FORMAT_ON_EDIT

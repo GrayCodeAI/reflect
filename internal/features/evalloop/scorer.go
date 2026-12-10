@@ -97,7 +97,7 @@ func verifierResultFromScore(task string, score Score, duration time.Duration, s
 	switch {
 	case score.Passed:
 		status = "passed"
-	case score.Gates != nil && len(score.Gates) > 0 && score.Gates[0].Detail == "ungraded prompt trial":
+	case len(score.Gates) > 0 && score.Gates[0].Detail == "ungraded prompt trial":
 		status = "ungraded"
 	default:
 		status = "failed"

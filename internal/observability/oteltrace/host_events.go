@@ -150,7 +150,7 @@ func DefaultEmitter() Emitter {
 	defer defaultEmitterMu.Unlock()
 	if defaultEmitter == nil {
 		e, err := NewEmitterFromEnv()
-		if err != nil || e == nil {
+		if err != nil {
 			e = NoopEmitter{}
 		}
 		defaultEmitter = e

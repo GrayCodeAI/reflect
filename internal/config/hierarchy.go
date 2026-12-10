@@ -493,7 +493,7 @@ func matchScopedPatterns(patterns []string, relSlash, base string) bool {
 // matches zero or more segments and a trailing "/" means everything below.
 func matchScopedPattern(pattern, relSlash, base string) bool {
 	pattern = strings.TrimSpace(pattern)
-	pattern = strings.Trim(pattern, `"'"`)
+	pattern = strings.Trim(pattern, "\"'")
 	pattern = strings.ReplaceAll(pattern, "\\", "/")
 	pattern = strings.TrimPrefix(pattern, "./")
 	pattern = strings.TrimPrefix(pattern, "/")

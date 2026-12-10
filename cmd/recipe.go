@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -67,7 +68,7 @@ func LoadRecipe(path string) (*Recipe, error) {
 	}
 	// Reject trailing documents instead of silently ignoring them.
 	var extra interface{}
-	if err := dec.Decode(&extra); err != io.EOF {
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		if err == nil {
 			return nil, fmt.Errorf("recipe: multiple YAML documents are not allowed")
 		}
