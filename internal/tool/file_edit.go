@@ -152,7 +152,15 @@ func (FileEditTool) Execute(ctx context.Context, input json.RawMessage) (string,
 	}
 	lintNote := postWriteLint(ctx, path)
 	lintNote += postWriteLSPFormat(ctx, path)
-	return fmt.Sprintf("Edited %s (replaced 1 occurrence)%s%s", path, fuzzyNote, lintNote), nil
+	out := fmt.Sprintf("Edited %s (replaced 1 occurrence)%s%s", path, fuzzyNote, lintNote)
+	// Hierarchy trigger: same plain-text, bounded-append seam as Write.
+	// Binary results never trigger, and every error return above (missing
+	// file, old_str not found/duplicated, credential, failed write)
+	// leaves claims unconsumed.
+	if IsBinaryContent([]byte(result)) {
+		return out, nil
+	}
+	return appendHierarchyInstructions(ctx, path, out), nil
 }
 
 // --- Fuzzy matching helpers ---
