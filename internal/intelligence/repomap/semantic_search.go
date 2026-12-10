@@ -17,6 +17,7 @@ import (
 	"unicode"
 
 	"github.com/GrayCodeAI/reflect/internal/scoring"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // Document represents a single indexable unit (function, type, file, or block).
@@ -272,7 +273,7 @@ func ExtractSnippet(doc *Document, queryTerms []string, maxLen int) string {
 			trimmed := strings.TrimSpace(line)
 			if trimmed != "" {
 				if len(trimmed) > maxLen {
-					return trimmed[:maxLen]
+					return toolsafety.TruncateToUTF8Boundary(trimmed, maxLen)
 				}
 				return trimmed
 			}
@@ -287,7 +288,7 @@ func ExtractSnippet(doc *Document, queryTerms []string, maxLen int) string {
 
 	best := scored[0].line
 	if len(best) > maxLen {
-		best = best[:maxLen]
+		best = toolsafety.TruncateToUTF8Boundary(best, maxLen)
 	}
 	return best
 }

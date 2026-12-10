@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // CommandRunner is the small process boundary needed by Explain.
@@ -57,7 +59,7 @@ func ExplainWithRunner(ctx context.Context, runner CommandRunner, path string, l
 	diff, _ := runner.Output(ctx, "git", "log", "-1", "--format=", "-p", "--", path, commitHash)
 	diffText := string(diff)
 	if len(diffText) > 2000 {
-		diffText = diffText[:2000] + "\n... (truncated)"
+		diffText = toolsafety.TruncateToUTF8Boundary(diffText, 2000) + "\n... (truncated)"
 	}
 
 	result := fmt.Sprintf("**Origin:** %s\n", strings.TrimSpace(string(info)))

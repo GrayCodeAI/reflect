@@ -8,6 +8,7 @@ import (
 
 	"charm.land/bubbles/v2/viewport"
 	lipgloss "charm.land/lipgloss/v2"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
 
@@ -143,7 +144,7 @@ func (p *AgentPane) Render() string {
 	// Task description (truncated)
 	task := p.Task
 	if len(task) > p.width-6 {
-		task = task[:p.width-9] + "..."
+		task = toolsafety.TruncateToUTF8Boundary(task, p.width-9) + "..."
 	}
 
 	// Render viewport

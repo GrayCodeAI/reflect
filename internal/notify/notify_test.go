@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
@@ -95,5 +96,14 @@ func TestRenderTextFailureMarker(t *testing.T) {
 	got := renderText(Completion{Title: "f", OK: false})
 	if !strings.HasPrefix(got, icons.Close()) {
 		t.Fatalf("failure marker missing: %q", got)
+	}
+}
+
+// The 800-byte body cut must not tear a multi-byte rune.
+func TestRenderTextAstralBodyCutStaysValidUTF8(t *testing.T) {
+	body := strings.Repeat("a", 799) + "\U0001F680" + strings.Repeat("b", 50)
+	got := renderText(Completion{OK: true, Title: "done", Body: body})
+	if !utf8.ValidString(got) {
+		t.Fatalf("notification text is not valid UTF-8 (len=%d)", len(got))
 	}
 }

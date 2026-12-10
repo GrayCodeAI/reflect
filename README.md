@@ -488,8 +488,9 @@ reflect works with any LLM provider. **Developer path:** paste keys in `/config`
 | Ollama (local) | `ollama` | `OLLAMA_BASE_URL` (no API key) |
 
 Provider routing, model resolution, and retries are handled by [relay](https://github.com/GrayCodeAI/relay).
-For deployment-aware routing, set `"deployment_routing": true` in `.reflect/settings.json`
-or export `REFLECT_DEPLOYMENT_ROUTING=true`. Reflect will route canonical model IDs through
+For deployment-aware routing, set `"deployment_routing": true` in `~/.reflect/settings.json`
+(global settings; there is no `REFLECT_DEPLOYMENT_ROUTING` environment variable, and the
+project `.reflect/settings.json` copy is stripped on load). Reflect will route canonical model IDs through
 Relay's deployment catalog, so new models can be exposed by refreshing the catalog
 instead of changing Reflect. In chat, run `/refresh-model-catalog` to fetch the latest
 deployment-aware catalog into `~/.relay/model_catalog.json`.

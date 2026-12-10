@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/GrayCodeAI/reflect/internal/harness/document"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 const (
@@ -146,10 +147,7 @@ func LocalDocumentPreview(ctx context.Context, kind string, data []byte) (docume
 
 func (p *documentPreview) take(s string, remaining *int) string {
 	if len(s) > *remaining {
-		s = s[:*remaining]
-		for !utf8.ValidString(s) {
-			s = s[:len(s)-1]
-		}
+		s = toolsafety.TruncateToUTF8Boundary(s, *remaining)
 		p.Truncated = true
 	}
 	*remaining -= len(s)

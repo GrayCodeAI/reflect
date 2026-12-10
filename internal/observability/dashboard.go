@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // Dashboard provides a local telemetry dashboard for reflect showing usage analytics,
@@ -159,7 +161,7 @@ func (d *Dashboard) RenderOverview() string {
 		}
 		line := fmt.Sprintf(" %s %-20s %d %s ($%.2f)", dayName, bar, ds.Sessions, sessWord, ds.CostUSD)
 		if len(line) > width {
-			line = line[:width]
+			line = toolsafety.TruncateToUTF8Boundary(line, width)
 		}
 		b.WriteString("|" + padRight(line, width) + "|\n")
 	}
@@ -178,7 +180,7 @@ func (d *Dashboard) RenderOverview() string {
 		}
 		line := fmt.Sprintf(" %d. %-22s %3d%% ($%.2f)", i+1, mr.name, pct, mr.cost)
 		if len(line) > width {
-			line = line[:width]
+			line = toolsafety.TruncateToUTF8Boundary(line, width)
 		}
 		b.WriteString("|" + padRight(line, width) + "|\n")
 	}
@@ -196,7 +198,7 @@ func (d *Dashboard) RenderOverview() string {
 	}
 	toolLine := " " + strings.Join(toolParts, "  ")
 	if len(toolLine) > width {
-		toolLine = toolLine[:width]
+		toolLine = toolsafety.TruncateToUTF8Boundary(toolLine, width)
 	}
 	b.WriteString("|" + padRight(toolLine, width) + "|\n")
 	b.WriteString(botBorder + "\n")
@@ -325,11 +327,11 @@ func (d *Dashboard) RenderRecentSessions(n int) string {
 		}
 		id := s.ID
 		if len(id) > 10 {
-			id = id[:10]
+			id = toolsafety.TruncateToUTF8Boundary(id, 10)
 		}
 		model := s.Model
 		if len(model) > 18 {
-			model = model[:18]
+			model = toolsafety.TruncateToUTF8Boundary(model, 18)
 		}
 		b.WriteString(fmt.Sprintf("%-12s %-20s %-8s %-10s %-8s $%-7.2f %-7s\n",
 			id,
@@ -429,7 +431,7 @@ func (d *Dashboard) getDailyDataForDays(days int) []DayStat {
 
 func centerText(text string, width int) string {
 	if len(text) >= width {
-		return text[:width]
+		return toolsafety.TruncateToUTF8Boundary(text, width)
 	}
 	padding := (width - len(text)) / 2
 	return strings.Repeat(" ", padding) + text + strings.Repeat(" ", width-padding-len(text))
@@ -437,7 +439,7 @@ func centerText(text string, width int) string {
 
 func padRight(text string, width int) string {
 	if len(text) >= width {
-		return text[:width]
+		return toolsafety.TruncateToUTF8Boundary(text, width)
 	}
 	return text + strings.Repeat(" ", width-len(text))
 }

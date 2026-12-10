@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
+
 	sitter "github.com/smacker/go-tree-sitter"
 	"github.com/smacker/go-tree-sitter/golang"
 	"github.com/smacker/go-tree-sitter/python"
@@ -423,7 +425,7 @@ func (cg *CodeGraph) Explore(query string, maxFiles int) (*ExploreResult, error)
 			if startIdx >= 0 && endIdx <= len(lines) {
 				snippet := strings.Join(lines[startIdx:endIdx], "\n")
 				if len(snippet) > 2000 {
-					snippet = snippet[:2000] + "\n... (truncated)"
+					snippet = toolsafety.TruncateToUTF8Boundary(snippet, 2000) + "\n... (truncated)"
 				}
 				key := fmt.Sprintf("%s:%d", filePath, n.StartLine)
 				result.SourceLines[key] = snippet

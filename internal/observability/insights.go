@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // InsightsFacet represents an extracted insight category.
@@ -70,7 +71,7 @@ func GenerateInsights(days int, analysisFn func(content string) ([]InsightsFacet
 	if analysisFn != nil {
 		combined := strings.Join(transcripts, "\n---SESSION BREAK---\n")
 		if len(combined) > 50000 {
-			combined = combined[:50000]
+			combined = toolsafety.TruncateToUTF8Boundary(combined, 50000)
 		}
 		facets, err = analysisFn(combined)
 		if err != nil {

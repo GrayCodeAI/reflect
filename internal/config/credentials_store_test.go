@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/GrayCodeAI/reflect/internal/provider/gateway"
 	"github.com/zalando/go-keyring"
@@ -124,5 +125,16 @@ func TestMaskCredentialSecret(t *testing.T) {
 	long := maskCredentialSecret("sk-proj-1234567890abcdef")
 	if strings.Contains(long, "sk-p") {
 		t.Errorf("mask leaks key prefix: %q", long)
+	}
+}
+
+// The last-4-bytes tail of the mask must not tear a multi-byte rune.
+func TestMaskCredentialSecretAstralTailStaysValidUTF8(t *testing.T) {
+	got := maskCredentialSecret(strings.Repeat("a", 10) + "\U0001F680" + "b")
+	if !utf8.ValidString(got) {
+		t.Fatalf("masked secret is not valid UTF-8: %q", got)
+	}
+	if got != "••••••••b" {
+		t.Fatalf("mask = %q, want last visible byte only", got)
 	}
 }

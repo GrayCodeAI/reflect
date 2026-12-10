@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestNewDepGraph(t *testing.T) {
@@ -923,5 +924,16 @@ func TestCountFileLOCMissing(t *testing.T) {
 	loc := countFileLOC("/nonexistent/path/file.go")
 	if loc != 0 {
 		t.Errorf("expected 0 for missing file, got %d", loc)
+	}
+}
+
+// Rendered diagram lines (multi-byte box runes) cut at maxWidth must
+// stay valid UTF-8.
+func TestRenderASCIIWidthCutStaysValidUTF8(t *testing.T) {
+	dg := NewDepGraph()
+	dg.AddNode(DepNode{ID: "pkg/foo", Name: strings.Repeat("a", 30), Type: "internal"})
+	out := dg.RenderASCII(10)
+	if !utf8.ValidString(out) {
+		t.Fatalf("rendered diagram is not valid UTF-8:\n%q", out)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/mention"
@@ -227,4 +228,19 @@ func TestHandleMentionsMissingFileNotice(t *testing.T) {
 		t.Fatalf("expected error notice, messages=%+v", m.messages)
 	}
 	_ = mention.KindFile
+}
+
+// The mention byte cap must not tear a multi-byte rune straddling it.
+func TestCapMentionContentAstralCutStaysValidUTF8(t *testing.T) {
+	content := strings.Repeat("a", maxMentionBytes-1) + "\U0001F680" + strings.Repeat("b", 100)
+	got, truncated := capMentionContent(content)
+	if !truncated {
+		t.Fatal("expected truncation")
+	}
+	if !utf8.ValidString(got) {
+		t.Fatalf("capped content is not valid UTF-8 (len=%d)", len(got))
+	}
+	if len(got) > maxMentionBytes {
+		t.Fatalf("capped content exceeds cap: %d > %d", len(got), maxMentionBytes)
+	}
 }

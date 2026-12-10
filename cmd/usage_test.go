@@ -7,7 +7,16 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
+
+// The model-name cut must not tear a multi-byte rune straddling it.
+func TestTruncateModelAstralCutStaysValidUTF8(t *testing.T) {
+	got := truncateModel(strings.Repeat("a", 26) + "\U0001F680" + strings.Repeat("b", 10))
+	if !utf8.ValidString(got) {
+		t.Fatalf("truncateModel result is not valid UTF-8: %q", got)
+	}
+}
 
 func TestRunUsageSummarizesLedger(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "usage.jsonl")

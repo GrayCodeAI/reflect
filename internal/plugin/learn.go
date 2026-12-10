@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // LearnContext holds project analysis data for the LLM advisor.
@@ -119,7 +121,7 @@ func GatherDeepSourceInfo(dir string) string {
 		}
 		content := string(data)
 		if len(content) > maxFileSize {
-			content = content[:maxFileSize] + "\n... (truncated)"
+			content = toolsafety.TruncateToUTF8Boundary(content, maxFileSize) + "\n... (truncated)"
 		}
 		_, _ = fmt.Fprintf(&b, "### %s\n```\n%s\n```\n\n", name, content)
 		read++
@@ -141,7 +143,7 @@ func GatherDeepSourceInfo(dir string) string {
 		}
 		content := string(data)
 		if len(content) > maxFileSize {
-			content = content[:maxFileSize] + "\n... (truncated)"
+			content = toolsafety.TruncateToUTF8Boundary(content, maxFileSize) + "\n... (truncated)"
 		}
 		_, _ = fmt.Fprintf(&b, "### %s\n```\n%s\n```\n\n", name, content)
 		read++
