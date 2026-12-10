@@ -221,6 +221,40 @@ func TestRecordToolResultAttribution(t *testing.T) {
 	}
 }
 
+// TestRecordToolResultPatchSmartCreateFallback pins the MutatingTools
+// entries added with the guarded-write routing: SmartCreate results
+// attribute through the post-tool fallback (idempotent when the hooks
+// already captured), while Patch results attribute nothing here because
+// PathFromArgs cannot extract paths from Patch's multi-file patch
+// argument — Patch baselines come from the tool-layer hooks instead.
+func TestRecordToolResultPatchSmartCreateFallback(t *testing.T) {
+	if !MutatingTools["patch"] || !MutatingTools["smartcreate"] {
+		t.Fatalf("MutatingTools must list patch/smartcreate, got %v", MutatingTools)
+	}
+	root := newRepo(t)
+	f := filepath.Join(root, "svc.txt")
+	writeFile(t, f, "v1\n")
+	gitRun(t, root, "add", ".")
+	gitRun(t, root, "commit", "-m", "initial")
+
+	tr := newTracker(t, root)
+	ctx := context.Background()
+	if err := tr.BeginTurn(ctx); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, f, "v2 agent\n")
+	tr.RecordToolResult(ctx, "SmartCreate", map[string]any{"path": f}, false)
+	if got := tr.AgentFiles(); len(got) != 1 || got[0] != "svc.txt" {
+		t.Fatalf("agent files = %v, want [svc.txt] via SmartCreate fallback", got)
+	}
+	// Patch's only arg is the patch body: no path to extract, so the
+	// fallback must not attribute anything (hooks do that job).
+	tr.RecordToolResult(ctx, "Patch", map[string]any{"patch": "*** Begin Patch\n*** Update File: svc.txt\n*** End Patch"}, false)
+	if got := tr.AgentFiles(); len(got) != 1 || got[0] != "svc.txt" {
+		t.Fatalf("agent files = %v, want unchanged [svc.txt]", got)
+	}
+}
+
 func TestParseDiff(t *testing.T) {
 	diff := "diff --git a/x.go b/x.go\n" +
 		"index 111..222 100644\n" +

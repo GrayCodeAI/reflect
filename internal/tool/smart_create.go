@@ -691,6 +691,9 @@ func (t *SmartCreateTool) Execute(ctx context.Context, input json.RawMessage) (s
 	if err := validatePathAllowed(ctx, params.Path); err != nil {
 		return "", err
 	}
+	if t == nil || t.Creator == nil {
+		return "", fmt.Errorf("SmartCreate: no creator configured")
+	}
 
 	// Generate boilerplate.
 	content := t.Creator.GenerateBoilerplate(params.Path)
@@ -706,13 +709,23 @@ func (t *SmartCreateTool) Execute(ctx context.Context, input json.RawMessage) (s
 		return "", fmt.Errorf("file already exists: %s", params.Path)
 	}
 
-	// Write the file.
-	if err := os.WriteFile(params.Path, []byte(content), 0o600); err != nil {
+	// Write the file through the guarded choke point so the
+	// Before/AfterFileMutate hooks capture the hunkreview baseline.
+	if err := writeGuardedFile(ctx, params.Path, []byte(content), 0o600); err != nil {
 		return "", fmt.Errorf("failed to write file: %w", err)
 	}
 
+	out := fmt.Sprintf("Created file with boilerplate: %s", params.Path)
 	if content == "" {
-		return fmt.Sprintf("Created empty file: %s", params.Path), nil
+		out = fmt.Sprintf("Created empty file: %s", params.Path)
 	}
-	return fmt.Sprintf("Created file with boilerplate: %s", params.Path), nil
+	// Hierarchy trigger: same plain-text, bounded-append seam as
+	// StructuredEdit. Reached only after a successful write, so every
+	// error return above (outside-root, template failure, already
+	// exists, write failure) leaves claims unconsumed; binary results
+	// never trigger.
+	if IsBinaryContent([]byte(content)) {
+		return out, nil
+	}
+	return appendHierarchyInstructions(ctx, params.Path, out), nil
 }

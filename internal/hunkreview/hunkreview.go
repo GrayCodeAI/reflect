@@ -5,8 +5,9 @@
 //
 // Attribution model: the tracker captures, per turn, the pre-agent content
 // (baseline) of every file the agent touches — via the tool-layer
-// BeforeFileMutate hook for Write/Edit/StructuredEdit, or the HEAD version
-// for other mutating tools captured post-hoc. Agent hunks are the diff from
+// BeforeFileMutate hook for
+// Write/Edit/StructuredEdit/Patch/SmartCreate, or the HEAD version for
+// other mutating tools captured post-hoc. Agent hunks are the diff from
 // that baseline to the current working-tree file, so edits the user made
 // before the agent touched the file are excluded from the agent patch set
 // and are preserved when an agent hunk is rejected.
@@ -413,11 +414,17 @@ func (t *Tracker) SnapshotAfterTool() {
 }
 
 // MutatingTools is the canonical set (lowercased, separators stripped) of
-// tool names whose results carry agent file attribution.
+// tool names whose results carry agent file attribution. Patch and
+// SmartCreate are wired through the Before/AfterFileMutate hooks like
+// StructuredEdit, so their listing here is only an idempotent fallback
+// for RecordToolResult; Patch's true baselines come from the hooks,
+// since PathFromArgs cannot extract paths from its multi-file patch
+// argument.
 var MutatingTools = map[string]bool{
 	"write": true, "writefile": true, "edit": true, "editfile": true,
 	"structurededit": true, "multiedit": true, "notebookedit": true,
 	"applypatch": true, "sed": true, "searchreplace": true,
+	"patch": true, "smartcreate": true,
 }
 
 func normalizeToolName(name string) string {
