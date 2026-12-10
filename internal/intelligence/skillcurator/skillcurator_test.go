@@ -36,6 +36,19 @@ func newTestCurator(t *testing.T, idleDays int) (*Curator, string) {
 	return c, dir
 }
 
+// backdateUsage persists a LastUsed rewrite the way a mutator would, so
+// the reload-under-lock in Pin/MaybeRun sees it. Unsaved in-memory edits
+// are discarded by reload (production mutators always save under the lock).
+func backdateUsage(t *testing.T, c *Curator, name string, when time.Time) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.state.Usage[name].LastUsed = when
+	if err := c.save(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRecordUseAndListStatus(t *testing.T) {
 	c, dir := newTestCurator(t, 30)
 	makeSkill(t, dir, "go-helper", "category: devtools\n")
@@ -62,7 +75,7 @@ func TestPinBypassesArchive(t *testing.T) {
 	c, dir := newTestCurator(t, 0) // idle threshold 0 -> anything old archives
 	makeSkill(t, dir, "keep", "")
 	c.RecordUse("keep")
-	c.state.Usage["keep"].LastUsed = time.Now().AddDate(0, 0, -10) // cold
+	backdateUsage(t, c, "keep", time.Now().AddDate(0, 0, -10)) // cold
 
 	if err := c.Pin("keep"); err != nil {
 		t.Fatal(err)
@@ -122,10 +135,8 @@ func TestMaybeRunArchivesColdUsedSkill(t *testing.T) {
 	c, dir := newTestCurator(t, 30)
 	makeSkill(t, dir, "stale", "")
 	c.RecordUse("stale")
-	// Force its last-used to long ago.
-	c.mu.Lock()
-	c.state.Usage["stale"].LastUsed = time.Now().AddDate(0, 0, -60)
-	c.mu.Unlock()
+	// Force its last-used to long ago (persisted: MaybeRun reloads under lock).
+	backdateUsage(t, c, "stale", time.Now().AddDate(0, 0, -60))
 
 	archived, err := c.MaybeRun(time.Now())
 	if err != nil {
@@ -149,18 +160,14 @@ func TestMaybeRunRespectsInterval(t *testing.T) {
 	c, dir := newTestCurator(t, 30)
 	makeSkill(t, dir, "s", "")
 	c.RecordUse("s")
-	c.mu.Lock()
-	c.state.Usage["s"].LastUsed = time.Now().AddDate(0, 0, -60)
-	c.mu.Unlock()
+	backdateUsage(t, c, "s", time.Now().AddDate(0, 0, -60))
 
 	now := time.Now()
 	if _, err := c.MaybeRun(now); err != nil {
 		t.Fatal(err)
 	}
 	// Running again immediately (within interval) does nothing.
-	c.mu.Lock()
-	c.state.Usage["s"].LastUsed = time.Now().AddDate(0, 0, -60)
-	c.mu.Unlock()
+	backdateUsage(t, c, "s", time.Now().AddDate(0, 0, -60))
 	archived, err := c.MaybeRun(now.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
