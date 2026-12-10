@@ -143,20 +143,28 @@ func rawToSessionMessages(raw []types.RelayMessage) []session.Message {
 
 // CompactionTombstoneEnabled reports whether compaction events carry
 // tombstone pointers (segment_ids) to the persisted verbatim segment
-// retaining the shadowed originals. REFLECT_COMPACTION_TOMBSTONE=1|true|
-// yes|on enables; unset/other values keep today's byte-identical events.
+// retaining the shadowed originals. Default ON (G20 follow-up; user intent
+// given in improve3-batch-c): unset, empty, and unrecognised values enable;
+// only the explicit opt-out spellings REFLECT_COMPACTION_TOMBSTONE=0|false|
+// no|off (case-insensitive) disable and restore legacy byte-identical
+// events. The former opt-in spellings (1|true|yes|on) remain accepted. This
+// mirrors the repo's default-on env-bool convention (flags.envEnabled with
+// defaultOn=true; QueueModesEnabled): an invalid value fails safe to the
+// default — enabled — so a typo retains originals instead of silently
+// dropping the audit link.
 func CompactionTombstoneEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("REFLECT_COMPACTION_TOMBSTONE"))) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
+	case "0", "false", "no", "off":
 		return false
+	default:
+		return true
 	}
 }
 
 // compactionSegmentIDs returns the tombstone pointer slice for the most
-// recent pass, or nil when tombstones are disabled or no segment was
-// persisted. Nil keeps the emitted facts byte-identical to legacy logs.
+// recent pass, or nil when tombstones are opted out
+// (REFLECT_COMPACTION_TOMBSTONE=0) or no segment was persisted. Nil keeps
+// the emitted facts byte-identical to legacy logs.
 func (s *Session) compactionSegmentIDs() []string {
 	if s == nil || !CompactionTombstoneEnabled() || s.lastCompactionSegment == "" {
 		return nil
@@ -168,8 +176,9 @@ func (s *Session) compactionSegmentIDs() []string {
 // prune (message count) → summary (if available) → end, plus the legacy
 // session.compacted event for backward compat. Ported from DSH's
 // compaction.start / compaction.prune / compaction.summary / compaction.end.
-// With REFLECT_COMPACTION_TOMBSTONE=1 the prune/summary/legacy facts also
-// carry segment_ids pointing at the retained verbatim segment (G20).
+// By default (G20) the prune/summary/legacy facts also carry segment_ids
+// pointing at the retained verbatim segment; REFLECT_COMPACTION_TOMBSTONE=0
+// opts out and restores the legacy byte-identical facts.
 func (s *Session) recordCompaction(strategy string, tokensBefore, tokensAfter int, manual bool) {
 	if s == nil || strategy == "" {
 		return

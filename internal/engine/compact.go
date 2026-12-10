@@ -125,7 +125,9 @@ func (s *Session) smartCompactBody(ctx context.Context) {
 
 	// Persist the verbatim compacted turns as a retrievable transcript
 	// segment before they leave the live context. Best-effort: a persistence
-	// failure must never block or corrupt compaction itself.
+	// failure must never block or corrupt compaction itself. Retention is
+	// unconditional (pre-G20 behaviour, discoverable via INDEX.md); only the
+	// segment_ids pointer emission is gated, and it now defaults on.
 	s.persistCompactionSegment(compactedMsgs)
 
 	tail := raw[len(raw)-keepEnd:]

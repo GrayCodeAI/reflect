@@ -107,7 +107,11 @@ id from *all three* strategies (smart, split-turn, truncate) behind
 emits prune/summary/legacy facts referencing the segment id(s) — i.e. the
 compaction becomes a tombstone pointer over retained originals (spine + segment
 file) instead of an unreferenced rewrite. Default (gate unset) is byte-identical
-to today. A full projection-driven live transcript (dropping the destructive
+to today. **Superseded default (improve3-batch-c):** the user subsequently
+approved flipping the gate default-on — unset/unrecognised values now enable
+pointers, and only `REFLECT_COMPACTION_TOMBSTONE=0|false|no|off` opts out
+(restoring the byte-identical legacy facts); see
+`docs/plans/top20-improve3-batch-c.md`. A full projection-driven live transcript (dropping the destructive
 slice swap) is explicitly *not* attempted here: it would change every
 compaction caller for no user-visible gain while the spine already retains
 originals; the pointer is the missing audit link.
@@ -179,7 +183,8 @@ metadata; new `internal/session/tree.go` provides `ActiveLeaf`, `Leaves`,
 
 Adopt-host (extend), additive-only persisted fields, concepts only (Pi
 steer/followUp and dsh event-log shapes — no code copied). Behaviour changes
-are env-gated: `REFLECT_COMPACTION_TOMBSTONE=1` (segment pointers),
+are env-gated: `REFLECT_COMPACTION_TOMBSTONE` (segment pointers; default-on
+since improve3-batch-c, `=0` opts out),
 `REFLECT_QUEUE_MODES=0` (kill switch for typed drains). The one ungated change
 is the `readJSONL` future-version rejection, which only affects files this
 build already claims to refuse everywhere else.

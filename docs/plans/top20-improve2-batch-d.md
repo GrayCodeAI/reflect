@@ -194,6 +194,12 @@ event facts grow `segment_ids` where they previously omitted them. Per the
 batch instructions ("SKIP candidate 7 unless purely additive"), it is **not**
 implemented here; reported for a product/intent call.
 
+> **Superseded by improve3-batch-c:** user intent was subsequently given and
+> explicitly approved; `CompactionTombstoneEnabled` has been flipped to
+> default-on (opt-out: `REFLECT_COMPACTION_TOMBSTONE=0|false|no|off`).
+> See `docs/plans/top20-improve3-batch-c.md`. The assessment above stands
+> as the pre-flip record.
+
 ## Out of scope
 
 - Folding cross-agent bytes into the 32 KiB instruction cap (prompt-behaviour

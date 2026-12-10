@@ -107,8 +107,9 @@ func (s *Session) splitTurnCompact(ctx context.Context) {
 	files := s.Persistence().Files()
 	files.ExtractFromMessages(raw[:splitPoint])
 
-	// Tombstone retention (G20): persist the shadowed range verbatim when
-	// REFLECT_COMPACTION_TOMBSTONE is on, matching the smart path.
+	// Tombstone retention (G20): persist the shadowed range verbatim unless
+	// REFLECT_COMPACTION_TOMBSTONE=0 opts out (default on), matching the
+	// smart path's pointer emission.
 	if CompactionTombstoneEnabled() {
 		s.persistCompactionSegment(raw[:splitPoint])
 	}

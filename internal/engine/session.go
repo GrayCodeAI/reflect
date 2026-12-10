@@ -176,8 +176,8 @@ type Session struct {
 	// lastCompactionSegment records the verbatim transcript segment file
 	// (base name, e.g. segment_0003.md) persisted for the most recent
 	// compaction pass. Emitted as a tombstone pointer
-	// (CompactionPruneFact.SegmentIDs) by recordCompaction when
-	// REFLECT_COMPACTION_TOMBSTONE is enabled.
+	// (CompactionPruneFact.SegmentIDs) by recordCompaction by default;
+	// REFLECT_COMPACTION_TOMBSTONE=0 opts out.
 	lastCompactionSegment string
 
 	// lastSkillCatalogDigest tracks the most recent skill catalog digest

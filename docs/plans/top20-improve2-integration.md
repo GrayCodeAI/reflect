@@ -112,9 +112,14 @@ previously omitted them. Per the batch instruction ("SKIP candidate 7
 unless purely additive") it remains **unimplemented, pending a
 product/intent call**. See `top20-improve2-batch-d.md` §"Candidate 7".
 
+> **Superseded:** intent was subsequently given; candidate 7 was implemented
+> in improve3-batch-c (tombstone pointers default-on, opt-out `=0`). See
+> `docs/plans/top20-improve3-batch-c.md`.
+
 ## Remaining issues / out of scope (unchanged from the batches)
 
-- Candidate 7 tombstone default flip (above) — needs an intent call.
+- Candidate 7 tombstone default flip (above) — superseded by improve3-batch-c
+  (intent given; default-on).
 - Cross-agent instruction bytes are still not folded into the 32 KiB
   instruction cap (separate prompt-behaviour change; batch-d is
   inspector + single-source refactor only).

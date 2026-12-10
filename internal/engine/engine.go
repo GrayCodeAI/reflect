@@ -106,8 +106,9 @@ func (s *Session) compact(ctx context.Context) {
 		return // nothing to compact
 	}
 
-	// Tombstone retention (G20): persist the dropped range verbatim when
-	// REFLECT_COMPACTION_TOMBSTONE is on, matching the smart path.
+	// Tombstone retention (G20): persist the dropped range verbatim unless
+	// REFLECT_COMPACTION_TOMBSTONE=0 opts out (default on), matching the
+	// smart path's pointer emission.
 	if CompactionTombstoneEnabled() {
 		s.persistCompactionSegment(raw[cutStart:cutEnd])
 	}
