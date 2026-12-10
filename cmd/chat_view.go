@@ -557,10 +557,10 @@ func renderPermissionBox(summary string, width int, timeoutAt time.Time) string 
 	}
 	body := lipgloss.JoinVertical(lipgloss.Left, bodyParts...)
 	primary := "[y] Allow once     [n] Deny"
-	secondary := "Remember this action: [s] Session  [p] Project\nBlock: [d] Tool for session  [x] Action for project"
+	secondary := "Remember this action: [s] Session  [p] Project\nBlock: [d] Tool for session  [x] Action for project\n[R] Reject all pending"
 	if width < 60 {
 		primary = "[y] Allow once\n[n] Deny"
-		secondary = "Allow action: [s] Session  [p] Project\nBlock: [d] Tool/session  [x] Action/project"
+		secondary = "Allow action: [s] Session  [p] Project\nBlock: [d] Tool/session  [x] Action/project\n[R] Reject all pending"
 	}
 	options := lipgloss.JoinVertical(
 		lipgloss.Left,
@@ -581,7 +581,7 @@ func renderApprovalBox(summary string, width int, timeoutAt time.Time) string {
 	options := lipgloss.JoinVertical(
 		lipgloss.Left,
 		lipgloss.NewStyle().Foreground(reflectColor).Bold(true).Render("[y] Approve once     [n] Deny"),
-		lipgloss.NewStyle().Foreground(textMuted).Render("[s] Approve category for session\n[5] Approve next 5 actions"),
+		lipgloss.NewStyle().Foreground(textMuted).Render("[s] Approve category for session\n[5] Approve next 5 actions\n[R] Reject all pending"),
 	)
 	hint := lipgloss.NewStyle().Foreground(textMuted).Render("Esc denies · expires after 5 minutes")
 	return renderPromptCard(title, body, options, hint, errorCoral, width, timeoutAt)

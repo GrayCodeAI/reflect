@@ -161,11 +161,14 @@ func (l *Log) loadChain() error {
 		}
 		return fmt.Errorf("securitylog: read log: %w", err)
 	}
-	var ev Event
 	for _, line := range splitLines(data) {
 		if len(line) == 0 {
 			continue
 		}
+		// Fresh Event per line: omitempty fields absent from one entry
+		// must not leak the previous entry's values into this entry's
+		// hash recomputation.
+		var ev Event
 		if err := json.Unmarshal(line, &ev); err != nil {
 			return fmt.Errorf("securitylog: corrupt entry: %w", err)
 		}
