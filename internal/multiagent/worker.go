@@ -15,6 +15,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/textutil"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
+	"github.com/GrayCodeAI/reflect/internal/workspace"
 )
 
 // WorkerSessionFactory creates an independent session for a feature. Allowed
@@ -57,6 +58,20 @@ func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
 		// feature branch is deleted alongside so retries (H9) never collide
 		// with the previous attempt's branch.
 		defer removeWorktreeDetached(cfg.RepoDir, wtPath, feature.Branch)
+
+		// Worktree setup hook (.reflect/worktree.setup.sh, P1-6): run in the
+		// fresh worktree (copy env, install deps). Timeout-bounded inside;
+		// failure warns + continues — a broken hook never kills the worker.
+		if setupRes, setupErr := workspace.RunWorktreeSetupHook(ctx, cfg.RepoDir, wtPath, workspace.SetupOptions{}); setupErr != nil || setupRes.Failed() {
+			detail := setupRes.Detail
+			if setupErr != nil {
+				detail = setupErr.Error()
+			}
+			fmt.Fprintf(os.Stderr, "warning: worktree setup hook %s: %s (continuing)\n", setupRes.Outcome, detail)
+			if setupRes.Output != "" {
+				fmt.Fprintf(os.Stderr, "--- setup hook output ---\n%s\n--- end setup hook output ---\n", setupRes.Output)
+			}
+		}
 
 		// Build the worker prompt
 		workerPrompt := fmt.Sprintf(
