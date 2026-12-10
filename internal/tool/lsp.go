@@ -535,26 +535,12 @@ func positionOffset(lineStarts []int, content string, pos lsp.Position) (int, er
 
 // utf16ColumnToByteOffset maps a 0-based UTF-16 character column to the byte
 // offset of that column in line. Runes outside the BMP count as two units, per
-// the LSP specification's default UTF-16 position encoding.
+// the LSP specification's default UTF-16 position encoding. The conversion
+// itself lives in internal/lsp (shared with format-on-edit); this wrapper
+// keeps the rename path's UTF-16 assumption explicit — the client only ever
+// negotiates UTF-16.
 func utf16ColumnToByteOffset(line string, column int) (int, error) {
-	if column < 0 {
-		return 0, fmt.Errorf("negative column %d", column)
-	}
-	units := 0
-	for i, r := range line {
-		if units >= column {
-			return i, nil
-		}
-		if r >= 0x10000 {
-			units += 2 // surrogate pair
-		} else {
-			units++
-		}
-	}
-	if units >= column {
-		return len(line), nil
-	}
-	return 0, fmt.Errorf("column %d beyond end of line (line is %d UTF-16 units)", column+1, units)
+	return lsp.ColumnToByteOffset(line, column, lsp.PositionEncodingUTF16)
 }
 
 // oldNameFromRange extracts the symbol text covered by a PrepareRename range.
@@ -606,15 +592,7 @@ func findSymbolPosition(text, symbol string) (int, int, bool) {
 
 // utf16Length returns the length of s in UTF-16 code units.
 func utf16Length(s string) int {
-	n := 0
-	for _, r := range s {
-		if r >= 0x10000 {
-			n += 2
-		} else {
-			n++
-		}
-	}
-	return n
+	return lsp.UTF16Length(s)
 }
 
 // pathFromFileURI converts a file:// URI from a language server into a

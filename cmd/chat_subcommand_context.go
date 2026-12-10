@@ -13,7 +13,9 @@ import (
 // contextSubcommand implements the /context slash command. It
 // shows the current context, or initializes it (init), or shows
 // the loaded project context files (show). Bare and show forms also list
-// the instruction files (AGENTS.md/ZERO.md hierarchy) that were loaded.
+// the instruction files (AGENTS.md/ZERO.md hierarchy) injected at
+// startup, the .reflect/rules hierarchy files, and any deferred
+// paths-scoped files.
 type contextSubcommand struct{}
 
 func (c *contextSubcommand) Name() string      { return "context" }
@@ -49,10 +51,15 @@ func (c *contextSubcommand) Handle(m *chatModel, args []string, text string) (te
 }
 
 // instructionInspectorText lists the instruction files loaded for dir
-// (path, bytes, truncated/dropped flags) so users can see exactly what
-// was injected.
+// so users can see exactly what was injected at startup, which
+// hierarchy rule files exist (unscoped = startup-loaded, scoped =
+// on-demand with their paths: globs), and which scoped instruction
+// files (including a scoped primary) are deferred. Built from the
+// same inventory the startup prompt assembly consumes
+// (LoadInstructionInventory), so the listing cannot drift from the
+// prompt.
 func instructionInspectorText(dir string) string {
-	return reflectconfig.FormatInstructionInspector(reflectconfig.LoadInstructionFilesFrom(dir))
+	return reflectconfig.FormatInstructionInventory(reflectconfig.LoadInstructionInventory(dir))
 }
 
 func init() {
