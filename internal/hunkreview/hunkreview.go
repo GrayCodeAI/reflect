@@ -576,6 +576,25 @@ func gitOutput(ctx context.Context, dir string, args ...string) (string, error) 
 	return string(out), nil
 }
 
+// gitDiffOutput runs a git diff whose exit code 1 simply means "differences
+// found" (the output is still valid). Callers pass --no-ext-diff so the
+// hardened diff.external= override in gitcmd cannot kill the diff with
+// exit 128 (same seam as gitNoIndexDiff).
+func gitDiffOutput(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := gitcmd.Command(ctx, args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+			return "", fmt.Errorf("git diff: %w", err)
+		}
+	}
+	return string(out), nil
+}
+
 func gitShowFile(ctx context.Context, dir, rel string) ([]byte, error) {
 	cmd := gitcmd.Command(ctx, "show", "HEAD:"+rel)
 	if dir != "" {
@@ -732,6 +751,14 @@ func (t *Tracker) Hunks(ctx context.Context) ([]Hunk, error) {
 		var diff string
 		switch {
 		case absent[rel]:
+			// An agent-created file that no longer exists (e.g. removed by
+			// RestoreBaseline) matches its absent baseline: no hunk. Without
+			// this, git diff --no-index on a missing path errors and the
+			// whole patch set fails to recompute after a reject-all.
+			if _, err := os.Lstat(abs); errors.Is(err, os.ErrNotExist) {
+				diff = ""
+				break
+			}
 			d, err := gitNoIndexDiff(ctx, "/dev/null", abs, rel)
 			if err != nil {
 				return nil, err
@@ -752,14 +779,14 @@ func (t *Tracker) Hunks(ctx context.Context) ([]Hunk, error) {
 				diff = d
 			} else {
 				// Baseline skipped (cap/symlink): fall back to HEAD diff.
-				d, err := gitOutput(ctx, root, "diff", "--no-color", "HEAD", "--", rel)
+				d, err := gitDiffOutput(ctx, root, "diff", "--no-color", "--no-ext-diff", "HEAD", "--", rel)
 				if err != nil {
 					return nil, err
 				}
 				diff = d
 			}
 		default:
-			d, err := gitOutput(ctx, root, "diff", "--no-color", "HEAD", "--", rel)
+			d, err := gitDiffOutput(ctx, root, "diff", "--no-color", "--no-ext-diff", "HEAD", "--", rel)
 			if err != nil {
 				return nil, err
 			}

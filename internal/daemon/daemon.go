@@ -149,6 +149,15 @@ type Server struct {
 	// generation only.
 	steerMu  sync.Mutex
 	steerers map[string]*streaming.SteeringQueue
+	// liveMu guards liveSessions, the sessionID -> live engine-session
+	// mapping used by the follow_up/enqueue delivery modes (steer endpoint
+	// with mode=follow_up|enqueue, and POST /v1/sessions/{id}/follow-up) to
+	// queue prompts on the in-flight generation's Session via
+	// FollowUp/EnqueuePrompt. Same lifetime as steerers: registered in
+	// handleChat, unregistered when the (possibly extended) generation's
+	// event stream closes.
+	liveMu       sync.Mutex
+	liveSessions map[string]*engine.Session
 	// reviewWG tracks in-flight `reflect review run` subprocesses spawned by
 	// POST /v1/review so Stop can wait for them.
 	reviewWG sync.WaitGroup
@@ -295,6 +304,7 @@ func New(cfg Config, factory SessionFactory) *Server {
 		concurrencySem:   make(chan struct{}, maxConcurrentFromEnv()),
 		cancels:          make(map[string]*cancelEntry),
 		steerers:         make(map[string]*streaming.SteeringQueue),
+		liveSessions:     make(map[string]*engine.Session),
 		apiLimiter:       newIPLimiter(defaultAPIRatePerMin/60, defaultAPIBurst),
 		chatLimiter:      newIPLimiter(defaultChatRatePerMin/60, defaultChatBurst),
 		metrics:          metrics.NewRegistry(),
@@ -551,6 +561,7 @@ func (s *Server) routes() {
 	s.handle("POST /v1/chat", s.auth(s.rate(s.handleChat, s.chatLimiter)))
 	s.handle("POST /v1/cancel", s.auth(s.rate(s.handleCancel, s.apiLimiter)))
 	s.handle("POST /v1/sessions/{id}/steer", s.auth(s.rate(s.handleSteer, s.apiLimiter)))
+	s.handle("POST /v1/sessions/{id}/follow-up", s.auth(s.rate(s.handleFollowUp, s.apiLimiter)))
 	s.handle("GET /v1/sessions", s.auth(s.rate(s.handleListSessions, s.apiLimiter)))
 	s.handle("GET /v1/sessions/{id}", s.auth(s.rate(s.handleGetSession, s.apiLimiter)))
 	s.handle("GET /v1/sessions/{id}/messages", s.auth(s.rate(s.handleGetMessages, s.apiLimiter)))
@@ -646,6 +657,42 @@ func (s *Server) unregisterSteerer(sessionID string, sq *streaming.SteeringQueue
 		delete(s.steerers, sessionID)
 	}
 	s.steerMu.Unlock()
+}
+
+// registerLiveSession records the live engine session of an in-flight
+// generation so the follow_up/enqueue modes can queue follow-up prompts on
+// it (Session.FollowUp / Session.EnqueuePrompt) while it runs.
+func (s *Server) registerLiveSession(sessionID string, sess *engine.Session) {
+	if sess == nil {
+		return
+	}
+	s.liveMu.Lock()
+	if s.liveSessions == nil {
+		s.liveSessions = make(map[string]*engine.Session)
+	}
+	s.liveSessions[sessionID] = sess
+	s.liveMu.Unlock()
+}
+
+// unregisterLiveSession removes a session's live-session entry; it is a
+// no-op when a newer generation replaced it. Called both by handleChat's
+// defer and by streamWithQueuedTurns when the generation's event stream
+// closes, so producers stop seeing the session as soon as no further
+// queued turns can be drained.
+func (s *Server) unregisterLiveSession(sessionID string, sess *engine.Session) {
+	s.liveMu.Lock()
+	if s.liveSessions[sessionID] == sess {
+		delete(s.liveSessions, sessionID)
+	}
+	s.liveMu.Unlock()
+}
+
+// liveSession returns the live engine session for an in-flight generation,
+// or nil when no generation is active for the session.
+func (s *Server) liveSession(sessionID string) *engine.Session {
+	s.liveMu.Lock()
+	defer s.liveMu.Unlock()
+	return s.liveSessions[sessionID]
 }
 
 // maxConcurrentFromEnv reads REFLECT_DAEMON_MAX_CONCURRENT (clamped to >= 1) so
@@ -1003,6 +1050,13 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	steerSQ := sess.Persistence().Steering()
 	s.registerSteerer(sessionID, steerSQ)
 	defer s.unregisterSteerer(sessionID, steerSQ)
+	// Expose the live session itself so POST .../steer with
+	// mode=follow_up|enqueue (and POST .../follow-up) can queue prompts for
+	// delivery after this run via Session.FollowUp/EnqueuePrompt. Same
+	// lifetime as the steerer entry; streamWithQueuedTurns also unregisters
+	// when the generation's event stream closes.
+	s.registerLiveSession(sessionID, sess)
+	defer s.unregisterLiveSession(sessionID, sess)
 
 	if wantsSSE(r) {
 		// Publish the user turn before exposing the session ID in streaming
@@ -1021,12 +1075,116 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "stream failed"})
 		return
 	}
+	// Run-end drain for queued follow-up/enqueue prompts: wrap the first
+	// generation's event channel so that, when it closes without error or
+	// cancellation, queued prompts are delivered as successive turns
+	// (AddUser + Stream again) into the same response, until the queues are
+	// empty or the per-request cap trips. Both completion paths (SSE and
+	// buffered JSON) consume the merged channel unchanged.
+	events = s.streamWithQueuedTurns(genCtx, sessionID, sess, events)
 	if wantsSSE(r) {
 		streamSSE(s, w, r, events, browserEvents, sessionID, req, sess, saved, start)
 		return
 	}
 
 	writeJSONResponse(s, w, events, sessionID, req, sess, saved, start)
+}
+
+// maxQueuedTurnsPerRequest caps how many queued follow-up/enqueue prompts
+// one /v1/chat request auto-delivers after its primary generation. The cap
+// bounds how long a chat response can be extended by producers queueing
+// prompts during the run; prompts still queued at the cap are dropped with
+// the per-request session (logged) rather than extending the response
+// indefinitely.
+const maxQueuedTurnsPerRequest = 8
+
+// streamWithQueuedTurns merges successive generations into one event
+// channel: it forwards the first Stream's events, then — mirroring the
+// TUI's run-end drain (cmd/chat_submit.go drainFollowUpsAtRunEnd) — drains
+// the session's follow_up lane (Session.DrainFollowUps, authoritative
+// PromptQueue copy) followed by the enqueue lane
+// (PromptQueue.DrainMode(QueueEnqueue)), and delivers each queued prompt
+// FIFO as its own turn (AddUser + Stream) whose events are forwarded into
+// the same channel. It re-drains after each batch, so prompts queued while
+// an auto-delivered turn runs are picked up too, until both lanes are
+// empty. Delivery stops — without resurrecting the generation — when the
+// context is cancelled, when any run emits an error event, when the
+// per-request cap trips, or in legacy REFLECT_QUEUE_MODES=0 mode (typed
+// lanes off; the producers reject queueing there, and the engine loop's
+// legacy drain-all already handled steering copies mid-run). The live
+// session registration is dropped when the merged channel closes, so a
+// producer racing the response tail gets the same 404 as steer parity.
+func (s *Server) streamWithQueuedTurns(ctx context.Context, sessionID string, sess *engine.Session, first <-chan engine.StreamEvent) <-chan engine.StreamEvent {
+	out := make(chan engine.StreamEvent, 64)
+	go func() {
+		defer close(out)
+		defer s.unregisterLiveSession(sessionID, sess)
+
+		// forward copies one generation's events into out. failed reports
+		// an error event was seen; ok is false when ctx ended the forward.
+		forward := func(events <-chan engine.StreamEvent) (failed, ok bool) {
+			for ev := range events {
+				if ev.Type == "error" {
+					failed = true
+				}
+				select {
+				case out <- ev:
+				case <-ctx.Done():
+					return failed, false
+				}
+			}
+			return failed, true
+		}
+
+		failed, ok := forward(first)
+		if !ok || failed || ctx.Err() != nil || !engine.QueueModesEnabled() {
+			return
+		}
+		delivered := 0
+		for {
+			batch := sess.DrainFollowUps()
+			if pq := sess.PromptQueue(); pq != nil {
+				for _, p := range pq.DrainMode(engine.QueueEnqueue) {
+					batch = append(batch, p.Text)
+				}
+			}
+			if len(batch) == 0 {
+				return
+			}
+			for _, text := range batch {
+				text = strings.TrimSpace(text)
+				if text == "" {
+					continue
+				}
+				if delivered >= maxQueuedTurnsPerRequest {
+					slog.Warn("queued-turn cap reached; remaining queued prompts dropped with session",
+						"session_id", sessionID, "delivered", delivered)
+					return
+				}
+				if ctx.Err() != nil {
+					return
+				}
+				sess.AddUser(text)
+				next, err := sess.Stream(ctx)
+				delivered++
+				if err != nil {
+					slog.Error("queued follow-up stream failed", "err", err, "session_id", sessionID)
+					select {
+					case out <- engine.StreamEvent{Type: "error", Content: "queued follow-up stream failed: " + err.Error()}:
+					case <-ctx.Done():
+					}
+					return
+				}
+				failed, ok := forward(next)
+				if !ok || failed || ctx.Err() != nil {
+					return
+				}
+			}
+			// Batch delivered; loop to re-drain anything queued while the
+			// auto-delivered turns were running.
+		}
+	}()
+	return out
 }
 
 // streamSSE writes a streaming response as SSE events, observing client
@@ -1243,17 +1401,68 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"cancelled": true})
 }
 
-// SteerRequest is the JSON body for POST /v1/sessions/{id}/steer.
+// SteerRequest is the JSON body for POST /v1/sessions/{id}/steer and
+// POST /v1/sessions/{id}/follow-up. Mode selects the typed delivery lane
+// (G09): "" or "steer" splices guidance into the in-flight generation
+// (legacy behaviour, unchanged); "follow_up" queues the message for
+// delivery as the next turn after the current run ends
+// (Session.FollowUp); "enqueue" queues a plain next-turn prompt
+// (Session.EnqueuePrompt). The aliases "followup"/"follow-up" normalize to
+// "follow_up". On the follow-up route the default mode is "follow_up".
 type SteerRequest struct {
 	Message string `json:"message"`
+	Mode    string `json:"mode,omitempty"`
+}
+
+// normalizeQueueMode maps a request mode string onto its typed lane.
+// def applies when raw is empty (steer on the steer route, follow_up on
+// the follow-up route). ok is false for an unrecognized mode.
+func normalizeQueueMode(raw string, def streaming.QueueMode) (mode streaming.QueueMode, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return def, true
+	case string(streaming.QueueSteer):
+		return streaming.QueueSteer, true
+	case string(streaming.QueueFollowUp), "followup", "follow-up":
+		return streaming.QueueFollowUp, true
+	case string(streaming.QueueEnqueue):
+		return streaming.QueueEnqueue, true
+	}
+	return "", false
 }
 
 // handleSteer splices a guidance message into the in-flight generation for a
-// session: the message is queued on the generation's steering queue and the
-// agent loop injects it between tool batches. Like handleCancel it must not
-// take the per-session stripe lock — handleChat holds that lock for the whole
-// generation, so taking it here would deadlock.
+// session (mode=steer, the default) or queues it for after the run
+// (mode=follow_up|enqueue). See handleQueuedMessage.
 func (s *Server) handleSteer(w http.ResponseWriter, r *http.Request) {
+	s.handleQueuedMessage(w, r, streaming.QueueSteer)
+}
+
+// handleFollowUp queues a message for delivery after the in-flight
+// generation ends (default mode=follow_up; mode=enqueue also accepted).
+// Delivery happens at run end inside the original /v1/chat request: the
+// daemon drains the follow-up/enqueue lanes and runs each queued prompt as
+// a successive turn in the same response (streamWithQueuedTurns). Like
+// handleSteer it must not take the per-session stripe lock.
+func (s *Server) handleFollowUp(w http.ResponseWriter, r *http.Request) {
+	s.handleQueuedMessage(w, r, streaming.QueueFollowUp)
+}
+
+// handleQueuedMessage is the shared producer for steer/follow_up/enqueue
+// delivery. Auth and rate limiting are identical on both routes (the
+// routes() registrations wrap both handlers the same way). Behavior by
+// mode:
+//
+//   - steer: queued on the generation's SteeringQueue, spliced between
+//     tool batches mid-run. 200 {"steered":true} (unchanged legacy shape).
+//   - follow_up / enqueue: queued on the live session via
+//     FollowUp/EnqueuePrompt for run-end delivery; 202 with the queue id.
+//     404 when no generation is active (steer parity). In legacy
+//     REFLECT_QUEUE_MODES=0 mode typed lanes are off — the engine loop
+//     would splice the steering copy mid-run and strand the PromptQueue
+//     copy — so the request is rejected 409 queue_modes_disabled instead
+//     of silently misdelivering; steer remains available.
+func (s *Server) handleQueuedMessage(w http.ResponseWriter, r *http.Request, defMode streaming.QueueMode) {
 	id := r.PathValue("id")
 	if id == "" || !validSessionID(id) {
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "invalid session id", Code: "invalid_id"})
@@ -1268,15 +1477,47 @@ func (s *Server) handleSteer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "message is required", Code: "invalid_message"})
 		return
 	}
-	s.steerMu.Lock()
-	sq := s.steerers[id]
-	s.steerMu.Unlock()
-	if sq == nil {
+	mode, ok := normalizeQueueMode(req.Mode, defMode)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: fmt.Sprintf("invalid mode %q: want steer, follow_up, or enqueue", req.Mode), Code: "invalid_mode"})
+		return
+	}
+	if mode == streaming.QueueSteer {
+		s.steerMu.Lock()
+		sq := s.steerers[id]
+		s.steerMu.Unlock()
+		if sq == nil {
+			writeJSON(w, http.StatusNotFound, ErrorResponse{Error: "no active generation for session", Code: "no_active_generation"})
+			return
+		}
+		sq.Enqueue(streaming.SteeringMessage{Content: msg, Mode: streaming.QueueSteer})
+		writeJSON(w, http.StatusOK, map[string]bool{"steered": true})
+		return
+	}
+	if !engine.QueueModesEnabled() {
+		writeJSON(w, http.StatusConflict, ErrorResponse{Error: "typed queue modes are disabled (REFLECT_QUEUE_MODES=0): follow_up/enqueue unavailable, use mode=steer for in-run guidance", Code: "queue_modes_disabled"})
+		return
+	}
+	sess := s.liveSession(id)
+	if sess == nil {
 		writeJSON(w, http.StatusNotFound, ErrorResponse{Error: "no active generation for session", Code: "no_active_generation"})
 		return
 	}
-	sq.Enqueue(streaming.SteeringMessage{Content: msg})
-	writeJSON(w, http.StatusOK, map[string]bool{"steered": true})
+	var queueID string
+	if mode == streaming.QueueFollowUp {
+		queueID = sess.FollowUp(msg)
+	} else {
+		queueID = sess.EnqueuePrompt(msg)
+	}
+	if queueID == "" {
+		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "failed to queue prompt on session", Code: "queue_unavailable"})
+		return
+	}
+	if mode == streaming.QueueFollowUp {
+		writeJSON(w, http.StatusAccepted, map[string]any{"follow_up_queued": true, "mode": string(streaming.QueueFollowUp), "id": queueID})
+	} else {
+		writeJSON(w, http.StatusAccepted, map[string]any{"enqueued": true, "mode": string(streaming.QueueEnqueue), "id": queueID})
+	}
 }
 
 func newSessionID() (string, error) {

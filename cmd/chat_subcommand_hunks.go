@@ -15,7 +15,7 @@ type hunksSubcommand struct{}
 func (h *hunksSubcommand) Name() string      { return "hunks" }
 func (h *hunksSubcommand) Aliases() []string { return []string{"review-hunks"} }
 func (h *hunksSubcommand) Description() string {
-	return "review agent hunks this turn (accept/reject per hunk)"
+	return "review agent hunks this turn (accept/reject per hunk, R rejects all and restores the turn baseline)"
 }
 func (h *hunksSubcommand) Usage() string { return "/hunks" }
 func (h *hunksSubcommand) Handle(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
