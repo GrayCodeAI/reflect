@@ -98,6 +98,12 @@ type HierarchyResult struct {
 	Warnings []string
 }
 
+// hierarchyBlock renders one file's hierarchy block, exactly as
+// FormatLoadedInstructions has always emitted it.
+func hierarchyBlock(f LoadedInstruction) string {
+	return fmt.Sprintf("Hierarchy instructions (%s):\n%s", f.Path, f.Content)
+}
+
 // FormatLoadedInstructions renders loaded files under a byte budget. The
 // budget is applied in order; once exhausted the remainder is replaced by a
 // truncation marker.
@@ -107,7 +113,7 @@ func FormatLoadedInstructions(files []LoadedInstruction, budget int) string {
 	}
 	var b strings.Builder
 	for _, f := range files {
-		block := fmt.Sprintf("Hierarchy instructions (%s):\n%s", f.Path, f.Content)
+		block := hierarchyBlock(f)
 		if b.Len()+len(block) > budget {
 			remaining := budget - b.Len()
 			if remaining > 0 {
@@ -117,6 +123,23 @@ func FormatLoadedInstructions(files []LoadedInstruction, budget int) string {
 			break
 		}
 		b.WriteString(block)
+		b.WriteString("\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// formatHierarchyFiles renders files with no additional formatting
+// budget, skipping files dropped by the unified 32 KiB budget. Used
+// after applyUnifiedInstructionBudget has already decided inclusion, so
+// blocks are identical to FormatLoadedInstructions whenever that
+// function's budget does not bite.
+func formatHierarchyFiles(files []LoadedInstruction) string {
+	var b strings.Builder
+	for _, f := range files {
+		if f.Dropped {
+			continue
+		}
+		b.WriteString(hierarchyBlock(f))
 		b.WriteString("\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
@@ -286,8 +309,10 @@ func loadRuleFiles(root string) []ruleFile {
 func prepareHierarchyFile(rf ruleFile, root string, opts HierarchyOptions) (LoadedInstruction, []string) {
 	content := rf.content
 	var warnings []string
+	truncated := false
 	if len(content) > MaxHierarchyFileBytes {
 		content = content[:MaxHierarchyFileBytes] + "\n[... hierarchy file truncated ...]\n"
+		truncated = true
 		warnings = append(warnings, fmt.Sprintf("hierarchy file %s truncated to %d bytes", rf.path, MaxHierarchyFileBytes))
 	}
 	kind := "agents"
@@ -295,7 +320,7 @@ func prepareHierarchyFile(rf ruleFile, root string, opts HierarchyOptions) (Load
 		kind = "rule"
 	}
 	expanded := expandHierarchyImports(content, filepath.Dir(rf.path), root, opts.ApproveExternalImport, 0, map[string]bool{}, &warnings)
-	return LoadedInstruction{Path: rf.path, Kind: kind, Content: expanded, Paths: append([]string(nil), rf.patterns...)}, warnings
+	return LoadedInstruction{Path: rf.path, Kind: kind, Content: expanded, Truncated: truncated, Paths: append([]string(nil), rf.patterns...)}, warnings
 }
 
 // --- frontmatter ----------------------------------------------------------
@@ -453,15 +478,16 @@ func excludePathScopedInstructions(files []LoadedInstruction) []LoadedInstructio
 	return out
 }
 
-// startupInstructionPaths returns the absolute paths the P0-2 startup
-// loader actually emits for cwd (unscoped, not dropped by the total cap).
+// startupInstructionPaths returns the absolute paths the startup prompt
+// actually emits for cwd: the inventory's Startup set (unscoped, not
+// dropped by the unified 32 KiB budget) — the same classification the
+// prompt and /context inspector consume, so on-demand delivery can
+// never re-deliver a file the startup prompt already included (or
+// strand one it dropped).
 func startupInstructionPaths(cwd string) map[string]bool {
 	paths := map[string]bool{}
-	for _, f := range LoadInstructionFilesFrom(cwd) {
+	for _, f := range LoadInstructionInventory(cwd).Startup {
 		if f.Dropped {
-			continue
-		}
-		if _, _, scoped := parsePathsFrontmatter(f.Content); scoped {
 			continue
 		}
 		paths[sameAbsKey(f.Path)] = true

@@ -24,7 +24,10 @@ type RuleFileSummary struct {
 // rule files for cwd are delivered: at startup, or deferred/on-demand.
 type InstructionInventory struct {
 	// Startup is what the startup prompt actually injects:
-	// excludePathScopedInstructions(LoadInstructionFilesFrom(cwd)).
+	// excludePathScopedInstructions over the raw (uncapped) AGENTS
+	// chain, after applyUnifiedInstructionBudget has shed overflow
+	// across all startup sources. Dropped entries remain present with
+	// Dropped set and empty Content.
 	Startup []LoadedInstruction
 	// Deferred holds the paths-scoped instruction files the startup
 	// prompt excludes; they are delivered on demand via
@@ -39,7 +42,10 @@ type InstructionInventory struct {
 	// is therefore deferred instead of startup-loaded.
 	PrimaryScoped bool
 	// GlobalRules is the same result BuildDeferredContextWithDirs
-	// appends at startup: unscoped .reflect/rules/*.md files.
+	// appends at startup: unscoped .reflect/rules/*.md files, with
+	// Text re-rendered from the files surviving the unified 32 KiB
+	// budget (dropped files are excluded from Text but remain in
+	// Files with Dropped set).
 	GlobalRules HierarchyResult
 	// HierarchyRules lists every .reflect/rules/*.md file (unscoped
 	// and scoped) in filename order, from the same loadRuleFiles
@@ -48,22 +54,28 @@ type InstructionInventory struct {
 	// CrossAgent lists the cross-agent instruction files (CLAUDE.md,
 	// GEMINI.md, ...) the startup prompt actually injects, from the
 	// same loadCrossAgentInstructionRecords loader the prompt path
-	// consumes via this inventory. Their bytes are NOT part of the
-	// 32 KiB instruction total above (separate prompt-behaviour change;
-	// see docs/plans/top20-improve2-batch-d.md). Truncated records
-	// carry the 10 KiB cap honestly instead of hiding it.
+	// consumes via this inventory. Their included bytes are part of
+	// the one unified 32 KiB instruction total shared with Startup
+	// and GlobalRules (see docs/plans/top20-improve3-batch-b.md);
+	// Truncated/Dropped records carry the per-file 10 KiB cap and any
+	// unified-budget shedding honestly instead of hiding it.
 	CrossAgent []CrossAgentInstruction
 }
 
 // LoadInstructionInventory builds the inventory for cwd using the same
-// loader APIs as the prompt path (LoadInstructionFilesFrom +
-// excludePathScopedInstructions + GlobalRules + loadRuleFiles), so the
-// inspector and the prompt share a single classification of every file.
+// loader APIs as the prompt path (the raw AGENTS chain +
+// excludePathScopedInstructions + GlobalRules + cross-agent records +
+// loadRuleFiles), then applies the one unified 32 KiB budget across all
+// startup-loaded sources, so the inspector and the prompt share a
+// single classification of every file.
 func LoadInstructionInventory(cwd string) InstructionInventory {
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	all := LoadInstructionFilesFrom(cwd)
+	// Raw chain: skipTotalCap because the unified budget below is the
+	// one total for the startup prompt (and paths-scoped files, which
+	// are deferred rather than startup-loaded, must not consume it).
+	all := loadInstructionFiles(cwd, instructionLoadOptions{skipTotalCap: true})
 	startup := excludePathScopedInstructions(all)
 
 	var deferred []LoadedInstruction
@@ -85,6 +97,26 @@ func LoadInstructionInventory(cwd string) InstructionInventory {
 		GlobalRules:   GlobalRules(cwd, HierarchyOptions{}),
 		CrossAgent:    loadCrossAgentInstructionRecords(cwd),
 	}
+	// One combined 32 KiB budget over every startup-loaded source.
+	// Under budget this changes nothing (prompt bytes identical).
+	applyUnifiedInstructionBudget(inv.Startup, inv.CrossAgent, inv.GlobalRules.Files)
+	// Re-render the rules text from the survivors: the unified budget
+	// has decided inclusion, so GlobalRules' own formatting budget
+	// must not truncate again. The stale formatter-budget warning is
+	// dropped with its marker; unified drops are warned instead.
+	inv.GlobalRules.Text = formatHierarchyFiles(inv.GlobalRules.Files)
+	warnings := inv.GlobalRules.Warnings[:0]
+	for _, w := range inv.GlobalRules.Warnings {
+		if w != "hierarchy budget exhausted; remaining instructions truncated" {
+			warnings = append(warnings, w)
+		}
+	}
+	for _, f := range inv.GlobalRules.Files {
+		if f.Dropped {
+			warnings = append(warnings, fmt.Sprintf("instruction file %s dropped by unified 32KiB total cap", f.Path))
+		}
+	}
+	inv.GlobalRules.Warnings = warnings
 	// Enrich startup rule sizes for display (GlobalRules leaves Bytes
 	// unset); Text and file selection are untouched.
 	for i := range inv.GlobalRules.Files {
@@ -132,12 +164,25 @@ func statSize(path string) (int, bool) {
 	return int(info.Size()), true
 }
 
+// globalRuleFile returns the GlobalRules entry for path, if the file
+// is an unscoped startup rule. Used to render final included bytes and
+// dropped/truncated state under the unified budget.
+func globalRuleFile(inv InstructionInventory, path string) (LoadedInstruction, bool) {
+	for _, f := range inv.GlobalRules.Files {
+		if sameAbsPath(f.Path, path) {
+			return f, true
+		}
+	}
+	return LoadedInstruction{}, false
+}
+
 // FormatInstructionInventory renders an inventory for /context:
 // startup-loaded instruction files (as actually injected), hierarchy
 // rule files (unscoped = startup-loaded, scoped = on-demand with their
 // `paths:` globs), cross-agent instruction files (loaded at startup,
-// with any 10 KiB truncation marked), and deferred/scoped instruction
-// files (the scoped primary marked as such).
+// with any per-file or unified-budget truncation/dropping marked with
+// final included bytes), and deferred/scoped instruction files (the
+// scoped primary marked as such).
 func FormatInstructionInventory(inv InstructionInventory) string {
 	if len(inv.Startup) == 0 && len(inv.Deferred) == 0 && len(inv.HierarchyRules) == 0 && len(inv.CrossAgent) == 0 {
 		return "No instruction files loaded."
@@ -153,9 +198,14 @@ func FormatInstructionInventory(inv InstructionInventory) string {
 	if len(inv.HierarchyRules) > 0 {
 		lines := []string{fmt.Sprintf("Hierarchy rule files (%d):", len(inv.HierarchyRules))}
 		for _, r := range inv.HierarchyRules {
+			gf, hasGF := globalRuleFile(inv, r.Path)
 			var flag string
 			if r.Scoped {
 				flag = "scoped, on-demand" + pathsFlagSuffix(r.Patterns)
+			} else if hasGF && gf.Dropped {
+				flag = fmt.Sprintf("unscoped, dropped: 32KiB total cap (included %d bytes)", len(gf.Content))
+			} else if hasGF && gf.Truncated {
+				flag = fmt.Sprintf("unscoped, startup-loaded, truncated (included %d bytes)", len(gf.Content))
 			} else {
 				flag = "unscoped, startup-loaded"
 			}
@@ -167,9 +217,14 @@ func FormatInstructionInventory(inv InstructionInventory) string {
 	if len(inv.CrossAgent) > 0 {
 		lines := []string{fmt.Sprintf("Cross-agent instructions (loaded at startup): (%d)", len(inv.CrossAgent))}
 		for _, rec := range inv.CrossAgent {
-			flags := []string{rec.Format, "startup-loaded"}
-			if rec.Truncated {
-				flags = append(flags, fmt.Sprintf("truncated (injected %d bytes)", rec.Injected))
+			var flags []string
+			if rec.Dropped {
+				flags = []string{rec.Format, fmt.Sprintf("dropped: 32KiB total cap (injected %d bytes)", rec.Injected)}
+			} else {
+				flags = []string{rec.Format, "startup-loaded"}
+				if rec.Truncated {
+					flags = append(flags, fmt.Sprintf("truncated (injected %d bytes)", rec.Injected))
+				}
 			}
 			lines = append(lines, instructionInspectorLine(rec.Path, rec.Bytes, flags))
 		}

@@ -9,11 +9,28 @@ import (
 )
 
 // Instruction-file caps from the AGENTS.md spec (repo-root AGENTS.md §1):
-// each file is capped at 8 KiB and the total across all matched files is
-// capped at 32 KiB.
+// each AGENTS-family file is capped at 8 KiB, and the total included
+// content across all startup-loaded instruction sources is capped at
+// 32 KiB. The standalone loader below applies that total to the
+// AGENTS/ZERO chain alone (legacy API); the startup prompt path applies
+// the same total across every startup source via
+// applyUnifiedInstructionBudget (see LoadInstructionInventory).
 const (
 	maxInstructionFileSize  = 8 * 1024
 	maxInstructionTotalSize = 32 * 1024
+)
+
+// Startup instruction precedence tiers for the unified 32 KiB budget,
+// lowest precedence first. On overflow bytes are shed tier by tier, and
+// within a tier in emission order: the user file first, then cross-agent
+// files in crossAgentFileTable order, then unscoped .reflect/rules in
+// filename order, then the project AGENTS chain from git root to cwd
+// (root sheds before leaf). See docs/plans/top20-improve3-batch-b.md.
+const (
+	instructionTierUser = iota
+	instructionTierCrossAgent
+	instructionTierRule
+	instructionTierProject
 )
 
 // LoadedInstruction describes one instruction file considered by the loader,
@@ -58,6 +75,11 @@ type instructionLoadOptions struct {
 	// userPath, when non-empty, is an explicit user instruction file
 	// (used by tests); an empty value resolves the user file normally.
 	userPath string
+	// skipTotalCap omits the standalone AGENTS-only total cap. The
+	// inventory path sets it because applyUnifiedInstructionBudget
+	// applies the one combined 32 KiB budget across all startup
+	// sources instead (paths-scoped files must not consume it).
+	skipTotalCap bool
 }
 
 // LoadInstructionFiles returns the instruction files loaded from the current
@@ -114,7 +136,9 @@ func loadInstructionFiles(start string, opts instructionLoadOptions) []LoadedIns
 		}
 	}
 
-	applyInstructionTotalCap(files)
+	if !opts.skipTotalCap {
+		applyInstructionTotalCap(files)
+	}
 	return files
 }
 
@@ -278,10 +302,12 @@ func readInstructionFile(path string, user bool) (LoadedInstruction, bool) {
 	}, true
 }
 
-// applyInstructionTotalCap enforces the 32 KiB total cap over included
-// content. Overflow is shed from the lowest-precedence files first (the
-// slice is ordered lowest precedence first): a file is dropped entirely
-// when the remaining excess covers it, otherwise truncated to fit.
+// applyInstructionTotalCap enforces the 32 KiB total cap over the
+// AGENTS/ZERO chain alone (standalone loader; see
+// applyUnifiedInstructionBudget for the startup prompt path). Overflow
+// is shed from the lowest-precedence files first (the slice is ordered
+// lowest precedence first): a file is dropped entirely when the
+// remaining excess covers it, otherwise truncated to fit.
 func applyInstructionTotalCap(files []LoadedInstruction) {
 	total := 0
 	for _, f := range files {
@@ -308,6 +334,125 @@ func applyInstructionTotalCap(files []LoadedInstruction) {
 		}
 		files[i].Content = files[i].Content[:n-excess]
 		files[i].Truncated = true
+		excess = 0
+	}
+}
+
+// unifiedBudgetEntry is one startup-loaded file in shed order: tier
+// (instructionTier* constants) then seq (emission order within the tier).
+type unifiedBudgetEntry struct {
+	tier int
+	seq  int
+	// contentLen/drop/truncate operate on the owning slice element.
+	contentLen func() int
+	drop       func()
+	truncate   func(keep int)
+}
+
+// applyUnifiedInstructionBudget enforces the single 32 KiB total over all
+// startup-loaded instruction content: the startup AGENTS/ZERO files
+// (user file + unscoped project chain), the cross-agent records, and the
+// unscoped .reflect/rules files. Per-file caps have already been applied
+// by each source's loader and are not revisited. Bytes counted are
+// included content lengths (post per-file cap and expansion), matching
+// applyInstructionTotalCap. Overflow sheds lowest precedence first (see
+// the instructionTier* constants): a file is dropped entirely when the
+// remaining excess covers it, otherwise the boundary file is truncated.
+// Under budget this is a no-op, so prompt output is unchanged.
+func applyUnifiedInstructionBudget(startup []LoadedInstruction, cross []CrossAgentInstruction, rules []LoadedInstruction) {
+	entries := make([]unifiedBudgetEntry, 0, len(startup)+len(cross)+len(rules))
+	for i := range startup {
+		f := &startup[i]
+		tier := instructionTierProject
+		if f.User {
+			tier = instructionTierUser
+		}
+		entries = append(entries, unifiedBudgetEntry{
+			tier: tier,
+			seq:  i,
+			contentLen: func() int {
+				return len(f.Content)
+			},
+			drop: func() {
+				f.Content = ""
+				f.Dropped = true
+				f.Truncated = true
+			},
+			truncate: func(keep int) {
+				f.Content = f.Content[:keep]
+				f.Truncated = true
+			},
+		})
+	}
+	for i := range cross {
+		rec := &cross[i]
+		entries = append(entries, unifiedBudgetEntry{
+			tier: instructionTierCrossAgent,
+			seq:  i,
+			contentLen: func() int {
+				return len(rec.Content)
+			},
+			drop: func() {
+				rec.Content = ""
+				rec.Dropped = true
+				rec.Truncated = true
+				rec.Injected = 0
+			},
+			truncate: func(keep int) {
+				rec.Content = rec.Content[:keep]
+				rec.Truncated = true
+				rec.Injected = keep
+			},
+		})
+	}
+	for i := range rules {
+		f := &rules[i]
+		entries = append(entries, unifiedBudgetEntry{
+			tier: instructionTierRule,
+			seq:  i,
+			contentLen: func() int {
+				return len(f.Content)
+			},
+			drop: func() {
+				f.Content = ""
+				f.Dropped = true
+				f.Truncated = true
+			},
+			truncate: func(keep int) {
+				f.Content = f.Content[:keep]
+				f.Truncated = true
+			},
+		})
+	}
+	sort.SliceStable(entries, func(a, b int) bool {
+		if entries[a].tier != entries[b].tier {
+			return entries[a].tier < entries[b].tier
+		}
+		return entries[a].seq < entries[b].seq
+	})
+
+	total := 0
+	for _, e := range entries {
+		total += e.contentLen()
+	}
+	excess := total - maxInstructionTotalSize
+	if excess <= 0 {
+		return
+	}
+	for _, e := range entries {
+		if excess <= 0 {
+			break
+		}
+		n := e.contentLen()
+		if n == 0 {
+			continue
+		}
+		if n <= excess {
+			e.drop()
+			excess -= n
+			continue
+		}
+		e.truncate(n - excess)
 		excess = 0
 	}
 }
@@ -358,7 +503,9 @@ func FormatInstructionInspector(files []LoadedInstruction) string {
 }
 
 // loadedInstructionFlags renders the user/truncated/dropped flags for
-// one loaded instruction file, in inspector order.
+// one loaded instruction file, in inspector order. Truncated and
+// dropped files also carry their final included byte count (len of
+// Content after every cap, 0 when dropped).
 func loadedInstructionFlags(f LoadedInstruction) []string {
 	var flags []string
 	if f.User {
@@ -366,9 +513,9 @@ func loadedInstructionFlags(f LoadedInstruction) []string {
 	}
 	switch {
 	case f.Dropped:
-		flags = append(flags, "dropped: 32KiB total cap")
+		flags = append(flags, fmt.Sprintf("dropped: 32KiB total cap (included %d bytes)", len(f.Content)))
 	case f.Truncated:
-		flags = append(flags, "truncated")
+		flags = append(flags, fmt.Sprintf("truncated (included %d bytes)", len(f.Content)))
 	}
 	return flags
 }
