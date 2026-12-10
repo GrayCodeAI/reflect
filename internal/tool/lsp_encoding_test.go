@@ -164,6 +164,24 @@ func (s *fakeEncodingServer) handle(method string, params json.RawMessage) (inte
 		return map[string]interface{}{
 			"changes": map[string][]lsp.TextEdit{s.docURI: edits},
 		}, true
+	case "textDocument/definition", "textDocument/references":
+		// Return every alpha occurrence in the opened document (the
+		// MCPLSP delegation tests assert these locations come back;
+		// position validation is unnecessary for that proof).
+		locs := make([]lsp.Location, 0)
+		for _, occ := range fakeAlphaRE.FindAllStringIndex(s.docText, -1) {
+			locs = append(locs, lsp.Location{URI: s.docURI, Range: s.rangeForBytes(occ[0], occ[1])})
+		}
+		return locs, true
+	case "textDocument/documentSymbol":
+		symbols := make([]lsp.SymbolInformation, 0)
+		if occ := fakeAlphaRE.FindStringIndex(s.docText); occ != nil {
+			symbols = append(symbols, lsp.SymbolInformation{
+				Name:     "alpha",
+				Location: lsp.Location{URI: s.docURI, Range: s.rangeForBytes(occ[0], occ[1])},
+			})
+		}
+		return symbols, true
 	case "textDocument/diagnostic":
 		items := []interface{}{}
 		if occ := fakeAlphaRE.FindStringIndex(s.docText); occ != nil {

@@ -15,6 +15,10 @@ import (
 
 var errNoInteractivePromptInput = errors.New("no interactive terminal available for permission prompt")
 
+// errAskUserTimedOut mirrors the TUI ask-user host's timeout error text
+// (cmd/chat.go SetAskUserFn: "question timed out").
+var errAskUserTimedOut = errors.New("question timed out")
+
 type promptInput struct {
 	reader *bufio.Reader
 	close  func()
@@ -128,8 +132,40 @@ func configureInteractivePrompts(sess *engine.Session, input promptInput) {
 		answerPermissionPrompt(sess, input, req, promptCtx)
 	})
 	sess.SetAskUserFn(func(question string) (string, error) {
-		return input.readLine(fmt.Sprintf("\n%s\n> ", question))
+		return askUserLine(input, question)
 	})
+}
+
+// askUserLine reads one line-mode ask-user answer bounded by
+// interactivePromptTimeout — the same 5-minute bound the TUI host applies
+// (cmd/chat.go SetAskUserFn, cmd/chat_update_prompts.go askUser timeout).
+// AskUserFn carries no ctx in its signature, so the timeout is parented on
+// Background; expiry returns ("", errAskUserTimedOut). Callers fail closed
+// on error (skill-distillation and hierarchy approvers deny; the
+// AskUserQuestion tool surfaces the error), so a timeout yields an empty
+// answer, never a hang and never an approval. Split into askUserLineCtx so
+// tests can inject a short deadline over a fake promptInput.
+func askUserLine(input promptInput, question string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), interactivePromptTimeout)
+	defer cancel()
+	return askUserLineCtx(input, question, ctx)
+}
+
+// askUserLineCtx is askUserLine over an explicit ctx. The stdin-branch
+// goroutine abandonment documented on readLineCtx applies unchanged: on
+// expiry the tty branch closes the tty and frees the reader, while the
+// stdin branch leaves one goroutine blocked in ReadString(os.Stdin) —
+// stdin is never closed — and later input may be consumed by it. The
+// caller still returns at the deadline, fail-closed.
+func askUserLineCtx(input promptInput, question string, ctx context.Context) (string, error) {
+	answer, err := input.readLineCtx(ctx, fmt.Sprintf("\n%s\n> ", question))
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "", errAskUserTimedOut
+		}
+		return "", err
+	}
+	return answer, nil
 }
 
 // answerPermissionPrompt reads one line-mode permission answer over
@@ -147,11 +183,11 @@ func configureInteractivePrompts(sess *engine.Session, input promptInput) {
 // risk; the tty branch instead closes the shared tty, after which
 // later prompts fail closed on read error). Split from the
 // PermissionFn closure so tests can inject a short ctx and a fake
-// promptInput, mirroring promptConsentLine. Ask-user and
-// confirmDestructive deliberately keep the unbounded readLine: neither
-// sits behind the engine's prompt timeout (ask-user has no ctx in its
-// signature; confirmDestructive is a user-invoked CLI confirmation,
-// not a mid-turn prompt).
+// promptInput, mirroring promptConsentLine. Ask-user is bounded the
+// same way via askUserLine (its signature carries no ctx, so it parents
+// interactivePromptTimeout on Background); confirmDestructive
+// deliberately keeps the unbounded readLine (a user-invoked CLI
+// confirmation, not a mid-turn prompt).
 func answerPermissionPrompt(sess *engine.Session, input promptInput, req safety.PermissionRequest, ctx context.Context) {
 	answer, err := input.readLineCtx(ctx, formatInteractivePermissionPrompt(req))
 	if err != nil {
