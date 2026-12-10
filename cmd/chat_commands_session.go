@@ -69,6 +69,145 @@ func formatQuitResumeMessage(sessionID string) string {
 	return sessionfeature.QuitResumeMessage(sessionID)
 }
 
+// pendingRewindRequest is a /rewind truncation awaiting the typed
+// confirmation consumed in submitUserMessage (mirroring
+// pendingYOLOConfirm): lastExchange rewinds one exchange via
+// RemoveLastExchanges, otherwise checkpoint names the list ordinal
+// to truncate through (re-derived against live RawMessages on
+// confirm, so a stale target errors instead of truncating blindly).
+type pendingRewindRequest struct {
+	checkpoint   sessionfeature.Checkpoint
+	lastExchange bool
+}
+
+const rewindUsage = "Usage: /rewind [checkpoint|last] — /rewind lists checkpoints; /rewind <n> rewinds to checkpoint n; /rewind last undoes the last exchange"
+
+// handleRewindCommand implements /rewind (improve4 batch B):
+//
+//   - /rewind        lists checkpoints derived from RawMessages
+//   - /rewind <n>    rewinds to checkpoint n (persist-first, then a
+//     typed y/yes confirmation before anything is truncated)
+//   - /rewind last   undoes the last exchange (the pre-batch-B /rewind)
+//     with the same confirmation
+func (m *chatModel) handleRewindCommand(parts []string) (tea.Model, tea.Cmd) {
+	if m.session == nil {
+		m.messages = append(m.messages, displayMsg{role: "error", content: "No active session."})
+		return m, nil
+	}
+	if len(parts) > 2 {
+		m.messages = append(m.messages, displayMsg{role: "error", content: rewindUsage})
+		return m, nil
+	}
+	raw := m.session.RawMessages()
+	if len(parts) <= 1 {
+		checkpoints := sessionfeature.ListCheckpoints(raw)
+		var b strings.Builder
+		b.WriteString("Rewind checkpoints:\n")
+		b.WriteString(sessionfeature.FormatCheckpointList(checkpoints))
+		if len(checkpoints) > 0 {
+			b.WriteString("Usage: /rewind <n> rewinds to checkpoint n; /rewind last undoes the last exchange.\n")
+		}
+		m.messages = append(m.messages, displayMsg{role: "system", content: strings.TrimRight(b.String(), "\n")})
+		return m, nil
+	}
+	if m.waiting {
+		m.messages = append(m.messages, displayMsg{role: "system", content: "Wait for the current response to finish, then run /rewind."})
+		m.viewDirty = true
+		m.updateViewportContent()
+		return m, nil
+	}
+	arg := strings.TrimSpace(parts[1])
+	if strings.EqualFold(arg, "last") {
+		if _, removed := sessionfeature.RemoveLastExchanges(raw, 1); removed == 0 {
+			m.messages = append(m.messages, displayMsg{role: "system", content: "Nothing to rewind."})
+			return m, nil
+		}
+		// Persist the pre-rewind transcript first (the /clone
+		// saveSession pattern) so a crash before the next save
+		// recovers the full conversation, then confirm.
+		m.saveSession()
+		m.pendingRewind = &pendingRewindRequest{lastExchange: true}
+		m.messages = append(m.messages, displayMsg{role: "system", content: "Undo the last exchange? This removes the most recent user/assistant exchange from context. Type y to confirm, anything else cancels."})
+		return m, nil
+	}
+	checkpoints := sessionfeature.ListCheckpoints(raw)
+	cp, err := sessionfeature.ParseCheckpointArg(arg, checkpoints)
+	if err != nil {
+		m.messages = append(m.messages, displayMsg{role: "error", content: err.Error() + "\n" + rewindUsage})
+		return m, nil
+	}
+	removed := len(raw) - (cp.Index + 1)
+	if removed <= 0 {
+		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Already at checkpoint [%d] — nothing to rewind.", cp.Ordinal)})
+		return m, nil
+	}
+	m.saveSession()
+	m.pendingRewind = &pendingRewindRequest{checkpoint: cp}
+	m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Rewind to checkpoint [%d] %s (msg %d): %s\nThis removes %d message(s) after it. Type y to confirm, anything else cancels.", cp.Ordinal, cp.Role, cp.Index, cp.Preview, removed)})
+	return m, nil
+}
+
+// executePendingRewind applies a confirmed rewind: truncate the raw
+// conversation through the established LoadMessages path, trim the
+// matching display entries, and report what was removed.
+func (m *chatModel) executePendingRewind(pending *pendingRewindRequest) {
+	if m.session == nil {
+		m.messages = append(m.messages, displayMsg{role: "error", content: "No active session."})
+		return
+	}
+	raw := m.session.RawMessages()
+	if pending.lastExchange {
+		msgs, removed := sessionfeature.RemoveLastExchanges(raw, 1)
+		if removed == 0 {
+			m.messages = append(m.messages, displayMsg{role: "system", content: "Nothing to rewind."})
+			return
+		}
+		m.session.LoadMessages(msgs)
+		m.trimDisplayForRewind(sessionfeature.DisplayCountForMessages(raw[len(msgs):]))
+		m.invalidateViewportCache()
+		m.viewDirty = true
+		m.messages = append(m.messages, displayMsg{role: "system", content: "Rewound last exchange."})
+		return
+	}
+	checkpoints := sessionfeature.ListCheckpoints(raw)
+	if pending.checkpoint.Ordinal < 0 || pending.checkpoint.Ordinal >= len(checkpoints) {
+		m.messages = append(m.messages, displayMsg{role: "error", content: fmt.Sprintf("Rewind failed: checkpoint [%d] is no longer available.", pending.checkpoint.Ordinal)})
+		return
+	}
+	cp := checkpoints[pending.checkpoint.Ordinal]
+	truncated, removed, err := sessionfeature.TruncateToCheckpoint(raw, cp)
+	if err != nil {
+		m.messages = append(m.messages, displayMsg{role: "error", content: "Rewind failed: " + err.Error()})
+		return
+	}
+	if removed == 0 {
+		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Already at checkpoint [%d] — nothing to rewind.", cp.Ordinal)})
+		return
+	}
+	m.session.LoadMessages(truncated)
+	m.trimDisplayForRewind(sessionfeature.DisplayCountForMessages(raw[len(truncated):]))
+	m.invalidateViewportCache()
+	m.viewDirty = true
+	m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Rewound to checkpoint [%d] %s (msg %d). Removed %d message(s).", cp.Ordinal, cp.Role, cp.Index, removed)})
+}
+
+// trimDisplayForRewind drops displayCount displayable entries from
+// the tail of the display transcript (transient system/error notices
+// are dropped without counting, and the welcome entry at index 0 is
+// never removed) — the /drop heuristic, generalized from pairs to
+// the removed raw tail's display count.
+func (m *chatModel) trimDisplayForRewind(displayCount int) {
+	removed := 0
+	for removed < displayCount && len(m.messages) > 1 {
+		idx := len(m.messages) - 1
+		role := m.messages[idx].role
+		m.messages = m.messages[:idx]
+		if role != "system" && role != "error" {
+			removed++
+		}
+	}
+}
+
 // handleSessionCommand dispatches session-management slash commands.
 func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string) (tea.Model, tea.Cmd) {
 	switch cmd {
@@ -397,18 +536,7 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 		return m, nil
 
 	case "/rewind":
-		if m.session.MessageCount() > 2 {
-			if msgs, removed := sessionfeature.RemoveLastExchanges(m.session.RawMessages(), 1); removed > 0 {
-				m.session.LoadMessages(msgs)
-			}
-			if len(m.messages) >= 2 {
-				m.messages = m.messages[:len(m.messages)-2]
-			}
-			m.messages = append(m.messages, displayMsg{role: "system", content: "Rewound last exchange."})
-		} else {
-			m.messages = append(m.messages, displayMsg{role: "system", content: "Nothing to rewind."})
-		}
-		return m, nil
+		return m.handleRewindCommand(parts)
 
 	case "/drop":
 		if m.waiting {

@@ -277,10 +277,11 @@ type chatModel struct {
 	consentQueue               []consentAskMsg
 	consentReqSeq              int
 	consentTimeoutAt           time.Time
-	promptGeneration           uint64 // invalidates stale countdown ticks across prompt transitions
-	pendingYOLOConfirm         bool   // user selected YOLO in the picker; awaiting typed confirmation
-	durabilityWarning          string // first WAL persistence failure, surfaced once to the user
-	walSeq                     uint64 // increments for each append; guards async WAL rotation
+	promptGeneration           uint64                // invalidates stale countdown ticks across prompt transitions
+	pendingYOLOConfirm         bool                  // user selected YOLO in the picker; awaiting typed confirmation
+	pendingRewind              *pendingRewindRequest // /rewind <n>|last issued; awaiting typed confirmation
+	durabilityWarning          string                // first WAL persistence failure, surfaced once to the user
+	walSeq                     uint64                // increments for each append; guards async WAL rotation
 	width                      int
 	height                     int
 	quitting                   bool
