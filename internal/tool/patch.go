@@ -174,16 +174,41 @@ func (p *PatchParser) Patches() []FilePatch {
 	return p.patches
 }
 
-// Apply applies a single FilePatch to disk.
+// Apply applies a single FilePatch to disk. It is kept for callers
+// without a ToolContext (tests/SDK): with a background context there are
+// no mutate hooks to fire and writes use the root-pinned helper, exactly
+// as before. Production goes through ApplyAll -> applyPatch with the
+// session context.
 func Apply(patch *FilePatch) error {
+	return applyPatch(context.Background(), patch)
+}
+
+// applyPatch applies a single FilePatch to disk. When ctx carries a
+// ToolContext, writes route through writeGuardedFile so the
+// Before/AfterFileMutate hooks (hunkreview baselines) fire per written
+// file; without one (only reachable via the exported Apply wrapper,
+// since ApplyAll fails closed under validatePathAllowed) writes fall
+// back to the root-pinned helper that skips the allowed-directory check.
+func applyPatch(ctx context.Context, patch *FilePatch) error {
 	if reason := IsSensitivePath(patch.Path); reason != "" {
 		return fmt.Errorf("blocked: %s", reason)
+	}
+	writePatchFile := func(path string, data []byte) error {
+		if GetToolContext(ctx) != nil {
+			return writeGuardedFile(ctx, path, data, 0o600)
+		}
+		return writePinnedFile(path, data, 0o600)
 	}
 	if patch.IsDelete {
 		if _, err := os.Stat(patch.Path); os.IsNotExist(err) {
 			return fmt.Errorf("cannot delete non-existent file: %s", patch.Path)
 		}
-		return os.Remove(patch.Path)
+		notifyBeforeFileMutate(ctx, patch.Path)
+		if err := os.Remove(patch.Path); err != nil {
+			return err
+		}
+		notifyAfterFileMutate(ctx, patch.Path)
+		return nil
 	}
 
 	if patch.IsNew {
@@ -196,7 +221,7 @@ func Apply(patch *FilePatch) error {
 		for _, h := range patch.Hunks {
 			content = append(content, h.NewLines...)
 		}
-		return os.WriteFile(patch.Path, []byte(strings.Join(content, "\n")+"\n"), 0o600)
+		return writePatchFile(patch.Path, []byte(strings.Join(content, "\n")+"\n"))
 	}
 
 	// Update existing file
@@ -242,7 +267,7 @@ func Apply(patch *FilePatch) error {
 	}
 
 	result := strings.Join(lines, "\n")
-	return writePinnedFile(patch.Path, []byte(result), 0o600)
+	return writePatchFile(patch.Path, []byte(result))
 }
 
 // ApplyAll applies all patches and returns the list of modified file paths.
@@ -256,7 +281,7 @@ func (p *PatchParser) ApplyAll(ctx context.Context) ([]string, error) {
 		if reason := IsSensitivePath(p.patches[i].Path); reason != "" {
 			return modified, fmt.Errorf("blocked: %s", reason)
 		}
-		if err := Apply(&p.patches[i]); err != nil {
+		if err := applyPatch(ctx, &p.patches[i]); err != nil {
 			return modified, fmt.Errorf("failed to apply patch for %s: %w", p.patches[i].Path, err)
 		}
 		modified = append(modified, p.patches[i].Path)
@@ -478,5 +503,21 @@ func (PatchTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 		return "", err
 	}
 
-	return fmt.Sprintf("Successfully applied patch to %d file(s): %s", len(modified), strings.Join(modified, ", ")), nil
+	out := fmt.Sprintf("Successfully applied patch to %d file(s): %s", len(modified), strings.Join(modified, ", "))
+	// Hierarchy trigger: the confirmation above is plain text (no code
+	// parses it back), so appending after it is safe — same seam as
+	// StructuredEdit, aggregated over every file this patch wrote.
+	// Only files whose post-write probe reads as text trigger (binary
+	// results and deleted paths, which no longer probe as text, never
+	// do), and every error return above leaves claims unconsumed.
+	var accessed []string
+	for _, p := range modified {
+		if !pathLooksBinary(p) {
+			accessed = append(accessed, p)
+		}
+	}
+	if len(accessed) == 0 {
+		return out, nil
+	}
+	return appendHierarchyInstructionsForPaths(ctx, accessed, out), nil
 }

@@ -37,6 +37,12 @@ import (
 //   - Write/Edit/MultiEdit/StructuredEdit: after a successful mutation of
 //     text content. Error and no-op results return before this hook, so
 //     claims are never consumed by failed accesses.
+//   - Patch: after a successful multi-file apply, aggregated over every
+//     written file whose bounded probe reads as text (binary results and
+//     deleted paths never trigger); error returns never reach the hook.
+//   - SmartCreate: after a successful create of non-binary content
+//     (same guard as StructuredEdit); error returns (already exists,
+//     template failure, outside-root) never reach the hook.
 //   - LS: listed regular-file entries (directories and ignored entries
 //     excluded) whose bounded probe reads as text; an empty listing never
 //     triggers.
