@@ -341,6 +341,13 @@ func parseToolCallResult(result json.RawMessage) (string, error) {
 	return text, nil
 }
 
+// Alive reports whether the stdout reader is still running. Once the
+// reader has stopped (server crash, oversized response, …) the server is
+// permanently dead: reusing it would fail every call, so callers that
+// share servers process-wide check this before binding new tools to an
+// existing connection.
+func (s *Server) Alive() bool { return !s.dead.Load() }
+
 // Close shuts down the MCP server, killing the child process if it doesn't exit
 // within 5 seconds of stdin being closed.
 //

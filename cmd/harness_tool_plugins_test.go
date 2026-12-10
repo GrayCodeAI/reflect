@@ -8,6 +8,7 @@ import (
 
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/harness/profile"
+	"github.com/GrayCodeAI/reflect/internal/lsp"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 )
 
@@ -67,6 +68,66 @@ func TestHarnessEmptyToolsSkipsNativeAndExternalContributors(t *testing.T) {
 	}
 	if len(reg.PrimaryTools()) != 0 || len(reg.RelayTools()) != 0 {
 		t.Fatal("empty provider registered tools")
+	}
+}
+
+// TestHarnessRegistrySharesLSPManagerPerCwd proves the improve8
+// item-2 wiring: every registry activation for one cwd (the daemon
+// builds one per request) hands LSP, MCPLSP and Refactor the identical
+// shared *lsp.LSPManager — Refactor's Manager is actually wired —
+// while a different cwd gets a different manager.
+func TestHarnessRegistrySharesLSPManagerPerCwd(t *testing.T) {
+	off := false
+	plan := toolPlanForTest(t, profile.Binding{ID: "tools.mcp", Enabled: &off})
+	cwd := t.TempDir()
+	otherCwd := t.TempDir()
+
+	build := func(dir string) *tool.Registry {
+		reg, err := registryForWorkspace(plan, reflectconfig.Settings{}, dir)
+		if err != nil {
+			t.Fatalf("registryForWorkspace(%s): %v", dir, err)
+		}
+		return reg
+	}
+	managerOf := func(reg *tool.Registry, name string) *lsp.LSPManager {
+		t.Helper()
+		toolForTest, ok := reg.Get(name)
+		if !ok {
+			t.Fatalf("registry has no %q tool", name)
+		}
+		switch tt := toolForTest.(type) {
+		case tool.LSPTool:
+			return tt.Manager
+		case tool.MCPLanguageServerTool:
+			return tt.Manager
+		case *tool.RefactorTool:
+			return tt.Manager
+		default:
+			t.Fatalf("%s tool has unexpected type %T", name, toolForTest)
+			return nil
+		}
+	}
+	assertShared := func(reg *tool.Registry, dir string) *lsp.LSPManager {
+		t.Helper()
+		lspMgr := managerOf(reg, "LSP")
+		mcpMgr := managerOf(reg, "MCPLSP")
+		refMgr := managerOf(reg, "Refactor")
+		if lspMgr == nil || mcpMgr == nil || refMgr == nil {
+			t.Fatalf("cwd %s: nil manager (LSP=%p MCPLSP=%p Refactor=%p)", dir, lspMgr, mcpMgr, refMgr)
+		}
+		if lspMgr != mcpMgr || lspMgr != refMgr {
+			t.Fatalf("cwd %s: tools do not share one manager (LSP=%p MCPLSP=%p Refactor=%p)", dir, lspMgr, mcpMgr, refMgr)
+		}
+		return lspMgr
+	}
+
+	first := assertShared(build(cwd), cwd)
+	// Repeated activation (the per-request daemon case) reuses it.
+	if again := assertShared(build(cwd), cwd); again != first {
+		t.Fatalf("second registry for same cwd got manager %p, want shared %p", again, first)
+	}
+	if other := assertShared(build(otherCwd), otherCwd); other == first {
+		t.Fatal("different cwd returned the same shared manager")
 	}
 }
 
