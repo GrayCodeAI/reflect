@@ -3,10 +3,12 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -123,6 +125,18 @@ func TestAuditLogRecordRotatesOnNewDay(t *testing.T) {
 	if !strings.Contains(string(data), "/tmp/y.go") {
 		t.Fatalf("rotated file content = %q, want entry for /tmp/y.go", data)
 	}
+	// The rotate-then-write path is single-write too: exactly one parseable line.
+	rotated := splitByNewline(data)
+	if len(rotated) != 1 {
+		t.Fatalf("rotated file lines = %d, want 1 (%q)", len(rotated), data)
+	}
+	var rotatedEntry AuditEntry
+	if err := json.Unmarshal(rotated[0], &rotatedEntry); err != nil {
+		t.Fatalf("rotated line does not parse: %v (%q)", err, rotated[0])
+	}
+	if rotatedEntry.Path != "/tmp/y.go" {
+		t.Fatalf("rotated entry = %+v, want Path=/tmp/y.go", rotatedEntry)
+	}
 	oldData, err := os.ReadFile(oldPath)
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +146,62 @@ func TestAuditLogRecordRotatesOnNewDay(t *testing.T) {
 	}
 	if al.day != today {
 		t.Fatalf("day after rotate = %q, want %q", al.day, today)
+	}
+}
+
+// Two AuditLog handles (independent fds and mutexes, as in production where
+// each ToolService opens its own) appending concurrently to the same daily
+// file must not interleave: every record is one O_APPEND Write, so every
+// line in the file parses and the total count is exact.
+func TestAuditLogRecordConcurrentHandles(t *testing.T) {
+	al, _ := openTempAuditLog(t)
+
+	f2, err := os.OpenFile(al.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	al2 := &AuditLog{f: f2, path: al.path, day: al.day}
+	defer al2.Close()
+
+	const perHandle = 500
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for hi, h := range []*AuditLog{al, al2} {
+		wg.Add(1)
+		go func(hi int, h *AuditLog) {
+			defer wg.Done()
+			<-start
+			for i := 0; i < perHandle; i++ {
+				h.Record(AuditEntry{
+					Tool:         "Write",
+					Action:       "write",
+					Path:         fmt.Sprintf("/tmp/handle-%d-%d.go", hi, i),
+					BytesWritten: i,
+				})
+			}
+		}(hi, h)
+	}
+	close(start)
+	wg.Wait()
+	al.Close()
+	al2.Close()
+
+	data, err := os.ReadFile(al.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := splitByNewline(data)
+	if len(lines) != 2*perHandle {
+		t.Fatalf("lines = %d, want exactly %d (interleaved records merge lines)", len(lines), 2*perHandle)
+	}
+	for i, line := range lines {
+		var e AuditEntry
+		if err := json.Unmarshal(line, &e); err != nil {
+			t.Fatalf("line %d does not parse: %v (%q)", i, err, line)
+		}
+		if e.Tool != "Write" || e.Action != "write" {
+			t.Fatalf("line %d entry = %+v, want Write/write", i, e)
+		}
 	}
 }
 
