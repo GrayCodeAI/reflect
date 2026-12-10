@@ -48,8 +48,8 @@ func expandContextReferences(content, baseDir, root string) string {
 	state := &refState{ops: 0}
 	out := expandRecursive(content, baseDir, root, 0, state)
 	if state.bytes > maxRefBytes {
-		// The caller already truncated to maxAgentsMDSize; keep the budget
-		// enforcement explicit so the referenced content never dominates.
+		// The caller already truncated to maxInstructionFileSize; keep the
+		// budget enforcement explicit so referenced content never dominates.
 		if len(out) > maxRefBytes {
 			out = out[:maxRefBytes]
 		}
