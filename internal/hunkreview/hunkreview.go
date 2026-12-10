@@ -1,0 +1,907 @@
+// Package hunkreview implements P1-4 of docs/plans/top20-p1-hunk-review-ship.md:
+// per-turn agent-hunk attribution, shadow snapshots, hunk reject, and the
+// dirty-first Ship flow. It shells out to git only (via internal/gitcmd, the
+// existing hardened precedent) and is pure Go (zero CGO).
+//
+// Attribution model: the tracker captures, per turn, the pre-agent content
+// (baseline) of every file the agent touches — via the tool-layer
+// BeforeFileMutate hook for Write/Edit/StructuredEdit, or the HEAD version
+// for other mutating tools captured post-hoc. Agent hunks are the diff from
+// that baseline to the current working-tree file, so edits the user made
+// before the agent touched the file are excluded from the agent patch set
+// and are preserved when an agent hunk is rejected.
+package hunkreview
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/gitcmd"
+	"github.com/GrayCodeAI/reflect/internal/safewrite"
+	"github.com/GrayCodeAI/reflect/internal/storage"
+)
+
+// BlindSpotNotice is the UX copy that must accompany shadow checkpoints:
+// state honestly what a file-copy shadow cannot see.
+const BlindSpotNotice = "Shadow checkpoints cover tracked working-tree files only — shell side effects are irreversible and symlinks are skipped."
+
+// Size guards for shadow storage. Files over MaxFileBytes, or snapshots that
+// would exceed MaxTotalBytes in a turn, are skipped and recorded in the
+// manifest instead of being copied (large-repo storage guard).
+const (
+	DefaultMaxFileBytes  = 10 << 20 // mirrors internal/tool/backup.go's 10 MiB cap
+	DefaultMaxTotalBytes = 256 << 20
+)
+
+// Hunk is one unified-diff hunk for one file, with a stable ID and a
+// self-contained Patch (file headers + hunk) suitable for `git apply`.
+type Hunk struct {
+	ID       string `json:"id"`
+	File     string `json:"file"`
+	Header   string `json:"header"` // "@@ -a,b +c,d @@ ..."
+	OldStart int    `json:"old_start"`
+	OldLines int    `json:"old_lines"`
+	NewStart int    `json:"new_start"`
+	NewLines int    `json:"new_lines"`
+	Added    int    `json:"added"`
+	Removed  int    `json:"removed"`
+	Patch    string `json:"patch"`
+	Decision string `json:"decision,omitempty"` // "", "accepted", "rejected"
+}
+
+// SkippedFile records a file the shadow snapshot deliberately did not copy.
+type SkippedFile struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+// Manifest is the on-disk per-turn record stored in the session-private
+// shadow directory (user state, never inside the repo tree).
+type Manifest struct {
+	SessionID    string        `json:"session_id"`
+	Root         string        `json:"root"`
+	Turn         int           `json:"turn"`
+	Head         string        `json:"head,omitempty"`
+	PreDirty     []string      `json:"pre_dirty,omitempty"`
+	AgentFiles   []string      `json:"agent_files,omitempty"`
+	AbsentBefore []string      `json:"absent_before,omitempty"`
+	Skipped      []SkippedFile `json:"skipped,omitempty"`
+	CreatedAt    time.Time     `json:"created_at"`
+}
+
+// Tracker is the per-session agent patch-set tracker. It is safe for
+// concurrent use by parallel tool calls.
+type Tracker struct {
+	mu            sync.Mutex
+	root          string // abs repo root (discovered at BeginTurn if unset)
+	sessionID     string
+	shadowRoot    string // <StateDir>/shadow/<sessionID>
+	turn          int
+	head          string
+	preDirty      map[string]bool
+	agentFiles    map[string]bool
+	absentBefore  map[string]bool
+	baselineDone  map[string]bool // baseline copy taken (or determined absent)
+	decisions     map[string]string
+	skipped       []SkippedFile
+	bytesCopied   int64
+	maxFileBytes  int64
+	maxTotalBytes int64
+}
+
+// NewTracker creates a tracker for sessionID rooted at root ("" = discover
+// the git top-level lazily, falling back to the working directory).
+// shadowRoot "" defaults to storage.StateDir()/shadow/<sessionID>.
+func NewTracker(root, sessionID string) *Tracker {
+	if sessionID == "" {
+		sessionID = fmt.Sprintf("session-%d", time.Now().UnixNano())
+	}
+	if abs, err := filepath.Abs(root); err == nil && root != "" {
+		root = abs
+	}
+	return &Tracker{
+		root:          root,
+		sessionID:     sessionID,
+		shadowRoot:    filepath.Join(storage.StateDir(), "shadow", sessionID),
+		preDirty:      map[string]bool{},
+		agentFiles:    map[string]bool{},
+		absentBefore:  map[string]bool{},
+		baselineDone:  map[string]bool{},
+		decisions:     map[string]string{},
+		maxFileBytes:  DefaultMaxFileBytes,
+		maxTotalBytes: DefaultMaxTotalBytes,
+	}
+}
+
+// NewTrackerWithShadow is NewTracker with an explicit shadow root (tests).
+func NewTrackerWithShadow(root, sessionID, shadowRoot string) *Tracker {
+	t := NewTracker(root, sessionID)
+	if shadowRoot != "" {
+		t.shadowRoot = shadowRoot
+	}
+	return t
+}
+
+// SetCaps overrides the shadow size guards (zero keeps the default).
+func (t *Tracker) SetCaps(maxFile, maxTotal int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if maxFile > 0 {
+		t.maxFileBytes = maxFile
+	}
+	if maxTotal > 0 {
+		t.maxTotalBytes = maxTotal
+	}
+}
+
+// SessionID returns the tracker's session identifier (used in the
+// Reflect-Session ship trailer when the host has no better ID).
+func (t *Tracker) SessionID() string { return t.sessionID }
+
+// Root returns the tracked repo root (after BeginTurn discovery).
+func (t *Tracker) Root() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.root
+}
+
+// ShadowRoot returns the session-private shadow directory.
+func (t *Tracker) ShadowRoot() string { return t.shadowRoot }
+
+// Turn returns the current turn number (0 before the first BeginTurn).
+func (t *Tracker) Turn() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.turn
+}
+
+// AgentFiles returns the sorted repo-relative files the agent touched this turn.
+func (t *Tracker) AgentFiles() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return sortedKeys(t.agentFiles)
+}
+
+// PreDirtyFiles returns the sorted files dirty before this turn began.
+func (t *Tracker) PreDirtyFiles() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return sortedKeys(t.preDirty)
+}
+
+// Decisions returns a copy of hunk ID → "accepted"/"rejected".
+func (t *Tracker) Decisions() map[string]string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make(map[string]string, len(t.decisions))
+	for k, v := range t.decisions {
+		out[k] = v
+	}
+	return out
+}
+
+// Skipped returns files the shadow deliberately did not copy, with reasons.
+func (t *Tracker) Skipped() []SkippedFile {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]SkippedFile(nil), t.skipped...)
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// discoverRoot resolves the git top-level under root (or cwd).
+func (t *Tracker) discoverRoot(ctx context.Context) string {
+	dir := t.root
+	if dir == "" {
+		dir, _ = os.Getwd()
+	}
+	out, err := gitOutput(ctx, dir, "rev-parse", "--show-toplevel")
+	if err == nil && strings.TrimSpace(out) != "" {
+		if abs, aerr := filepath.Abs(strings.TrimSpace(out)); aerr == nil {
+			return abs
+		}
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		return abs
+	}
+	return dir
+}
+
+// BeginTurn starts a new turn: resets the per-turn patch set, captures HEAD
+// and the pre-existing dirty set, and shadow-copies dirty files' current
+// (pre-agent) content into baseline/ so user edits are preserved even if the
+// agent later edits the same file. Failures are soft: attribution falls back
+// to HEAD baselines.
+func (t *Tracker) BeginTurn(ctx context.Context) error {
+	root := t.discoverRoot(ctx)
+	t.mu.Lock()
+	t.root = root
+	t.turn++
+	t.head = ""
+	t.preDirty = map[string]bool{}
+	t.agentFiles = map[string]bool{}
+	t.absentBefore = map[string]bool{}
+	t.baselineDone = map[string]bool{}
+	t.decisions = map[string]string{}
+	t.skipped = nil
+	t.bytesCopied = 0
+	t.mu.Unlock()
+
+	if out, err := gitOutput(ctx, root, "rev-parse", "HEAD"); err == nil {
+		t.mu.Lock()
+		t.head = strings.TrimSpace(out)
+		t.mu.Unlock()
+	}
+	dirty, err := StatusPaths(ctx, root)
+	if err == nil {
+		for _, p := range dirty {
+			t.mu.Lock()
+			t.preDirty[p] = true
+			t.mu.Unlock()
+			// Capture pre-agent content now (best effort, cap-guarded).
+			t.captureBaselineLocked(filepath.Join(root, p), true)
+		}
+	}
+	_ = t.saveManifestLocked()
+	return nil
+}
+
+// rel converts an absolute (or root-relative) path to a slash repo-relative
+// path. Returns "" for paths outside the root.
+func (t *Tracker) rel(path string) string {
+	if path == "" {
+		return ""
+	}
+	abs := path
+	if !filepath.IsAbs(abs) {
+		if a, err := filepath.Abs(abs); err == nil {
+			abs = a
+		}
+	}
+	abs = filepath.Clean(abs)
+	root := t.root
+	if root == "" {
+		root, _ = filepath.Abs(".")
+	}
+	rel, err := filepath.Rel(root, abs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	return filepath.ToSlash(rel)
+}
+
+func (t *Tracker) turnDir() string {
+	return filepath.Join(t.shadowRoot, fmt.Sprintf("turn-%d", t.turn))
+}
+
+func (t *Tracker) baselinePath(rel string) string {
+	return filepath.Join(t.turnDir(), "baseline", filepath.FromSlash(rel))
+}
+
+func (t *Tracker) afterPath(rel string) string {
+	return filepath.Join(t.turnDir(), "after", filepath.FromSlash(rel))
+}
+
+// copyCapped copies src to dst unless a guard trips. Caller holds t.mu.
+// Returns true when copied. Symlinks, directories, oversize files, and
+// budget overflow are recorded in skipped and return false.
+func (t *Tracker) copyCapped(src, dst, rel string) bool {
+	info, err := os.Lstat(src)
+	if err != nil {
+		return false
+	}
+	switch {
+	case info.Mode()&os.ModeSymlink != 0:
+		t.skipped = append(t.skipped, SkippedFile{rel, "symlink skipped"})
+		return false
+	case info.IsDir():
+		t.skipped = append(t.skipped, SkippedFile{rel, "directory skipped"})
+		return false
+	case info.Size() > t.maxFileBytes:
+		t.skipped = append(t.skipped, SkippedFile{rel, fmt.Sprintf("file too large for shadow (%d > %d bytes)", info.Size(), t.maxFileBytes)})
+		return false
+	case t.bytesCopied+info.Size() > t.maxTotalBytes:
+		t.skipped = append(t.skipped, SkippedFile{rel, fmt.Sprintf("shadow storage cap reached (%d bytes)", t.maxTotalBytes)})
+		return false
+	}
+	data, err := os.ReadFile(src) // #nosec G304 -- src is an agent-touched path already resolved inside the tracked root
+	if err != nil {
+		return false
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+		return false
+	}
+	if err := safewrite.WriteFile(dst, data); err != nil {
+		return false
+	}
+	t.bytesCopied += info.Size()
+	return true
+}
+
+// captureBaselineLocked snapshots the file's current content as the turn
+// baseline (first touch only). Caller must hold t.mu… except BeginTurn's
+// unlocked best-effort loop, which re-acquires via captureBaseline.
+func (t *Tracker) captureBaselineLocked(abs string, _ bool) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.captureBaselineLockedInner(abs)
+}
+
+func (t *Tracker) captureBaselineLockedInner(abs string) bool {
+	rel := t.rel(abs)
+	if rel == "" || t.baselineDone[rel] {
+		return t.baselineDone[rel]
+	}
+	t.baselineDone[rel] = true
+	if _, err := os.Lstat(abs); err != nil {
+		t.absentBefore[rel] = true
+		return true
+	}
+	return t.copyCapped(abs, t.baselinePath(rel), rel)
+}
+
+// BeforeMutate is the tool-layer pre-write hook: capture the pre-agent
+// baseline for a file the agent is about to modify, and mark it as
+// agent-touched for this turn.
+func (t *Tracker) BeforeMutate(path string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	rel := t.rel(path)
+	if rel == "" {
+		return
+	}
+	t.agentFiles[rel] = true
+	t.captureBaselineLockedInner(path)
+	_ = t.saveManifestLocked()
+}
+
+// AfterMutate is the tool-layer post-write hook: shadow-snapshot the file's
+// new content (after/) so a later restore/hunk computation has both sides.
+func (t *Tracker) AfterMutate(path string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	rel := t.rel(path)
+	if rel == "" {
+		return
+	}
+	t.agentFiles[rel] = true
+	if _, err := os.Lstat(path); err == nil {
+		t.copyCapped(path, t.afterPath(rel), rel)
+	}
+	_ = t.saveManifestLocked()
+}
+
+// SnapshotAfterTool refreshes after/ copies for all files the agent has
+// touched this turn. Called after each tool use (e.g. Bash, whose file side
+// effects cannot be attributed — see BlindSpotNotice).
+func (t *Tracker) SnapshotAfterTool() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for rel := range t.agentFiles {
+		abs := filepath.Join(t.root, filepath.FromSlash(rel))
+		if _, err := os.Lstat(abs); err == nil {
+			t.copyCapped(abs, t.afterPath(rel), rel)
+		}
+	}
+}
+
+// MutatingTools is the canonical set (lowercased, separators stripped) of
+// tool names whose results carry agent file attribution.
+var MutatingTools = map[string]bool{
+	"write": true, "writefile": true, "edit": true, "editfile": true,
+	"structurededit": true, "multiedit": true, "notebookedit": true,
+	"applypatch": true, "sed": true, "searchreplace": true,
+}
+
+func normalizeToolName(name string) string {
+	name = strings.ToLower(name)
+	name = strings.ReplaceAll(name, "_", "")
+	name = strings.ReplaceAll(name, "-", "")
+	return name
+}
+
+// PathFromArgs extracts the primary file path from tool arguments.
+func PathFromArgs(args map[string]any) string {
+	if args == nil {
+		return ""
+	}
+	for _, k := range []string{"path", "file_path", "filepath", "target", "file"} {
+		if v, ok := args[k].(string); ok && strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// RecordToolResult is the post-tool hook for tools not wired through the
+// Before/AfterMutate file-tool hooks. On first sight of a file this turn it
+// reconstructs the baseline from HEAD (exact for files that were clean at
+// turn start; for pre-dirty files the BeginTurn baseline, when captured,
+// wins). Bash results only refresh the shadow snapshot.
+func (t *Tracker) RecordToolResult(ctx context.Context, toolName string, args map[string]any, isErr bool) {
+	if t == nil || isErr {
+		return
+	}
+	norm := normalizeToolName(toolName)
+	if norm == "bash" || norm == "powershell" || norm == "shell" {
+		t.SnapshotAfterTool()
+		return
+	}
+	if !MutatingTools[norm] {
+		return
+	}
+	p := PathFromArgs(args)
+	if p == "" {
+		return
+	}
+	// Tools wired through BeforeMutate already captured the true baseline;
+	// only fill it from HEAD when missing.
+	t.mu.Lock()
+	rel := t.rel(p)
+	if rel == "" {
+		t.mu.Unlock()
+		return
+	}
+	t.agentFiles[rel] = true
+	needBaseline := !t.baselineDone[rel]
+	root := t.root
+	t.mu.Unlock()
+	if needBaseline {
+		if headContent, err := gitShowFile(ctx, root, rel); err == nil {
+			t.mu.Lock()
+			if !t.baselineDone[rel] {
+				t.baselineDone[rel] = true
+				dst := t.baselinePath(rel)
+				if int64(len(headContent)) <= t.maxFileBytes && t.bytesCopied+int64(len(headContent)) <= t.maxTotalBytes {
+					if err := os.MkdirAll(filepath.Dir(dst), 0o750); err == nil && safewrite.WriteFile(dst, headContent) == nil {
+						t.bytesCopied += int64(len(headContent))
+					}
+				} else {
+					t.skipped = append(t.skipped, SkippedFile{rel, "file too large for shadow"})
+				}
+			}
+			t.mu.Unlock()
+		} else {
+			t.mu.Lock()
+			if !t.baselineDone[rel] {
+				t.baselineDone[rel] = true
+				// No HEAD version: treat as absent-before only when the
+				// file is untracked-new; otherwise leave baseline missing
+				// and Hunks falls back to `git diff HEAD`.
+				if !t.preDirty[rel] {
+					t.absentBefore[rel] = true
+				}
+			}
+			t.mu.Unlock()
+		}
+	}
+	t.AfterMutate(p)
+}
+
+// Manifest returns the current turn manifest snapshot.
+func (t *Tracker) Manifest() Manifest {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return Manifest{
+		SessionID:    t.sessionID,
+		Root:         t.root,
+		Turn:         t.turn,
+		Head:         t.head,
+		PreDirty:     sortedKeys(t.preDirty),
+		AgentFiles:   sortedKeys(t.agentFiles),
+		AbsentBefore: sortedKeys(t.absentBefore),
+		Skipped:      append([]SkippedFile(nil), t.skipped...),
+		CreatedAt:    time.Now(),
+	}
+}
+
+func (t *Tracker) saveManifestLocked() error {
+	m := Manifest{
+		SessionID:    t.sessionID,
+		Root:         t.root,
+		Turn:         t.turn,
+		Head:         t.head,
+		PreDirty:     sortedKeys(t.preDirty),
+		AgentFiles:   sortedKeys(t.agentFiles),
+		AbsentBefore: sortedKeys(t.absentBefore),
+		Skipped:      append([]SkippedFile(nil), t.skipped...),
+		CreatedAt:    time.Now(),
+	}
+	dir := t.turnDir()
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	return safewrite.WriteFile(filepath.Join(dir, "manifest.json"), data)
+}
+
+// SaveManifest persists the current manifest (best effort from hooks).
+func (t *Tracker) SaveManifest() error {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.saveManifestLocked()
+}
+
+// ─── git helpers ─────────────────────────────────────────────────────────────
+
+func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := gitcmd.Command(ctx, args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+func gitShowFile(ctx context.Context, dir, rel string) ([]byte, error) {
+	cmd := gitcmd.Command(ctx, "show", "HEAD:"+rel)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	return cmd.Output()
+}
+
+// StatusPaths returns repo-relative paths with staged, unstaged, or
+// untracked changes (`git status --porcelain=v1 -z --untracked-files=all`).
+func StatusPaths(ctx context.Context, root string) ([]string, error) {
+	cmd := gitcmd.Command(ctx, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	if root != "" {
+		cmd.Dir = root
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git status: %w", err)
+	}
+	var paths []string
+	entries := strings.Split(string(out), "\x00")
+	for i := 0; i < len(entries); i++ {
+		e := entries[i]
+		if len(e) < 4 {
+			continue
+		}
+		p := e[3:]
+		xy := e[:2]
+		paths = append(paths, p)
+		if strings.ContainsRune(xy, 'R') || strings.ContainsRune(xy, 'C') {
+			i++ // consume the source path entry
+		}
+	}
+	sort.Strings(paths)
+	return paths, nil
+}
+
+// ─── hunks ───────────────────────────────────────────────────────────────────
+
+// ParseDiff parses unified git diff output into hunks with self-contained
+// patches. Non-diff lines are ignored.
+func ParseDiff(diff string) []Hunk {
+	var hunks []Hunk
+	var fileHeader []string
+	var curFile string
+	lines := strings.Split(diff, "\n")
+	for i := 0; i < len(lines); {
+		line := lines[i]
+		if strings.HasPrefix(line, "diff --git ") {
+			fileHeader = []string{line}
+			curFile = parseDiffFile(line)
+			i++
+			for i < len(lines) && !strings.HasPrefix(lines[i], "@@ ") && !strings.HasPrefix(lines[i], "diff --git ") {
+				fileHeader = append(fileHeader, lines[i])
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "@@ ") {
+			header := line
+			body := []string{line}
+			added, removed := 0, 0
+			for i++; i < len(lines); i++ {
+				l := lines[i]
+				if strings.HasPrefix(l, "@@ ") || strings.HasPrefix(l, "diff --git ") {
+					break
+				}
+				body = append(body, l)
+				switch {
+				case strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++"):
+					added++
+				case strings.HasPrefix(l, "-") && !strings.HasPrefix(l, "---"):
+					removed++
+				}
+			}
+			oldStart, oldLines, newStart, newLines := parseHunkHeader(header)
+			patch := strings.Join(append(append([]string{}, fileHeader...), body...), "\n") + "\n"
+			sum := sha256.Sum256([]byte(curFile + "\n" + patch))
+			hunks = append(hunks, Hunk{
+				ID:       fmt.Sprintf("%x", sum)[:16],
+				File:     curFile,
+				Header:   header,
+				OldStart: oldStart, OldLines: oldLines,
+				NewStart: newStart, NewLines: newLines,
+				Added: added, Removed: removed, Patch: patch,
+			})
+			continue
+		}
+		i++
+	}
+	return hunks
+}
+
+func parseDiffFile(line string) string {
+	// "diff --git a/<path> b/<path>"
+	rest := strings.TrimPrefix(line, "diff --git ")
+	parts := strings.Fields(rest)
+	if len(parts) == 2 {
+		return strings.TrimPrefix(parts[1], "b/")
+	}
+	if len(parts) >= 1 {
+		return strings.TrimPrefix(parts[len(parts)-1], "b/")
+	}
+	return ""
+}
+
+func parseHunkHeader(header string) (oldStart, oldLines, newStart, newLines int) {
+	// @@ -a[,b] +c[,d] @@
+	fields := strings.Fields(header)
+	for _, f := range fields {
+		if strings.HasPrefix(f, "-") {
+			oldStart, oldLines = parseRange(f[1:])
+		} else if strings.HasPrefix(f, "+") {
+			newStart, newLines = parseRange(f[1:])
+		}
+	}
+	return
+}
+
+func parseRange(s string) (start, count int) {
+	if i := strings.IndexByte(s, ','); i >= 0 {
+		start, _ = strconv.Atoi(s[:i])
+		count, _ = strconv.Atoi(s[i+1:])
+		return
+	}
+	start, _ = strconv.Atoi(s)
+	return start, 1
+}
+
+// Hunks computes the current agent patch set: baseline→working-tree diffs
+// for every file the agent touched this turn. Decisions from Accept/Reject
+// are annotated onto the returned hunks.
+func (t *Tracker) Hunks(ctx context.Context) ([]Hunk, error) {
+	t.mu.Lock()
+	root := t.root
+	files := sortedKeys(t.agentFiles)
+	absent := make(map[string]bool, len(t.absentBefore))
+	for k, v := range t.absentBefore {
+		absent[k] = v
+	}
+	done := make(map[string]bool, len(t.baselineDone))
+	for k, v := range t.baselineDone {
+		done[k] = v
+	}
+	decisions := make(map[string]string, len(t.decisions))
+	for k, v := range t.decisions {
+		decisions[k] = v
+	}
+	t.mu.Unlock()
+
+	var all []Hunk
+	for _, rel := range files {
+		abs := filepath.Join(root, filepath.FromSlash(rel))
+		var diff string
+		switch {
+		case absent[rel]:
+			d, err := gitNoIndexDiff(ctx, "/dev/null", abs, rel)
+			if err != nil {
+				return nil, err
+			}
+			diff = d
+		case done[rel]:
+			base := t.baselinePath(rel)
+			if _, err := os.Lstat(base); err == nil {
+				oldArg := base
+				newArg := abs
+				if _, err := os.Lstat(abs); err != nil {
+					newArg = "/dev/null"
+				}
+				d, err := gitNoIndexDiff(ctx, oldArg, newArg, rel)
+				if err != nil {
+					return nil, err
+				}
+				diff = d
+			} else {
+				// Baseline skipped (cap/symlink): fall back to HEAD diff.
+				d, err := gitOutput(ctx, root, "diff", "--no-color", "HEAD", "--", rel)
+				if err != nil {
+					return nil, err
+				}
+				diff = d
+			}
+		default:
+			d, err := gitOutput(ctx, root, "diff", "--no-color", "HEAD", "--", rel)
+			if err != nil {
+				return nil, err
+			}
+			diff = d
+		}
+		for _, h := range ParseDiff(diff) {
+			if dec, ok := decisions[h.ID]; ok {
+				h.Decision = dec
+			}
+			all = append(all, h)
+		}
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].File != all[j].File {
+			return all[i].File < all[j].File
+		}
+		return all[i].OldStart < all[j].OldStart
+	})
+	return all, nil
+}
+
+// gitNoIndexDiff returns a unified diff between two filesystem paths with
+// headers rewritten to a/<rel> b/<rel> so the result is `git apply`-able.
+func gitNoIndexDiff(ctx context.Context, oldPath, newPath, rel string) (string, error) {
+	// --no-ext-diff: gitcmd sets diff.external= (empty) as a hardening
+	// override, which makes --no-index die trying to run an empty external
+	// diff program; --no-ext-diff wins over that config.
+	cmd := gitcmd.Command(ctx, "diff", "--no-index", "--no-color", "--no-ext-diff", "--", oldPath, newPath)
+	out, err := cmd.Output()
+	if err != nil {
+		// git diff exits 1 when differences exist — that is success here.
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+			return "", fmt.Errorf("git diff --no-index: %w", err)
+		}
+	}
+	lines := strings.Split(string(out), "\n")
+	for i, l := range lines {
+		switch {
+		case strings.HasPrefix(l, "diff --git "):
+			lines[i] = "diff --git a/" + rel + " b/" + rel
+		case strings.HasPrefix(l, "--- "):
+			if !strings.HasSuffix(strings.TrimSpace(l), "/dev/null") {
+				lines[i] = "--- a/" + rel
+			}
+		case strings.HasPrefix(l, "+++ "):
+			if !strings.HasSuffix(strings.TrimSpace(l), "/dev/null") {
+				lines[i] = "+++ b/" + rel
+			}
+		}
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+// AcceptHunk records an accept decision for a hunk ID. Accepting does not
+// modify the working tree; the hunk simply stays for Ship.
+func (t *Tracker) AcceptHunk(id string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.decisions[id] = "accepted"
+	_ = t.saveManifestLocked()
+}
+
+// RejectHunk reverse-applies exactly one agent hunk (`git apply --reverse`).
+// Only the agent's baseline→current change for that hunk is undone; the
+// user's own edits in the same file (present in the baseline) are preserved.
+// On conflict git apply fails without modifying the file — the error is
+// surfaced and both versions are kept.
+func (t *Tracker) RejectHunk(ctx context.Context, id string) error {
+	hunks, err := t.Hunks(ctx)
+	if err != nil {
+		return err
+	}
+	var target *Hunk
+	for i := range hunks {
+		if hunks[i].ID == id {
+			target = &hunks[i]
+			break
+		}
+	}
+	if target == nil {
+		return fmt.Errorf("hunk %q not found in agent patch set", id)
+	}
+	cmd := gitcmd.Command(ctx, "apply", "--reverse", "--whitespace=nowarn")
+	cmd.Dir = t.Root()
+	cmd.Stdin = strings.NewReader(target.Patch)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("reject hunk %s (%s %s) conflicted — both versions kept: %s (%w)", id, target.File, target.Header, strings.TrimSpace(string(out)), err)
+	}
+	t.mu.Lock()
+	t.decisions[id] = "rejected"
+	t.mu.Unlock()
+	// Refresh the after/ shadow for the touched file.
+	t.AfterMutate(filepath.Join(t.Root(), filepath.FromSlash(target.File)))
+	return nil
+}
+
+// RestoreBaseline restores every agent-touched file to its turn baseline
+// (deleting files that did not exist before the agent created them). Files
+// whose baseline was skipped (cap/symlink) are reported, not guessed at.
+func (t *Tracker) RestoreBaseline(ctx context.Context) error {
+	t.mu.Lock()
+	root := t.root
+	files := sortedKeys(t.agentFiles)
+	absent := make(map[string]bool, len(t.absentBefore))
+	for k, v := range t.absentBefore {
+		absent[k] = v
+	}
+	t.mu.Unlock()
+
+	var problems []string
+	for _, rel := range files {
+		abs := filepath.Join(root, filepath.FromSlash(rel))
+		if absent[rel] {
+			if info, err := os.Lstat(abs); err == nil {
+				if info.Mode()&os.ModeSymlink != 0 {
+					problems = append(problems, rel+": symlink, skipped")
+					continue
+				}
+				if err := os.Remove(abs); err != nil {
+					problems = append(problems, fmt.Sprintf("%s: %v", rel, err))
+				}
+			}
+			continue
+		}
+		base := t.baselinePath(rel)
+		data, err := os.ReadFile(base) // #nosec G304 -- path built from internal shadow dir + tracked rel path
+		if err != nil {
+			problems = append(problems, rel+": no baseline in shadow (skipped at capture)")
+			continue
+		}
+		if info, err := os.Lstat(abs); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			problems = append(problems, rel+": destination is a symlink, refused")
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(abs), 0o750); err != nil {
+			problems = append(problems, fmt.Sprintf("%s: %v", rel, err))
+			continue
+		}
+		if err := safewrite.WriteFile(abs, data); err != nil {
+			problems = append(problems, fmt.Sprintf("%s: %v", rel, err))
+		}
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("shadow restore incomplete: %s", strings.Join(problems, "; "))
+	}
+	return nil
+}

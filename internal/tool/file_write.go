@@ -118,9 +118,12 @@ func (FileWriteTool) Execute(ctx context.Context, input json.RawMessage) (string
 	if err := os.Chmod(tmpPath, mode); err != nil {
 		return "", fmt.Errorf("chmod temp: %w", err)
 	}
+	// P1-4: baseline must be captured before the rename replaces the file.
+	notifyBeforeFileMutate(ctx, path)
 	if err := os.Rename(tmpPath, path); err != nil {
 		return "", fmt.Errorf("rename: %w", err)
 	}
+	notifyAfterFileMutate(ctx, path)
 	if autoCommitEnabled(ctx) {
 		if err := AutoCommit(ctx, path, "Write", "wrote file"); err != nil {
 			slog.Warn("auto-commit failed", "path", path, "error", err)

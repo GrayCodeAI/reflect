@@ -486,6 +486,14 @@ func (m chatModel) View() tea.View {
 		return m.terminalView(frame.String())
 	}
 
+	// Hunk review picker overlay (/hunks)
+	if m.hunkPicker != nil && m.hunkPicker.IsOpen() {
+		pickerView := lipgloss.NewStyle().Width(viewWidth).Render(m.hunkPicker.View())
+		frame.WriteByte('\n')
+		frame.WriteString(pickerView)
+		return m.terminalView(frame.String())
+	}
+
 	// Autonomy tier picker overlay
 	if m.themePicker != nil && m.themePicker.IsOpen() {
 		pickerView := lipgloss.NewStyle().Width(viewWidth).Render(m.themePicker.View().Content)

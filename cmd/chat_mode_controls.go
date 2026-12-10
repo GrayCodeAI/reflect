@@ -131,6 +131,9 @@ func (m *chatModel) focusInteractiveRequest() {
 	if m.themePicker != nil {
 		m.themePicker.Close()
 	}
+	if m.hunkPicker != nil {
+		m.hunkPicker.Close()
+	}
 	m.historySearchOpen = false
 	m.sessionPickerOpen = false
 	m.hudOpen = false

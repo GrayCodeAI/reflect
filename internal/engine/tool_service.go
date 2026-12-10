@@ -18,6 +18,7 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/engine/planning"
 	"github.com/GrayCodeAI/reflect/internal/hooks"
+	"github.com/GrayCodeAI/reflect/internal/hunkreview"
 	"github.com/GrayCodeAI/reflect/internal/intelligence/repomap"
 	"github.com/GrayCodeAI/reflect/internal/observability/metrics"
 	"github.com/GrayCodeAI/reflect/internal/observability/oteltrace"
@@ -48,11 +49,16 @@ type ToolService struct {
 	workMode          WorkMode
 	readOnlyBash      bool
 	autoCommit        bool
-	bgManager         *tool.BackgroundAgentManager
-	deps              toolExecutionDeps
-	metrics           *metrics.Registry
-	auditLog          *securitylog.Log
-	pipeline          *tool.Pipeline
+	// hunkTracker (P1-4) records the per-turn agent patch set and shadow
+	// snapshots; nil unless EnableHunkTracking was called at startup.
+	hunkMu         sync.RWMutex
+	hunkTracker    *hunkreview.Tracker
+	shipAutoCommit bool
+	bgManager      *tool.BackgroundAgentManager
+	deps           toolExecutionDeps
+	metrics        *metrics.Registry
+	auditLog       *securitylog.Log
+	pipeline       *tool.Pipeline
 	// guardrails is the named input/tool/output middleware layer (P1-2).
 	// Materialized lazily from the environment; empty = pass-through.
 	guardrails *guardrail.Chain
@@ -118,6 +124,105 @@ func (s *ToolService) RefreshCodeIndex() error {
 	s.semanticMu.Unlock()
 	_, err := s.semanticIndex()
 	return err
+}
+
+// EnableHunkTracking installs the P1-4 agent-hunk tracker + shadow
+// snapshots for this session (idempotent). Called at startup by hosts that
+// support /hunks, /diff checkpoint, and the Ship flow.
+func (s *ToolService) EnableHunkTracking() {
+	if s == nil {
+		return
+	}
+	s.hunkMu.Lock()
+	defer s.hunkMu.Unlock()
+	if s.hunkTracker != nil {
+		return
+	}
+	root := s.WorkingDir()
+	if root == "" {
+		root, _ = os.Getwd()
+	}
+	s.hunkTracker = hunkreview.NewTracker(root, "")
+}
+
+// SetHunkTracker installs an explicit tracker (tests/hosts with a session ID).
+func (s *ToolService) SetHunkTracker(tr *hunkreview.Tracker) {
+	if s == nil {
+		return
+	}
+	s.hunkMu.Lock()
+	defer s.hunkMu.Unlock()
+	s.hunkTracker = tr
+}
+
+// HunkTracker returns the session's hunk tracker, or nil when disabled.
+func (s *ToolService) HunkTracker() *hunkreview.Tracker {
+	if s == nil {
+		return nil
+	}
+	s.hunkMu.RLock()
+	defer s.hunkMu.RUnlock()
+	return s.hunkTracker
+}
+
+// SetShipAutoCommit toggles the P1-4 opt-in auto-ship at successful turn end.
+func (s *ToolService) SetShipAutoCommit(enabled bool) {
+	if s == nil {
+		return
+	}
+	s.hunkMu.Lock()
+	defer s.hunkMu.Unlock()
+	s.shipAutoCommit = enabled
+}
+
+// ShipAutoCommit reports the auto-ship opt-in.
+func (s *ToolService) ShipAutoCommit() bool {
+	if s == nil {
+		return false
+	}
+	s.hunkMu.RLock()
+	defer s.hunkMu.RUnlock()
+	return s.shipAutoCommit
+}
+
+// beginHunkTurn starts a fresh per-turn agent patch set (P1-4).
+func (s *ToolService) beginHunkTurn(ctx context.Context) {
+	if tr := s.HunkTracker(); tr != nil {
+		if err := tr.BeginTurn(ctx); err != nil {
+			slog.Warn("hunk tracker BeginTurn failed", "error", err)
+		}
+	}
+}
+
+// maybeAutoShip is the P1-4 opt-in auto-ship: when enabled, a successful
+// turn ends by shipping (user dirty commit first, then agent commit with
+// the Reflect-Session trailer). Failures are logged, never fail the turn.
+func (s *ToolService) maybeAutoShip(ctx context.Context) {
+	if s == nil || !s.ShipAutoCommit() {
+		return
+	}
+	tr := s.HunkTracker()
+	if tr == nil || len(tr.AgentFiles()) == 0 {
+		return
+	}
+	hunks, err := tr.Hunks(ctx)
+	if err != nil || len(hunks) == 0 {
+		return
+	}
+	var diff strings.Builder
+	for _, h := range hunks {
+		if diff.Len() > 8000 {
+			break
+		}
+		diff.WriteString(h.Patch)
+	}
+	msg, err := tool.GenerateCommitMessage(ctx, diff.String(), "")
+	if err != nil || strings.TrimSpace(msg) == "" {
+		msg = hunkreview.DefaultAgentShipMessage
+	}
+	if _, err := hunkreview.Ship(ctx, tr, hunkreview.ShipOptions{AgentMessage: msg}); err != nil && !errors.Is(err, hunkreview.ErrNothingToShip) {
+		slog.Warn("auto-ship failed", "error", err)
+	}
 }
 
 func (s *ToolService) SetAgentSpawnFn(fn tool.AgentSpawnFn) {
@@ -636,6 +741,17 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		AvailableTools:      available,
 		Registry:            s.registry,
 		AutoCommit:          s.AutoCommit(),
+		// P1-4: tool-layer file-mutation hooks feeding the hunk tracker.
+		BeforeFileMutate: func(path string) {
+			if tr := s.HunkTracker(); tr != nil {
+				tr.BeforeMutate(path)
+			}
+		},
+		AfterFileMutate: func(path string) {
+			if tr := s.HunkTracker(); tr != nil {
+				tr.AfterMutate(path)
+			}
+		},
 		PermissionCheck: func(pctx context.Context, name string, args map[string]interface{}) (bool, string) {
 			if s.deps.permissions == nil {
 				return false, "permission service is unavailable"
@@ -953,6 +1069,12 @@ func (s *ToolService) PostProcess(ctx context.Context, result toolExecResult, tu
 				}
 			}
 		}
+	}
+	// P1-4: post-tool attribution for mutating tools not wired through the
+	// file-tool hooks (and shadow refresh after Bash). Idempotent for tools
+	// that already recorded via Before/AfterFileMutate.
+	if tr := s.HunkTracker(); tr != nil {
+		tr.RecordToolResult(ctx, result.tc.Name, result.tc.Arguments, isErr)
 	}
 	output = s.NormalizeOutput(output, canonical, result.tc.ID, contextWindow)
 	// Tool pipeline (stage post): the deepseek-harness tools/post-execute

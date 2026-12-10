@@ -144,6 +144,11 @@ func renderActivityGroup(messages []displayMsg, block displayBlock, width int, e
 		}
 	}
 	hint := "Tab, Enter: details"
+	if counts[activityCategory("edit")] > 0 {
+		// P1-4: edit groups point at the hunk reviewer over the same
+		// per-turn agent patch set.
+		hint = "Tab, Enter: details · /hunks: review agent edits"
+	}
 	if expanded[block.start] {
 		hint = "Enter: collapse"
 	}

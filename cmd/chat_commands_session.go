@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"math/rand"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -104,9 +105,19 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 		return m.startManualCompact()
 
 	case "/diff":
-		output, err := workspacefeature.DiffReport()
+		// P1-4 bases: /diff [head|staged|checkpoint|<rev>]. Default keeps the
+		// historical working-tree behavior.
+		base := ""
+		if len(parts) >= 2 {
+			base = parts[1]
+		}
+		if strings.EqualFold(base, "checkpoint") || strings.EqualFold(base, "agent") {
+			m.messages = append(m.messages, displayMsg{role: "system", content: m.agentCheckpointDiffReport()})
+			return m, nil
+		}
+		output, err := workspacefeature.DiffForBase(base)
 		if err != nil {
-			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
+			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error() + "\nUsage: /diff [head|staged|checkpoint|<rev>]"})
 			return m, nil
 		}
 		if output == "" {
