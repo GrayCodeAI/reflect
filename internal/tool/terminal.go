@@ -14,8 +14,21 @@ import (
 )
 
 // LocalPTYAllowed reports whether host PTYs fit the active settings/environment
-// sandbox. Other shell backends have no native PTY transport.
+// sandbox. Other shell backends have no native PTY transport. Callers that
+// know the configured sandbox preset must use LocalPTYAllowedForSetting so a
+// preset-only selection (sandbox_preset set, sandbox empty) still denies
+// host PTYs instead of bypassing the requested sandbox.
 func LocalPTYAllowed(setting string) bool {
+	return LocalPTYAllowedForSetting(setting, "")
+}
+
+// LocalPTYAllowedForSetting is LocalPTYAllowed plus the preset setting: any
+// explicit preset (including full) means a sandbox was requested, and any
+// non-off sandbox value (backend, preset name, or mode:preset) denies.
+func LocalPTYAllowedForSetting(setting, preset string) bool {
+	if strings.TrimSpace(preset) != "" || strings.TrimSpace(os.Getenv("REFLECT_SANDBOX_PRESET")) != "" {
+		return false
+	}
 	mode := strings.TrimSpace(setting)
 	if mode == "" {
 		mode = strings.TrimSpace(os.Getenv("REFLECT_SANDBOX"))
@@ -24,7 +37,8 @@ func LocalPTYAllowed(setting string) bool {
 }
 
 func terminalAccess(ctx context.Context, custom *terminal.Store, requested string) (*terminal.Store, string, error) {
-	if !LocalPTYAllowed(config.LoadSettings().Sandbox) {
+	settings := config.LoadSettings()
+	if !LocalPTYAllowedForSetting(settings.Sandbox, settings.SandboxPreset) {
 		return nil, "", fmt.Errorf("local terminals are unavailable with the configured sandbox")
 	}
 	owner := strings.TrimSpace(requested)

@@ -16,6 +16,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/provider/gateway"
 	"github.com/GrayCodeAI/reflect/internal/provider/routing"
 	"github.com/GrayCodeAI/reflect/internal/safewrite"
+	"github.com/GrayCodeAI/reflect/internal/sandbox"
 	"github.com/GrayCodeAI/reflect/internal/smartrouting"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 
@@ -75,7 +76,8 @@ type Settings struct {
 	InvertScroll            bool                 `json:"invert_scroll,omitempty"`            // natural scrolling invert
 	CompactMode             bool                 `json:"compact_mode,omitempty"`             // reduce outer padding
 	PaginatorLines          int                  `json:"paginator_lines,omitempty"`          // scrollback buffer lines (0 = unlimited)
-	Sandbox                 string               `json:"sandbox,omitempty"`                  // off | docker — isolated tool execution (Mirror-style)
+	Sandbox                 string               `json:"sandbox,omitempty"`                  // off | docker | microsandbox | bwrap | seatbelt | os | preset | mode:preset — isolated tool execution (default off/host; see SandboxPreset)
+	SandboxPreset           string               `json:"sandbox_preset,omitempty"`           // read-only | workspace-write | full — how tightly the sandbox backend is constrained (empty = full/backend default)
 	PaginatorShowLineNums   *bool                `json:"paginator_show_line_nums,omitempty"` // show line numbers in scrollback
 }
 
@@ -279,6 +281,11 @@ func projectSafeSettings(project Settings) Settings {
 	project.DeploymentRouting = nil
 	project.ModelThinking = nil
 	project.GLMThinkingEnabled = nil
+	// A repository must not weaken (or otherwise select) the sandbox
+	// posture: "off" in a repo-local settings file would silently restore
+	// host execution under a user's global sandbox.
+	project.Sandbox = ""
+	project.SandboxPreset = ""
 	return project
 }
 
@@ -388,6 +395,12 @@ func MergeSettings(base, override Settings) Settings {
 	}
 	if override.AutoCommit != nil {
 		base.AutoCommit = override.AutoCommit
+	}
+	if override.Sandbox != "" {
+		base.Sandbox = override.Sandbox
+	}
+	if override.SandboxPreset != "" {
+		base.SandboxPreset = override.SandboxPreset
 	}
 	if override.AutonomyExplicit || override.Autonomy != 0 {
 		base.Autonomy = override.Autonomy
@@ -502,6 +515,10 @@ func SettingValue(s Settings, key string) (string, bool) {
 	case "mcpservers":
 		data, _ := json.Marshal(s.MCPServers)
 		return string(data), true
+	case "sandbox":
+		return s.Sandbox, true
+	case "sandboxpreset":
+		return s.SandboxPreset, true
 	case "deploymentrouting":
 		return DeploymentRoutingLabel(s), true
 	case "glmthinking", "glmthinkingenabled":
@@ -574,6 +591,23 @@ func SetGlobalSetting(key, value string) error {
 			return fmt.Errorf("invalid session_token_limit: %w", err)
 		}
 		s.SessionTokenLimit = n
+	case "sandbox":
+		// Validate strictly: a bogus backend must be rejected here, never
+		// persisted and then silently treated as host execution.
+		if _, err := sandbox.ParseSandboxSetting(value, ""); err != nil {
+			return err
+		}
+		s.Sandbox = strings.TrimSpace(value)
+	case "sandboxpreset":
+		if strings.TrimSpace(value) == "" {
+			s.SandboxPreset = ""
+			break
+		}
+		preset, err := sandbox.ParsePreset(value)
+		if err != nil {
+			return err
+		}
+		s.SandboxPreset = string(preset)
 	case "deploymentrouting":
 		switch strings.ToLower(strings.TrimSpace(value)) {
 		case "1", "true", "yes", "on":

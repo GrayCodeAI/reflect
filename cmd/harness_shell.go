@@ -15,10 +15,17 @@ func profileSandbox(raw json.RawMessage) (sandbox.Config, error) {
 	if err := profile.Decode(raw, &cfg); err != nil {
 		return cfg, err
 	}
-	if !sandbox.Enabled(cfg) {
-		return cfg, fmt.Errorf("choose a shell sandbox mode: docker, microsandbox, bwrap, seatbelt or os")
+	// Shape-validate strictly (unknown mode/preset or off+preset is
+	// SANDBOX_UNAVAILABLE); backend binary/platform availability is
+	// enforced fail-closed at execution time in sandbox.Run.
+	resolved, err := sandbox.ResolveConfig(cfg)
+	if err != nil {
+		return cfg, err
 	}
-	return cfg, nil
+	if !sandbox.Enabled(resolved) {
+		return cfg, fmt.Errorf("choose a shell sandbox backend (docker, microsandbox, bwrap, seatbelt, os) and optionally a preset (read-only, workspace-write, full)")
+	}
+	return resolved, nil
 }
 
 func e2bShell(raw json.RawMessage) (*e2b.Shell, error) {

@@ -23,25 +23,36 @@ func (c *sandboxSubcommand) Usage() string { return "/sandbox" }
 func (c *sandboxSubcommand) Handle(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
 	s := config.LoadSettings()
 	mode := s.Sandbox
+	preset := s.SandboxPreset
 	if envMode := os.Getenv("REFLECT_SANDBOX"); envMode != "" {
 		mode = envMode
 	}
-	cfg := sandbox.Config{Mode: sandbox.NormalizeMode(mode), Image: os.Getenv("REFLECT_SANDBOX_IMAGE")}
+	if envPreset := os.Getenv("REFLECT_SANDBOX_PRESET"); envPreset != "" {
+		preset = envPreset
+	}
+	cfg, err := sandbox.ParseSandboxSetting(mode, preset)
 	status := "off (host execution)"
-	if sandbox.Enabled(cfg) {
-		status = "on (" + string(cfg.Mode) + ")"
+	if err != nil {
+		// A requested sandbox that cannot be parsed cannot be enforced:
+		// say so instead of reporting a misleading on/off state. Bash
+		// execution fails closed with SANDBOX_UNAVAILABLE.
+		status = fmt.Sprintf("unavailable (%v) — requested sandbox cannot be enforced; shell execution will be refused", err)
+		cfg.Image = os.Getenv("REFLECT_SANDBOX_IMAGE")
+	} else if sandbox.Enabled(cfg) {
+		status = "on (" + string(cfg.Mode) + ", preset " + string(cfg.Preset) + ")"
+		if availErr := sandbox.ValidateAvailable(cfg); availErr != nil {
+			status += fmt.Sprintf("\nWARNING: %v — shell execution will fail closed (SANDBOX_UNAVAILABLE)", availErr)
+		}
 	}
-	docker := "not found"
-	if sandbox.DockerAvailable() {
-		docker = "available"
-	}
-	msb := "not found"
-	if sandbox.MicrosandboxAvailable() {
-		msb = "available"
+	available := func(ok bool) string {
+		if ok {
+			return "available"
+		}
+		return "not found"
 	}
 	m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf(
-		"Sandbox: %s\nDocker: %s\nMicrosandbox (msb): %s\n\nTo enable, set \"sandbox\": \"docker\" or \"microsandbox\" in ~/.reflect/settings.json\nor export REFLECT_SANDBOX=docker|microsandbox (and optionally REFLECT_SANDBOX_IMAGE).",
-		status, docker, msb,
+		"Sandbox: %s\nDocker: %s\nMicrosandbox (msb): %s\nBwrap: %s\nSeatbelt (sandbox-exec): %s\n\nTo enable, set \"sandbox\": \"docker\" in ~/.reflect/settings.json and optionally \"sandbox_preset\": \"read-only\"|\"workspace-write\"|\"full\",\nor export REFLECT_SANDBOX=docker|microsandbox|bwrap|seatbelt|os|<preset>|<mode>:<preset> (and optionally REFLECT_SANDBOX_IMAGE, REFLECT_SANDBOX_PRESET). Default is off (host execution); presets are opt-in.",
+		status, available(sandbox.DockerAvailable()), available(sandbox.MicrosandboxAvailable()), available(sandbox.BwrapAvailable()), available(sandbox.SeatbeltAvailable()),
 	)})
 	return m, nil
 }
