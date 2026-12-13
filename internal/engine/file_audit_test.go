@@ -43,6 +43,7 @@ func (delegatingWriteTool) Description() string { return "test write delegating 
 func (delegatingWriteTool) Parameters() map[string]interface{} {
 	return map[string]interface{}{"type": "object", "properties": map[string]interface{}{}}
 }
+
 func (delegatingWriteTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
 	return tool.FileWriteTool{}.Execute(ctx, input)
 }

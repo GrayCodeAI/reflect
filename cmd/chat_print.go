@@ -380,15 +380,20 @@ func saveRelaySession(id string, sess *engine.Session) {
 	if len(raw) == 0 {
 		return
 	}
+	usage := sess.CostValue().Snapshot()
 	_ = sessionfeature.Save(sessionfeature.Snapshot{
-		ID:       id,
-		Model:    sess.Model(),
-		Provider: sess.Provider(),
-		WorkMode: string(sess.WorkMode()),
-		SpentUSD: sess.SpentUSD(),
-		Messages: raw,
-		Events:   sess.JournalWire(),
-		Created:  time.Now(),
+		ID:               id,
+		Model:            sess.Model(),
+		Provider:         sess.Provider(),
+		WorkMode:         string(sess.WorkMode()),
+		SpentUSD:         sess.SpentUSD(),
+		PromptTokens:     usage.PromptTokens,
+		CompletionTokens: usage.CompletionTokens,
+		CacheReadTokens:  usage.CacheReadTokens,
+		CacheWriteTokens: usage.CacheWriteTokens,
+		Messages:         raw,
+		Events:           sess.JournalWire(),
+		Created:          time.Now(),
 	})
 }
 

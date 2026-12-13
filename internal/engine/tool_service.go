@@ -204,8 +204,10 @@ func (s *ToolService) hierarchySessionBudgetLocked() int {
 	return s.hierarchyBudgetBytes
 }
 
-var _ tool.HierarchyClaimer = (*ToolService)(nil)
-var _ tool.HierarchyBudgetPeeker = (*ToolService)(nil)
+var (
+	_ tool.HierarchyClaimer      = (*ToolService)(nil)
+	_ tool.HierarchyBudgetPeeker = (*ToolService)(nil)
+)
 
 // semanticIndex returns the cached TF-IDF code-search index, building it from
 // the working directory on first use. It is safe for concurrent callers.
@@ -1241,31 +1243,6 @@ func (s *ToolService) PostProcess(ctx context.Context, result toolExecResult, tu
 			life.AgentsAccum().Record(intent, pattern, []string{p})
 			if err := life.AgentsAccum().Flush(); err != nil {
 				slog.Warn("failed to flush agents accumulator", "error", err)
-			}
-		}
-	}
-	if life != nil && life.Critic() != nil && !isErr && (canonical == "Write" || canonical == "Edit") {
-		if p, ok := pathArgument(result.tc.Arguments); ok {
-			origContent := ""
-			if data, readErr := readFileContent(p); readErr == nil {
-				origContent = data
-			}
-			verdict := life.Critic().PreScreenPatch(origContent, output, intent)
-			if life.Critic().ShouldBlock(verdict) {
-				output = fmt.Sprintf("Patch rejected by validator: %s. Try again.", strings.Join(verdict.Issues, "; "))
-				isErr = true
-			}
-		}
-	}
-	if life != nil && life.Shadow() != nil && !isErr && (canonical == "Write" || canonical == "Edit") {
-		if p, ok := pathArgument(result.tc.Arguments); ok {
-			validationErrs := life.Shadow().ValidateEdit(p, output)
-			if len(validationErrs) > 0 {
-				warnings := make([]string, 0, len(validationErrs))
-				for _, ve := range validationErrs {
-					warnings = append(warnings, ve.Message)
-				}
-				output += fmt.Sprintf("\n\nValidation warnings: %s", strings.Join(warnings, "; "))
 			}
 		}
 	}

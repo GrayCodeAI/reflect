@@ -29,19 +29,6 @@ func LoadAgentsMDFrom(start string) string {
 	return mergedLegacyContent(LoadInstructionFilesFrom(start))
 }
 
-// LoadAgentDir returns the path to .agent/ if it exists.
-func LoadAgentDir() string {
-	dir, _ := os.Getwd()
-	if abs, err := filepath.Abs(dir); err == nil {
-		dir = abs
-	}
-	p := filepath.Join(dir, ".agent")
-	if info, err := os.Stat(p); err == nil && info.IsDir() {
-		return p
-	}
-	return ""
-}
-
 // GitContext returns git info for the system prompt.
 func GitContext() string {
 	var b strings.Builder
@@ -240,11 +227,13 @@ var crossAgentFileTable = []struct {
 	name   string
 	format string
 }{
-	{"CLAUDE.md", "claude"}, {"CLAUDE.local.md", "claude"},
+	{"CLAUDE.md", "claude"},
+	{"CLAUDE.local.md", "claude"},
 	{"GEMINI.md", "gemini"},
 	{".cursorrules", "cursor"},
 	{".github/copilot-instructions.md", "copilot"},
-	{"crush.md", "crush"}, {"CRUSH.md", "crush"},
+	{"crush.md", "crush"},
+	{"CRUSH.md", "crush"},
 }
 
 // loadCrossAgentInstructionRecords is the loader call both the prompt

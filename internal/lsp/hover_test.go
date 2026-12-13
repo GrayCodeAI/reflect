@@ -62,7 +62,8 @@ func TestHoverResultParsing(t *testing.T) {
 	}
 
 	hover, err := parseHoverResult(json.RawMessage(
-		`{"contents":{"kind":"markdown","value":"**alpha** docs"},"range":{"start":{"line":2,"character":0},"end":{"line":2,"character":5}}}`))
+		`{"contents":{"kind":"markdown","value":"**alpha** docs"},"range":{"start":{"line":2,"character":0},"end":{"line":2,"character":5}}}`,
+	))
 	if err != nil {
 		t.Fatalf("parseHoverResult valid: %v", err)
 	}

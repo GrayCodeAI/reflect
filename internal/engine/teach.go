@@ -1,17 +1,5 @@
 package engine
 
-import (
-	"fmt"
-
-	"github.com/GrayCodeAI/reflect/internal/ui/icons"
-)
-
-// TeachConfig controls explanation depth.
-type TeachConfig struct {
-	Enabled bool
-	Depth   int // 1=what, 2=why, 3=how (default: 2)
-}
-
 // TeachPromptAugment returns a system prompt addition that instructs the agent
 // to explain its reasoning at the given depth level.
 func TeachPromptAugment(depth int) string {
@@ -24,12 +12,4 @@ func TeachPromptAugment(depth int) string {
 	default: // depth 2 is the default
 		return "Before each action, explain what you're doing and why (2-3 sentences)."
 	}
-}
-
-// FormatTeachingMoment wraps agent output with teaching context.
-func FormatTeachingMoment(action, reasoning string) string {
-	if reasoning == "" {
-		return action
-	}
-	return fmt.Sprintf(icons.Brain()+" %s\n\n%s", reasoning, action)
 }

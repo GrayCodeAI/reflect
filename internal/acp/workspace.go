@@ -138,6 +138,9 @@ func (as *acpSession) persist() error {
 		return nil
 	}
 	as.record.SpentUSD = as.sess.SpentUSD()
+	usage := as.sess.CostValue().Snapshot()
+	as.record.PromptTokens, as.record.CompletionTokens = usage.PromptTokens, usage.CompletionTokens
+	as.record.CacheReadTokens, as.record.CacheWriteTokens = usage.CacheReadTokens, usage.CacheWriteTokens
 	as.record.WorkMode = string(as.sess.WorkMode())
 	as.record.Model = as.sess.Model()
 	as.record.Provider = as.sess.Provider()
@@ -181,6 +184,8 @@ func (s *Server) handleSetWorkspace(msg rpcMessage) {
 		return
 	}
 	next.RestoreSpendUSD(as.sess.SpentUSD())
+	prevUsage := as.sess.CostValue().Snapshot()
+	next.RestoreTokenCounts(prevUsage.PromptTokens, prevUsage.CompletionTokens, prevUsage.CacheReadTokens, prevUsage.CacheWriteTokens)
 	record := *as.record
 	updated := s.bindSession(p.SessionID, next, &record)
 	updated.lock = as.lock

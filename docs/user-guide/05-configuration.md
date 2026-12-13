@@ -139,17 +139,19 @@ see below):
 
 ```json
 {
-  "mcp_servers": {
-    "github": {
+  "mcp_servers": [
+    {
+      "name": "github",
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-github"],
       "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_xxx" }
     },
-    "postgres": {
+    {
+      "name": "postgres",
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-postgres", "postgresql://..."]
     }
-  }
+  ]
 }
 ```
 

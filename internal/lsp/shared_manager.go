@@ -13,11 +13,13 @@ import (
 // Why sharing is the fix: registry construction is per-session (the
 // daemon builds a fresh registry per request) and every activation used
 // to call NewManagerFromProject, spawning a reaper goroutine/ticker
-// that nothing ever stopped (Close has no production lifecycle to hook
-// into — registries are discarded per session). Sharing at this layer
+// that nothing ever stopped (registries are discarded per session, so
+// no per-session Close lifecycle exists). Sharing at this layer
 // keeps registries independent while the manager underneath is built
-// once. LSPManager is a mutex-guarded pool with deduplicated client
-// initialization, already safe for concurrent Execute calls.
+// once, and the cache owns the one shutdown lifecycle:
+// CloseSharedManagers, called by the daemon on Stop. LSPManager is a
+// mutex-guarded pool with deduplicated client initialization, already
+// safe for concurrent Execute calls.
 var sharedManagers = struct {
 	sync.Mutex
 	byDir map[string]*LSPManager
@@ -59,6 +61,30 @@ func SharedManagerFromProject(projectDir string) *LSPManager {
 	m := NewManagerFromProject(key)
 	sharedManagers.byDir[key] = m
 	return m
+}
+
+// CloseSharedManagers closes every process-wide shared LSPManager and
+// clears the cache, so a long-lived host (the daemon) can stop reaper
+// goroutines and language-server children on shutdown instead of
+// leaking them into its next incarnation. It snapshots the cache under
+// the lock and closes outside it (LSPManager.Close is idempotent).
+// Idempotent: a second call finds an empty cache. Managers already
+// handed to live registries stay closed (their Execute calls fail with
+// ErrManagerClosed); the next SharedManagerFromProject call builds a
+// fresh manager.
+func CloseSharedManagers() error {
+	sharedManagers.Lock()
+	managers := sharedManagers.byDir
+	sharedManagers.byDir = make(map[string]*LSPManager)
+	sharedManagers.Unlock()
+
+	var firstErr error
+	for _, m := range managers {
+		if err := m.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 func sharedManagerKey(dir string) string {

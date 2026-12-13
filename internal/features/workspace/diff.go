@@ -2,16 +2,11 @@ package workspace
 
 import "strings"
 
-// GitOutputFunc is the narrow git boundary used by DiffReport.
+// GitOutputFunc is the narrow git boundary used by diff helpers.
 type GitOutputFunc func(args ...string) (string, error)
 
-// DiffReport returns the current working-tree diff, falling back to the index
-// when there are no unstaged changes. An empty report means no changes exist.
-func DiffReport() (string, error) {
-	return DiffReportWith(GitOutput)
-}
-
-// DiffReportWith makes diff selection and truncation independently testable.
+// DiffReportWith returns the current working-tree diff, falling back to the
+// index when there are no unstaged changes. An empty report means no changes exist.
 func DiffReportWith(git GitOutputFunc) (string, error) {
 	if git == nil {
 		return "", errGitRunnerRequired{}

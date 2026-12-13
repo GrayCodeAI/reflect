@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/GrayCodeAI/reflect/internal/env"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // EnvVar represents a single environment variable with metadata.
@@ -309,14 +310,14 @@ func maskValue(value string) string {
 		return "***"
 	}
 	if len(value) <= 8 {
-		return value[:2] + "***" + value[len(value)-2:]
+		return truncateToUTF8Boundary(value, 2) + "***" + toolsafety.TruncateTailToUTF8Boundary(value, 2)
 	}
 	// Show prefix (up to 6 chars) and last 2 chars
 	prefixLen := 6
 	if prefixLen > len(value)/3 {
 		prefixLen = len(value) / 3
 	}
-	return value[:prefixLen] + "***..." + "***" + value[len(value)-2:]
+	return truncateToUTF8Boundary(value, prefixLen) + "***..." + "***" + toolsafety.TruncateTailToUTF8Boundary(value, 2)
 }
 
 // formatMeta returns the metadata annotation string for display.

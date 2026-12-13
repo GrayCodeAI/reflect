@@ -532,15 +532,19 @@ func (pe *PermissionEngine) classifierDecision(ctx context.Context, tc ToolCallI
 	// classifier alone can never approve them. Do not spend a model call.
 	if dangerous && !pe.classifierDangerousAllowed(tc.Name, summary) {
 		audit("deny", "", 0, ReasonClassifierDangerousBlocked)
-		return Decision{Outcome: DecisionDeny, Reason: ReasonClassifierDangerousBlocked,
-			Message: "denied: dangerous pattern requires explicit classifier_auto_allow_dangerous config; classifier cannot approve it alone"}, true
+		return Decision{
+			Outcome: DecisionDeny, Reason: ReasonClassifierDangerousBlocked,
+			Message: "denied: dangerous pattern requires explicit classifier_auto_allow_dangerous config; classifier cannot approve it alone",
+		}, true
 	}
 	// Loop guard: stop asking the classifier after repeated denials.
 	if pe.classifierGuard.isTripped() {
 		audit("loop_guard", "", 0, ReasonClassifierLoopGuard)
 		if unattended {
-			return Decision{Outcome: DecisionDeny, Reason: ReasonClassifierLoopGuard,
-				Message: "denied: classifier loop guard tripped after repeated denials; start a new session to reset"}, true
+			return Decision{
+				Outcome: DecisionDeny, Reason: ReasonClassifierLoopGuard,
+				Message: "denied: classifier loop guard tripped after repeated denials; start a new session to reset",
+			}, true
 		}
 		return Decision{}, false // surface to the user prompt
 	}
@@ -548,8 +552,10 @@ func (pe *PermissionEngine) classifierDecision(ctx context.Context, tc ToolCallI
 	if seam == nil {
 		audit("unavailable", "", 0, ReasonClassifierUnavailable)
 		if unattended {
-			return Decision{Outcome: DecisionDeny, Reason: ReasonClassifierUnavailable,
-				Message: "denied: classifier auto-approve is unavailable in an unattended context (fail-closed)"}, true
+			return Decision{
+				Outcome: DecisionDeny, Reason: ReasonClassifierUnavailable,
+				Message: "denied: classifier auto-approve is unavailable in an unattended context (fail-closed)",
+			}, true
 		}
 		return Decision{}, false // degrade to the human prompt
 	}
@@ -573,15 +579,19 @@ func (pe *PermissionEngine) classifierDecision(ctx context.Context, tc ToolCallI
 	case <-cctx.Done():
 		audit("timeout", "", time.Since(start), ReasonClassifierUnavailable)
 		pe.classifierGuard.recordDenial()
-		return Decision{Outcome: DecisionDeny, Reason: ReasonClassifierUnavailable,
-			Message: "denied: classifier timed out or was cancelled (fail-closed)"}, true
+		return Decision{
+			Outcome: DecisionDeny, Reason: ReasonClassifierUnavailable,
+			Message: "denied: classifier timed out or was cancelled (fail-closed)",
+		}, true
 	case out := <-ch:
 		latency := time.Since(start)
 		if out.err != nil {
 			audit("error", out.resp.ModelID, latency, ReasonClassifierUnavailable)
 			pe.classifierGuard.recordDenial()
-			return Decision{Outcome: DecisionDeny, Reason: ReasonClassifierUnavailable,
-				Message: "denied: classifier error (fail-closed): " + truncateRunes(out.err.Error(), 200)}, true
+			return Decision{
+				Outcome: DecisionDeny, Reason: ReasonClassifierUnavailable,
+				Message: "denied: classifier error (fail-closed): " + truncateRunes(out.err.Error(), 200),
+			}, true
 		}
 		switch out.resp.Verdict {
 		case VerdictApprove:
@@ -603,8 +613,10 @@ func (pe *PermissionEngine) classifierDecision(ctx context.Context, tc ToolCallI
 		default:
 			audit("unknown", out.resp.ModelID, latency, ReasonClassifierUnavailable)
 			pe.classifierGuard.recordDenial()
-			return Decision{Outcome: DecisionDeny, Reason: ReasonClassifierUnavailable,
-				Message: "denied: classifier returned an unparseable verdict (fail-closed)"}, true
+			return Decision{
+				Outcome: DecisionDeny, Reason: ReasonClassifierUnavailable,
+				Message: "denied: classifier returned an unparseable verdict (fail-closed)",
+			}, true
 		}
 	}
 }

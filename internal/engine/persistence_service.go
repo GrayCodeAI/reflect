@@ -63,7 +63,6 @@ type PersistenceService struct {
 	estTokensMsgCount    int
 	estTokensLastLen     int
 	checkpointMgr        *session.CheckpointManager
-	onCompaction         OnCompaction
 }
 
 // NewPersistenceService constructs an empty PersistenceService.
@@ -571,12 +570,6 @@ func (s *PersistenceService) LastPromptTokens() int {
 	return s.lastPromptTokens
 }
 
-func (s *PersistenceService) LastCompletionTokens() int {
-	s.stateMu.RLock()
-	defer s.stateMu.RUnlock()
-	return s.lastCompletionTokens
-}
-
 func (s *PersistenceService) SetTokenUsage(prompt, completion int) {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
@@ -610,16 +603,4 @@ func (s *PersistenceService) SetCheckpointManager(cm *session.CheckpointManager)
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	s.checkpointMgr = cm
-}
-
-func (s *PersistenceService) OnCompaction() OnCompaction {
-	s.stateMu.RLock()
-	defer s.stateMu.RUnlock()
-	return s.onCompaction
-}
-
-func (s *PersistenceService) SetOnCompaction(fn OnCompaction) {
-	s.stateMu.Lock()
-	s.onCompaction = fn
-	s.stateMu.Unlock()
 }

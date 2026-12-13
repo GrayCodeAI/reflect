@@ -25,11 +25,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	ctxrepomap "github.com/GrayCodeAI/reflect/internal/context/repomap"
 	"github.com/GrayCodeAI/reflect/internal/mention"
 	"github.com/GrayCodeAI/reflect/internal/tool"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 const (
@@ -306,11 +306,7 @@ func capMentionContent(content string) (string, bool) {
 		truncated = true
 	}
 	if len(content) > maxMentionBytes {
-		cut := content[:maxMentionBytes]
-		for len(cut) > 0 && !utf8.ValidString(cut) {
-			cut = cut[:len(cut)-1]
-		}
-		content = cut
+		content = toolsafety.TruncateToUTF8Boundary(content, maxMentionBytes)
 		truncated = true
 	}
 	return content, truncated

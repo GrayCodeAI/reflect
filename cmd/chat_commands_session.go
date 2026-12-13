@@ -20,9 +20,12 @@ type sessionSaveResultMsg struct {
 }
 
 func (m *chatModel) sessionSnapshot() sessionfeature.Snapshot {
+	usage := m.session.CostValue().Snapshot()
 	return sessionfeature.Snapshot{
 		ID: m.sessionID, Model: m.session.Model(), Provider: m.session.Provider(),
 		WorkMode: string(m.session.WorkMode()), SpentUSD: m.session.SpentUSD(),
+		PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens,
+		CacheReadTokens: usage.CacheReadTokens, CacheWriteTokens: usage.CacheWriteTokens,
 		Messages: m.session.RawMessages(), Events: m.session.JournalWire(), Created: time.Now(), Arc: m.session.Arc(),
 	}
 }

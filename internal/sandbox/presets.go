@@ -93,12 +93,6 @@ func ParsePreset(raw string) (Preset, error) {
 	return "", unavailable("unknown sandbox preset %q (want read-only, workspace-write, full)", raw)
 }
 
-// ValidPreset reports whether p is a known preset token.
-func ValidPreset(p Preset) bool {
-	_, ok := parsePresetToken(string(p))
-	return ok
-}
-
 // WiderPreset returns the preset one step wider than p:
 // read-only -> workspace-write -> full. Full has no wider step.
 func WiderPreset(p Preset) (Preset, bool) {

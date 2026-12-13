@@ -80,14 +80,3 @@ func (r *Registry) OnToolFailure(name string, priority int, fn ToolHookFn) {
 	}
 	r.Register(toolHook(name, EventPostToolFailure, priority, fn))
 }
-
-// OnBeforeTool registers fn for EventPreTool on the global registry.
-func OnBeforeTool(name string, priority int, fn ToolHookFn) { global.OnBeforeTool(name, priority, fn) }
-
-// OnAfterTool registers fn for EventPostTool on the global registry.
-func OnAfterTool(name string, priority int, fn ToolHookFn) { global.OnAfterTool(name, priority, fn) }
-
-// OnToolFailure registers fn for EventPostToolFailure on the global registry.
-func OnToolFailure(name string, priority int, fn ToolHookFn) {
-	global.OnToolFailure(name, priority, fn)
-}

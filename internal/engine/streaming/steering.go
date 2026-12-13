@@ -53,16 +53,6 @@ type SteeringMessage struct {
 	Mode QueueMode `json:"mode,omitempty"`
 }
 
-// SteerMessage builds a mid-run steering message.
-func SteerMessage(content string) SteeringMessage {
-	return SteeringMessage{Content: content, Mode: QueueSteer}
-}
-
-// FollowUpMessage builds a message to deliver after the current run ends.
-func FollowUpMessage(content string) SteeringMessage {
-	return SteeringMessage{Content: content, Mode: QueueFollowUp}
-}
-
 // NewSteeringQueue creates a new SteeringQueue with an initialized notify channel.
 func NewSteeringQueue() *SteeringQueue {
 	return &SteeringQueue{

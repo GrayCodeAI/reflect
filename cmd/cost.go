@@ -3,13 +3,11 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
-	"github.com/GrayCodeAI/reflect/internal/engine/cost"
 	analytics "github.com/GrayCodeAI/reflect/internal/observability"
-	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/usage"
 	"github.com/spf13/cobra"
 )
@@ -18,10 +16,11 @@ var costCmd = &cobra.Command{
 	Use:   "cost",
 	Short: "[Experimental] Analyze and optimize LLM API spend",
 	Long: `cost provides analysis and optimization recommendations for LLM API
-usage. It reads the per-generation cost ledger the engine appends to on
-every model completion (cost.jsonl in the state directory) and reports
+usage. It reads the per-generation usage ledger the engine appends to on
+every model completion (usage.jsonl in the state directory) and reports
 spend breakdowns by model and task type, waste detection, and model
-routing suggestions.
+routing suggestions. Completed generations are treated as kept spend;
+--session matches the session id recorded on each ledger entry.
 
 Subcommands:
   analyze   Run a full cost optimization analysis
@@ -65,10 +64,14 @@ func parseCostSince(s string) (int64, error) {
 	}
 }
 
-// loadCostEntries reads the generation cost ledger and applies the --session
-// and --since filters. A missing ledger is empty history, not an error.
+// loadCostEntries reads the live per-generation usage ledger (the one
+// recordStreamUsage appends to on every completion) and applies the
+// --session and --since filters. A missing ledger is empty history, not an
+// error. Records map onto analytics.CostEntry: the ledger has no
+// per-generation duration (left zero; Analyze does not use it) and no
+// kept/abandoned flag (completed generations count as kept).
 func loadCostEntries() ([]analytics.CostEntry, error) {
-	entries, err := cost.LoadCostHistory()
+	records, err := readUsageLedger()
 	if err != nil {
 		return nil, fmt.Errorf("cost: read ledger: %w", err)
 	}
@@ -76,15 +79,24 @@ func loadCostEntries() ([]analytics.CostEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]analytics.CostEntry, 0, len(entries))
-	for _, e := range entries {
-		if costSession != "" && e.SessionID != costSession {
+	out := make([]analytics.CostEntry, 0, len(records))
+	for _, r := range records {
+		if costSession != "" && r.SessionID != costSession {
 			continue
 		}
-		if sinceMS > 0 && e.Timestamp.UnixMilli() < sinceMS {
+		if sinceMS > 0 && r.CreatedAtMS < sinceMS {
 			continue
 		}
-		out = append(out, e)
+		out = append(out, analytics.CostEntry{
+			SessionID:    r.SessionID,
+			Model:        r.Model,
+			TaskType:     r.TaskType,
+			InputTokens:  r.InputTokens,
+			OutputTokens: r.OutputTokens,
+			CostUSD:      r.TotalCost,
+			Kept:         true,
+			Timestamp:    time.UnixMilli(r.CreatedAtMS),
+		})
 	}
 	return out, nil
 }
@@ -104,7 +116,7 @@ func costScopeLabel() string {
 // printCostEmptyState explains an empty ledger instead of failing.
 func printCostEmptyState(cmd *cobra.Command) {
 	cmd.Println(auditTint("No cost data recorded yet.", textMuted))
-	cmd.Println(auditTint("The engine appends one entry per generation to "+filepath.Join(storage.StateDir(), "cost.jsonl")+".", textMuted))
+	cmd.Println(auditTint("The engine appends one entry per generation to "+usage.LedgerPath()+".", textMuted))
 }
 
 // sortedModelSpend orders a by-model report by total cost, most expensive

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/safewrite"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // Handover represents a session transfer between models, machines, or team members.
@@ -158,7 +159,7 @@ func ExtractGoal(messages []Message) string {
 				if idx := strings.LastIndex(goal[:200], ". "); idx > 0 {
 					goal = goal[:idx+1]
 				} else {
-					goal = truncateUTF8(goal, 200)
+					goal = toolsafety.TruncateToUTF8Boundary(goal, 200)
 				}
 			}
 			return strings.TrimSpace(goal)
@@ -199,7 +200,7 @@ func ExtractDecisions(messages []Message) []string {
 					// Clean up the decision text
 					decision := strings.TrimPrefix(line, "- ")
 					decision = strings.TrimPrefix(decision, "* ")
-					decision = truncateUTF8(decision, 150)
+					decision = toolsafety.TruncateToUTF8Boundary(decision, 150)
 					decisions = append(decisions, decision)
 					break
 				}
@@ -252,7 +253,7 @@ func ExtractPendingTasks(messages []Message) []string {
 				if strings.Contains(lower, strings.ToLower(marker)) {
 					task := strings.TrimPrefix(line, "- ")
 					task = strings.TrimPrefix(task, "* ")
-					task = truncateUTF8(task, 150)
+					task = toolsafety.TruncateToUTF8Boundary(task, 150)
 					pending = append(pending, task)
 					break
 				}
@@ -307,7 +308,7 @@ func extractProgress(messages []Message) string {
 				if strings.Contains(lower, marker) {
 					item := strings.TrimPrefix(line, "- ")
 					item = strings.TrimPrefix(item, "* ")
-					item = truncateUTF8(item, 150)
+					item = toolsafety.TruncateToUTF8Boundary(item, 150)
 					items = append(items, fmt.Sprintf("- %s", item))
 					break
 				}

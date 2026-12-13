@@ -115,9 +115,10 @@ Installed skills live in user or project scope:
 - User-scoped: `~/.reflect/skills/`
 - Project-scoped: Reflect's project state directory under `skills/`
 
-`reflect skills search` and `reflect skills trending` read a community index;
-there is no published index at this time, so treat those subcommands as
-unavailable and install directly from a repository you trust.
+`reflect skills search` and `reflect skills trending` read the published index
+from [GrayCodeAI/graycode-skills](https://github.com/GrayCodeAI/graycode-skills)
+(`registry-latest` release). You can also install skills directly from any
+public GitHub repository you trust.
 
 A `SKILL.md` manifest:
 
@@ -173,8 +174,11 @@ directories. Show what loaded with `/hooks` in the TUI. See
 
 ## 5. MCP integration
 
-MCP servers are configured as an array in `settings.json` (global
-`~/.reflect/settings.json`, project `.reflect/settings.json`):
+MCP servers are configured as an array in the global `~/.reflect/settings.json`
+only. A project `.reflect/settings.json` cannot register MCP servers:
+`projectSafeSettings` strips `mcp_servers` unconditionally, so folder trust
+never enables settings-file servers (projects ship MCP through plugins
+instead):
 
 ```json
 {
@@ -196,9 +200,13 @@ MCP servers are configured as an array in `settings.json` (global
 ```
 
 Fields are `name`, `command`, `args`, `type` (`stdio`, `sse`, `http`,
-`websocket`), `url`, `headers`, and `client_id`. There is no `enabled` or `env`
-field; stdio servers inherit Reflect's environment. Project servers load only
-after the folder is trusted. Tools are exposed as `mcp__<server>__<tool>`.
+`websocket`), `url`, `headers`, `client_id`, `env`, `include_tools`,
+`exclude_tools`, `timeout_seconds`, and `approval_category`. There is no
+`enabled` field. A stdio server does not inherit Reflect's full environment:
+the child receives allowlisted parent variables plus its `env` entries
+(`{env:VAR}` references expand only for trusted global settings), so
+exported credentials alone do not reach it. Tools are exposed as
+`mcp__<server>__<tool>`.
 
 The `reflect mcp` command only covers Reflect acting as an MCP server for
 another client:

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestGenerate_ProducesPrompt(t *testing.T) {
@@ -442,5 +443,16 @@ func TestPlanJSON_RoundTrip(t *testing.T) {
 	}
 	if len(decoded.Tasks) != 1 {
 		t.Errorf("expected 1 task after round-trip, got %d", len(decoded.Tasks))
+	}
+}
+
+// The 100-byte filename cut must not tear a multi-byte rune.
+func TestSanitizeFilenameAstralCutStaysValidUTF8(t *testing.T) {
+	got := sanitizeFilename(strings.Repeat("a", 99) + "\U0001F680" + strings.Repeat("b", 20))
+	if !utf8.ValidString(got) {
+		t.Fatalf("sanitized name is not valid UTF-8: %q", got)
+	}
+	if len(got) > 100 {
+		t.Fatalf("sanitized name exceeds 100 bytes: %d", len(got))
 	}
 }

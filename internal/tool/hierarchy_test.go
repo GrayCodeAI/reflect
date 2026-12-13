@@ -847,7 +847,7 @@ func TestCodeSearchHierarchyTriggerDedupAndSkips(t *testing.T) {
 	if !strings.Contains(out, "not available") || strings.Contains(out, "GO-RULE-MARKER") {
 		t.Fatalf("unavailable CodeSearch must not trigger: %q", out)
 	}
-	var errFn = func(context.Context, string, int) ([]CodeSearchResult, error) {
+	errFn := func(context.Context, string, int) ([]CodeSearchResult, error) {
 		return nil, errors.New("code search boom")
 	}
 	tcB.CodeSearchFn = errFn

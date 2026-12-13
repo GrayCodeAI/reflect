@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func newTestDashboard() *Dashboard {
@@ -528,5 +529,16 @@ func TestMultipleSessionsSameDay(t *testing.T) {
 	}
 	if d.DailyStats[0].Sessions != 5 {
 		t.Errorf("expected 5 sessions in day stat, got %d", d.DailyStats[0].Sessions)
+	}
+}
+
+// The width cuts in the layout helpers must not tear a multi-byte rune.
+func TestDashboardPadCenterAstralCutStaysValidUTF8(t *testing.T) {
+	s := strings.Repeat("a", 9) + "\U0001F680" + strings.Repeat("b", 20)
+	if got := padRight(s, 10); !utf8.ValidString(got) {
+		t.Fatalf("padRight result is not valid UTF-8: %q", got)
+	}
+	if got := centerText(s, 10); !utf8.ValidString(got) {
+		t.Fatalf("centerText result is not valid UTF-8: %q", got)
 	}
 }

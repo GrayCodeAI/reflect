@@ -75,7 +75,7 @@ were real (none already-done, none skipped).
 Verified missing: the handler printed only `Current head: <id>`.
 `cmd/chat_subcommand_branches.go` now renders every leaf from
 `ConversationGraph.Leaves()` with `BranchSummary()`, marks the active
-leaf (`ActiveLeaf()`) with ` *`, names it on an `Active leaf:` line, and
+leaf (`ActiveLeaf()`) with a leading-space `*` suffix, names it on an `Active leaf:` line, and
 keeps the `Current head:` line. No-graph and empty-graph messages are
 unchanged. Tests: `TestBranchesCommand*` in
 `cmd/chat_subcommand_branches_test.go` (registration, 2-leaf render with

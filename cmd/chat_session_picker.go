@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
@@ -14,6 +13,7 @@ import (
 	sessionfeature "github.com/GrayCodeAI/reflect/internal/features/session"
 	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/sessionquery"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // sessionPickerFTSSearch returns the IDs of sessions whose indexed message
@@ -224,11 +224,7 @@ func formatSessionEntry(e session.Entry, query string, maxWidth int) string {
 	if e.CWD != "" {
 		cwdStr = shortenHomePath(e.CWD)
 		if len(cwdStr) > 20 {
-			tail := cwdStr[len(cwdStr)-17:]
-			for len(tail) > 0 && !utf8.ValidString(tail) {
-				tail = tail[1:]
-			}
-			cwdStr = "..." + tail
+			cwdStr = "..." + toolsafety.TruncateTailToUTF8Boundary(cwdStr, 17)
 		}
 		cwdStr = "[" + cwdStr + "]"
 	}

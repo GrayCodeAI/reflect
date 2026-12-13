@@ -61,7 +61,8 @@ reflect path
 
 ### Deployment-Aware Routing
 
-For deployment-aware routing, set in `.reflect/settings.json`:
+For deployment-aware routing, set in the global `~/.reflect/settings.json`
+(the project `.reflect/settings.json` copy is stripped on load):
 
 ```json
 {

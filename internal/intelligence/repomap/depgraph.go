@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // DepGraph represents a directed dependency graph of packages/modules.
@@ -216,7 +218,7 @@ func (dg *DepGraph) RenderASCII(maxWidth int) string {
 	var truncated strings.Builder
 	for _, line := range strings.Split(result, "\n") {
 		if len(line) > maxWidth {
-			line = line[:maxWidth]
+			line = toolsafety.TruncateToUTF8Boundary(line, maxWidth)
 		}
 		truncated.WriteString(line + "\n")
 	}

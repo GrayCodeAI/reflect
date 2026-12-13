@@ -23,6 +23,7 @@ func (secretOutputTool) Description() string { return "test secret read" }
 func (secretOutputTool) Parameters() map[string]interface{} {
 	return map[string]interface{}{"type": "object", "properties": map[string]interface{}{"id": map[string]interface{}{"type": "integer"}}}
 }
+
 func (secretOutputTool) Execute(_ context.Context, _ json.RawMessage) (string, error) {
 	return "leaked " + secretTokenFixture(), nil
 }

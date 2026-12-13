@@ -191,8 +191,7 @@ The memory system SHALL implement the following feedback loops:
 1. Extract successful patterns → FewShotStore
 2. Learn user corrections → AdaptivePrompt
 3. Distill skills → SkillDistiller
-4. Capture trajectory → TrajectoryDistiller
-5. Store memories → Harrier
+4. Store memories → Harrier
 
 **Session Start Loop:**
 1. Inject learned guidelines

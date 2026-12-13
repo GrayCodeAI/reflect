@@ -3,7 +3,9 @@ package session
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
@@ -126,5 +128,34 @@ func TestLifeboatFutureVersionRejected(t *testing.T) {
 	_, err := LoadLifeboat(id)
 	if err == nil {
 		t.Fatal("expected version error")
+	}
+}
+
+// The 280-byte active-task cut and the 200-byte trimLine cuts must not
+// tear a multi-byte rune straddling them (persisted lifeboat JSON).
+func TestLifeboatBuildAstralCutStaysValidUTF8(t *testing.T) {
+	rocket := "\U0001F680"
+	// 279 bytes in, the 280-byte cut lands inside the astral rune.
+	prompt := strings.Repeat("a", 279) + rocket + strings.Repeat("b", 50)
+	// "Decision: " is 10 bytes; 189 more puts the rune at bytes 199-202,
+	// so the 200-byte trimLine cut lands inside it.
+	decision := "Decision: " + strings.Repeat("a", 189) + rocket + strings.Repeat("b", 50)
+	question := strings.Repeat("q", 199) + rocket + "?"
+	msgs := []types.RelayMessage{
+		{Role: "user", Content: prompt},
+		{Role: "assistant", Content: decision + "\n" + question},
+	}
+	state := BuildLifeboat("sid-astral", msgs)
+	if !utf8.ValidString(state.ActiveTask) {
+		t.Fatalf("active task is not valid UTF-8: %q", state.ActiveTask)
+	}
+	if len(state.RecentDecisions) == 0 || !utf8.ValidString(state.RecentDecisions[0]) {
+		t.Fatalf("decision is not valid UTF-8: %q", state.RecentDecisions)
+	}
+	if len(state.OpenQuestions) == 0 || !utf8.ValidString(state.OpenQuestions[0]) {
+		t.Fatalf("question is not valid UTF-8: %q", state.OpenQuestions)
+	}
+	if got := trimLine(strings.Repeat("a", 9)+rocket+strings.Repeat("b", 20), 10); !utf8.ValidString(got) {
+		t.Fatalf("trimLine result is not valid UTF-8: %q", got)
 	}
 }

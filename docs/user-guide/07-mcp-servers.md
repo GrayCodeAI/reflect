@@ -11,10 +11,12 @@ details.
 
 ## Configuration
 
-MCP servers are configured under the `mcp_servers` key in `settings.json`:
-
-- Global: `~/.reflect/settings.json`
-- Project: `.reflect/settings.json`
+MCP servers are configured under the `mcp_servers` key in the global
+`~/.reflect/settings.json` only. A project `.reflect/settings.json` cannot
+register MCP servers: project settings are stripped to a repository-safe
+subset on load, and `mcp_servers` is removed unconditionally (folder trust
+does not restore it — see [Project-Scoped Servers](#project-scoped-servers)
+below).
 
 `mcp_servers` is an **array** of server objects:
 
@@ -42,13 +44,32 @@ MCP servers are configured under the `mcp_servers` key in `settings.json`:
 | `url` | string | remote only | Server URL for `sse`, `http`, or `websocket` |
 | `headers` | object | No | HTTP headers for remote transports |
 | `client_id` | string | No | Pre-registered OAuth client id |
+| `env` | object | No | Explicit environment for a stdio server (see below) |
+| `include_tools` | string[] | No | Keep only matching tools (remote name, wire name, or legacy alias) |
+| `exclude_tools` | string[] | No | Drop matching tools after inclusion |
+| `timeout_seconds` | integer | No | Per-call timeout for this server (0 = default) |
+| `approval_category` | string | No | Permission category override: `untrusted` (default), `read-only`, `destructive`, `network`, `execute`, `filesystem`, or `other` (never auto-approves) |
 
-There is no `enabled` or `env` field on a server entry. A stdio server inherits
-Reflect's process environment, so export credentials before starting Reflect:
+There is no `enabled` field on a server entry. A stdio server does **not**
+inherit Reflect's full process environment: the child receives only
+allowlisted parent variables (such as `PATH` and `HOME`) plus the entries
+declared in `env`, so exporting a credential before starting Reflect is not
+enough to pass it through. Declare credentials in `env` instead. Values may
+use `{env:VAR}` references, which are expanded from Reflect's own
+environment at load; this expansion is only performed for trusted (global)
+settings:
 
-```bash
-export GITHUB_PERSONAL_ACCESS_TOKEN=...
-reflect
+```json
+{
+  "mcp_servers": [
+    {
+      "name": "github",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "{env:GITHUB_PERSONAL_ACCESS_TOKEN}" }
+    }
+  ]
+}
 ```
 
 ### stdio Transport (Local Process)
@@ -92,19 +113,16 @@ registration when the server advertises it.
 
 ## Project-Scoped Servers
 
-Put the same `mcp_servers` array in `.reflect/settings.json`:
+A project `.reflect/settings.json` cannot register MCP servers. Project
+settings are reduced to a repository-safe subset on load
+(`projectSafeSettings` in `internal/config/settings.go`), and `mcp_servers`
+is stripped unconditionally — trusting the folder does not restore it, so a
+cloned repository cannot start servers on your machine via settings. Configure
+servers in the global `~/.reflect/settings.json` instead.
 
-```text
-my-project/
-  .reflect/
-    settings.json
-  src/
-  ...
-```
-
-Project settings are merged over global settings when Reflect starts in that
-directory. Project-scoped servers only load when the folder is trusted; see
-[Folder Trust](05-configuration.md#folder-trust).
+Projects can still ship MCP servers through a [plugin](09-plugins.md):
+plugin-supplied servers go through the separate, consent-gated plugin
+mechanism (and plugin servers with `env` overrides are skipped fail-closed).
 
 ---
 

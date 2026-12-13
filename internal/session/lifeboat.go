@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
@@ -81,7 +82,7 @@ func BuildLifeboat(sessionID string, messages []types.RelayMessage) LifeboatStat
 			continue
 		}
 		if len(t) > 280 {
-			t = t[:280] + "…"
+			t = toolsafety.TruncateToUTF8Boundary(t, 280) + "…"
 		}
 		state.ActiveTask = t
 	}
@@ -138,7 +139,7 @@ func trimLine(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return toolsafety.TruncateToUTF8Boundary(s, n) + "…"
 }
 
 // LifeboatPath returns the on-disk location of sessionID's lifeboat.

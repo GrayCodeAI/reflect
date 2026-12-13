@@ -43,7 +43,8 @@ func seedQuotaHistoryLines(n int) string {
 		}
 		lines = append(lines, fmt.Sprintf(
 			`{"scope":"project","key":"/repo/a","bucket_start":%d,"tokens":%d,"cost_usd":0.75,"requests":%d,"alerts_fired":%s}`,
-			bucket, 100*(i+1), i+1, alerts))
+			bucket, 100*(i+1), i+1, alerts,
+		))
 	}
 	return strings.Join(lines, "\n") + "\n"
 }

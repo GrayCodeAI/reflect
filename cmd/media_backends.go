@@ -27,7 +27,7 @@ const (
 	envMediaAPIKey  = "REFLECT_MEDIA_API_KEY"
 	envMediaBaseURL = "REFLECT_MEDIA_BASE_URL"
 	envMediaModel   = "REFLECT_MEDIA_MODEL"
-	envSTTAPIKey    = "REFLECT_STT_API_KEY"
+	envSTTAPIKey    = "REFLECT_STT_API_KEY" // #nosec G101 -- env-var name, not a credential value
 	envSTTBaseURL   = "REFLECT_STT_BASE_URL"
 	envSTTModel     = "REFLECT_STT_MODEL"
 )

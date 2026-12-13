@@ -71,14 +71,57 @@ func TestCost_AddForModel_WhitespaceModel(t *testing.T) {
 	}
 }
 
-func TestCost_AddCacheTokens(t *testing.T) {
+func TestCost_RecordCacheTokensCountersOnly(t *testing.T) {
 	c := &Cost{Model: "gpt-4"}
-	c.AddCacheTokens(1000, 500)
-	if c.CacheReadTokens != 1000 {
-		t.Errorf("CacheReadTokens = %d, want 1000", c.CacheReadTokens)
+	c.Add(1000, 500)
+	before := c.Total()
+	c.RecordCacheTokens(800, 100)
+	if c.CacheReadTokens != 800 {
+		t.Errorf("CacheReadTokens = %d, want 800", c.CacheReadTokens)
 	}
-	if c.CacheWriteTokens != 500 {
-		t.Errorf("CacheWriteTokens = %d, want 500", c.CacheWriteTokens)
+	if c.CacheWriteTokens != 100 {
+		t.Errorf("CacheWriteTokens = %d, want 100", c.CacheWriteTokens)
+	}
+	// Relay PromptTokens already includes cache tokens, so recording the
+	// cache split must not charge again.
+	if got := c.Total(); got != before {
+		t.Errorf("RecordCacheTokens changed total: before %v, after %v", before, got)
+	}
+	snap := c.Snapshot()
+	if snap.CacheReadTokens != 800 || snap.CacheWriteTokens != 100 {
+		t.Errorf("snapshot cache = %d/%d, want 800/100", snap.CacheReadTokens, snap.CacheWriteTokens)
+	}
+	if !strings.Contains(c.Summary(), "Cache: 800 read / 100 write") {
+		t.Errorf("Summary should contain cache info, got %q", c.Summary())
+	}
+}
+
+func TestCost_RecordThinkingTokensCountersOnly(t *testing.T) {
+	c := &Cost{Model: "gpt-4"}
+	c.Add(100, 50)
+	before := c.Total()
+	c.RecordThinkingTokens(40)
+	c.RecordThinkingTokens(-5)
+	if c.ThinkingTokens != 40 {
+		t.Errorf("ThinkingTokens = %d, want 40 (negative ignored)", c.ThinkingTokens)
+	}
+	if got := c.Total(); got != before {
+		t.Errorf("RecordThinkingTokens changed total: before %v, after %v", before, got)
+	}
+	if got := c.Snapshot().ThinkingTokens; got != 40 {
+		t.Errorf("snapshot ThinkingTokens = %d, want 40", got)
+	}
+	if !strings.Contains(c.Summary(), "Thinking: 40") {
+		t.Errorf("Summary should contain thinking info, got %q", c.Summary())
+	}
+}
+
+func TestCost_RecordCacheTokensIgnoresNegatives(t *testing.T) {
+	c := &Cost{}
+	c.RecordCacheTokens(-10, 5)
+	c.RecordCacheTokens(7, -1)
+	if c.CacheReadTokens != 7 || c.CacheWriteTokens != 5 {
+		t.Errorf("cache = %d/%d, want 7/5 (negatives ignored)", c.CacheReadTokens, c.CacheWriteTokens)
 	}
 }
 

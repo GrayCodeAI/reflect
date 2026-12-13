@@ -111,6 +111,7 @@ func prepareSession(sess *engine.Session) (string, *session.Session, error) {
 		}
 	}
 	sess.RestoreSpendUSD(saved.SpentUSD)
+	sess.RestoreTokenCounts(saved.PromptTokens, saved.CompletionTokens, saved.CacheReadTokens, saved.CacheWriteTokens)
 	if forkSessionFlag {
 		if sessionIDFlag != "" {
 			if err := session.ValidateID(sessionIDFlag); err != nil {

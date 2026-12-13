@@ -3,13 +3,12 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	analytics "github.com/GrayCodeAI/reflect/internal/observability"
+	"github.com/GrayCodeAI/reflect/internal/usage"
 )
 
 // withCostStateDir points REFLECT_STATE_DIR at a fresh temp dir so cost
@@ -32,44 +31,32 @@ func withCostFlags(t *testing.T) {
 	})
 }
 
-// costFixture is one cost.jsonl line per entry, with a stable shape.
+// costFixture is one usage-ledger generation seeded through the real
+// writer (usage.Append), the same append recordStreamUsage performs.
 type costFixture struct {
 	SessionID string
 	Model     string
 	TaskType  string
 	CostUSD   float64
 	Age       time.Duration
-	Kept      bool
 }
 
-func writeCostFixture(t *testing.T, dir string, entries []costFixture) {
+func writeCostFixture(t *testing.T, entries []costFixture) {
 	t.Helper()
-	var b strings.Builder
 	for _, e := range entries {
-		b.WriteString(`{"session_id":"` + e.SessionID +
-			`","model":"` + e.Model +
-			`","task_type":"` + e.TaskType +
-			`","input_tokens":100,"output_tokens":10,"cost_usd":` +
-			jsonNumber(e.CostUSD) +
-			`,"duration":1000000000,"kept":` + jsonBool(e.Kept) +
-			`,"timestamp":"` + time.Now().Add(-e.Age).UTC().Format(time.RFC3339) + `"}` + "\n")
+		err := usage.Append(usage.Record{
+			CreatedAtMS:  time.Now().Add(-e.Age).UnixMilli(),
+			SessionID:    e.SessionID,
+			Model:        e.Model,
+			TaskType:     e.TaskType,
+			InputTokens:  100,
+			OutputTokens: 10,
+			TotalCost:    e.CostUSD,
+		})
+		if err != nil {
+			t.Fatalf("append cost fixture: %v", err)
+		}
 	}
-	path := filepath.Join(dir, "cost.jsonl")
-	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
-		t.Fatalf("write cost fixture: %v", err)
-	}
-}
-
-func jsonNumber(f float64) string {
-	raw, _ := json.Marshal(f)
-	return string(raw)
-}
-
-func jsonBool(b bool) string {
-	if b {
-		return "true"
-	}
-	return "false"
 }
 
 func TestCostAnalyze_JSON_Empty(t *testing.T) {
@@ -139,16 +126,22 @@ func TestCostAnalyze_Text_Empty(t *testing.T) {
 	if !strings.Contains(out, "No cost data recorded yet") {
 		t.Errorf("expected empty-state notice, got: %q", out)
 	}
+	if !strings.Contains(out, "usage.jsonl") {
+		t.Errorf("empty state should point at the usage ledger, got: %q", out)
+	}
+	if strings.Contains(out, "cost.jsonl") {
+		t.Errorf("empty state still points at the dead cost.jsonl ledger: %q", out)
+	}
 }
 
 func TestCostAnalyze_ReportsLedgerTotals(t *testing.T) {
-	dir := withCostStateDir(t)
+	withCostStateDir(t)
 	withCostFlags(t)
 	costAnalyzeJSON = false
-	writeCostFixture(t, dir, []costFixture{
-		{SessionID: "ses-1", Model: "gpt-4o", TaskType: "code", CostUSD: 0.01, Age: 2 * time.Hour, Kept: true},
-		{SessionID: "ses-2", Model: "claude-3-5", TaskType: "chat", CostUSD: 0.02, Age: 2 * time.Hour, Kept: true},
-		{SessionID: "ses-1", Model: "old-model", TaskType: "code", CostUSD: 9.0, Age: 72 * time.Hour, Kept: true},
+	writeCostFixture(t, []costFixture{
+		{SessionID: "ses-1", Model: "gpt-4o", TaskType: "code", CostUSD: 0.01, Age: 2 * time.Hour},
+		{SessionID: "ses-2", Model: "claude-3-5", TaskType: "chat", CostUSD: 0.02, Age: 2 * time.Hour},
+		{SessionID: "ses-1", Model: "old-model", TaskType: "code", CostUSD: 9.0, Age: 72 * time.Hour},
 	})
 
 	var buf bytes.Buffer
@@ -173,12 +166,12 @@ func TestCostAnalyze_ReportsLedgerTotals(t *testing.T) {
 }
 
 func TestCostAnalyze_SessionFilter(t *testing.T) {
-	dir := withCostStateDir(t)
+	withCostStateDir(t)
 	withCostFlags(t)
 	costSession = "ses-2"
-	writeCostFixture(t, dir, []costFixture{
-		{SessionID: "ses-1", Model: "gpt-4o", TaskType: "code", CostUSD: 0.01, Age: time.Hour, Kept: true},
-		{SessionID: "ses-2", Model: "claude-3-5", TaskType: "chat", CostUSD: 0.02, Age: time.Hour, Kept: true},
+	writeCostFixture(t, []costFixture{
+		{SessionID: "ses-1", Model: "gpt-4o", TaskType: "code", CostUSD: 0.01, Age: time.Hour},
+		{SessionID: "ses-2", Model: "claude-3-5", TaskType: "chat", CostUSD: 0.02, Age: time.Hour},
 	})
 
 	var buf bytes.Buffer
@@ -200,12 +193,12 @@ func TestCostAnalyze_SessionFilter(t *testing.T) {
 }
 
 func TestCostAnalyze_SinceFilter(t *testing.T) {
-	dir := withCostStateDir(t)
+	withCostStateDir(t)
 	withCostFlags(t)
 	costSince = "24h"
-	writeCostFixture(t, dir, []costFixture{
-		{SessionID: "ses-1", Model: "fresh-model", TaskType: "code", CostUSD: 0.01, Age: 2 * time.Hour, Kept: true},
-		{SessionID: "ses-1", Model: "old-model", TaskType: "code", CostUSD: 9.0, Age: 72 * time.Hour, Kept: true},
+	writeCostFixture(t, []costFixture{
+		{SessionID: "ses-1", Model: "fresh-model", TaskType: "code", CostUSD: 0.01, Age: 2 * time.Hour},
+		{SessionID: "ses-1", Model: "old-model", TaskType: "code", CostUSD: 9.0, Age: 72 * time.Hour},
 	})
 
 	var buf bytes.Buffer
@@ -244,12 +237,12 @@ func TestCostAnalyze_RejectsInvalidSince(t *testing.T) {
 }
 
 func TestCostSummary_ReportsLedgerTotals(t *testing.T) {
-	dir := withCostStateDir(t)
+	withCostStateDir(t)
 	withCostFlags(t)
 	costSummaryJSON = false
-	writeCostFixture(t, dir, []costFixture{
-		{SessionID: "ses-1", Model: "gpt-4o", TaskType: "code", CostUSD: 0.0123, Age: 2 * time.Hour, Kept: true},
-		{SessionID: "ses-1", Model: "claude-3-5", TaskType: "chat", CostUSD: 0.0456, Age: 2 * time.Hour, Kept: true},
+	writeCostFixture(t, []costFixture{
+		{SessionID: "ses-1", Model: "gpt-4o", TaskType: "code", CostUSD: 0.0123, Age: 2 * time.Hour},
+		{SessionID: "ses-1", Model: "claude-3-5", TaskType: "chat", CostUSD: 0.0456, Age: 2 * time.Hour},
 	})
 
 	var buf bytes.Buffer
@@ -279,13 +272,55 @@ func TestCostSummary_ReportsLedgerTotals(t *testing.T) {
 	}
 }
 
+// TestCostSummary_ReadsLedgerWrittenGeneration is the end-to-end proof the
+// old hand-seeded cost.jsonl fixture masked: a generation written through
+// the live ledger writer (usage.Append, as recordStreamUsage does) shows
+// up as non-empty spend in `reflect cost summary`.
+func TestCostSummary_ReadsLedgerWrittenGeneration(t *testing.T) {
+	withCostStateDir(t)
+	withCostFlags(t)
+	costSummaryJSON = false
+
+	if err := usage.Append(usage.Record{
+		CreatedAtMS:      time.Now().UnixMilli(),
+		SessionID:        "ses-live",
+		Model:            "live/model",
+		Provider:         "live",
+		InputTokens:      1000,
+		OutputTokens:     60,
+		CacheReadTokens:  800,
+		CacheWriteTokens: 100,
+		ReasoningTokens:  50,
+		TotalCost:        0.0025,
+		TaskType:         "code",
+	}); err != nil {
+		t.Fatalf("usage.Append: %v", err)
+	}
+
+	var buf bytes.Buffer
+	costSummaryCmd.SetOut(&buf)
+	costSummaryCmd.SetErr(&buf)
+	if err := costSummaryCmd.RunE(costSummaryCmd, nil); err != nil {
+		t.Fatalf("RunE: %v", err)
+	}
+	out := buf.String()
+	if strings.Contains(out, "No cost data recorded yet") {
+		t.Fatalf("cost summary ignored ledger-written generation:\n%s", out)
+	}
+	for _, want := range []string{"Total spend:      $0.0025", "live/model"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("summary output missing %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestCostAnalyze_JSON_Fixture(t *testing.T) {
-	dir := withCostStateDir(t)
+	withCostStateDir(t)
 	withCostFlags(t)
 	costAnalyzeJSON = true
-	writeCostFixture(t, dir, []costFixture{
-		{SessionID: "ses-1", Model: "gpt-4o", TaskType: "code", CostUSD: 0.01, Age: time.Hour, Kept: true},
-		{SessionID: "ses-2", Model: "claude-3-5", TaskType: "chat", CostUSD: 0.02, Age: time.Hour, Kept: true},
+	writeCostFixture(t, []costFixture{
+		{SessionID: "ses-1", Model: "gpt-4o", TaskType: "code", CostUSD: 0.01, Age: time.Hour},
+		{SessionID: "ses-2", Model: "claude-3-5", TaskType: "chat", CostUSD: 0.02, Age: time.Hour},
 	})
 
 	var buf bytes.Buffer

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/GrayCodeAI/reflect/internal/textutil"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // SearchEngine provides full-text search across reflect sessions/conversations.
@@ -87,7 +87,7 @@ func (se *SearchEngine) IndexSession(sessionID string, messages []Message) error
 	for i, msg := range messages {
 		preview := msg.Content
 		if len(preview) > 100 {
-			preview = truncateUTF8(preview, 100)
+			preview = toolsafety.TruncateToUTF8Boundary(preview, 100)
 		}
 
 		idx.Messages = append(idx.Messages, IndexedMessage{
@@ -401,7 +401,7 @@ func FormatResults(results []FTSResult, showContext int) string {
 		// Content with highlights marked by **
 		content := r.Preview
 		if showContext > 0 && len(content) > showContext {
-			content = truncateUTF8(content, showContext)
+			content = toolsafety.TruncateToUTF8Boundary(content, showContext)
 		}
 
 		highlighted := applyHighlights(content, r.Highlights)
@@ -484,18 +484,4 @@ func tokenize(text string) []string {
 	}
 
 	return terms
-}
-
-// truncateUTF8 shortens s to at most n bytes without splitting a multi-byte
-// rune, so the result is always valid UTF-8 (a naive s[:n] can cut a character
-// in half and produce a garbled trailing byte).
-func truncateUTF8(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	s = s[:n]
-	for len(s) > 0 && !utf8.ValidString(s) {
-		s = s[:len(s)-1]
-	}
-	return s
 }

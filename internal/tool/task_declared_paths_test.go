@@ -18,22 +18,32 @@ func TestTaskDeclaredPathsShapes(t *testing.T) {
 	}{
 		{"none", &Task{}, nil},
 		{"nil metadata", &Task{Metadata: nil}, nil},
-		{"string list", &Task{Metadata: map[string]any{"declared_paths": []string{"internal/api/*.go", "internal/api/handler.go"}}},
-			[]string{"internal/api/*.go", "internal/api/handler.go"}},
-		{"any list (persisted)", &Task{Metadata: map[string]any{"declared_paths": []any{"a/b.go", "c/*.go"}}},
-			[]string{"a/b.go", "c/*.go"}},
-		{"camel alias", &Task{Metadata: map[string]any{"declaredPaths": []any{"x.go"}}},
-			[]string{"x.go"}},
-		{"single string", &Task{Metadata: map[string]any{"declared_paths": "solo.go"}},
-			[]string{"solo.go"}},
+		{
+			"string list", &Task{Metadata: map[string]any{"declared_paths": []string{"internal/api/*.go", "internal/api/handler.go"}}},
+			[]string{"internal/api/*.go", "internal/api/handler.go"},
+		},
+		{
+			"any list (persisted)", &Task{Metadata: map[string]any{"declared_paths": []any{"a/b.go", "c/*.go"}}},
+			[]string{"a/b.go", "c/*.go"},
+		},
+		{
+			"camel alias", &Task{Metadata: map[string]any{"declaredPaths": []any{"x.go"}}},
+			[]string{"x.go"},
+		},
+		{
+			"single string", &Task{Metadata: map[string]any{"declared_paths": "solo.go"}},
+			[]string{"solo.go"},
+		},
 		{"trim dedup both keys", &Task{Metadata: map[string]any{
 			"declared_paths":  []any{" a.go ", "", "a.go"},
 			"declaredPaths":   []string{"b.go", "a.go"},
 			"unrelated":       "ignored.go",
 			"declared_paths2": []string{"nope.go"},
 		}}, []string{"a.go", "b.go"}},
-		{"non-string elems dropped", &Task{Metadata: map[string]any{"declared_paths": []any{42, "ok.go", nil}}},
-			[]string{"ok.go"}},
+		{
+			"non-string elems dropped", &Task{Metadata: map[string]any{"declared_paths": []any{42, "ok.go", nil}}},
+			[]string{"ok.go"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

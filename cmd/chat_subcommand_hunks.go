@@ -77,7 +77,8 @@ func (a *autoShipSubcommand) Handle(m *chatModel, args []string, text string) (t
 		}
 		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf(
 			"Auto-ship: %s\nWhen on, each successful turn commits your pre-existing dirty files first (separate commit), then agent files with a Reflect-Session trailer.\nManual ship is always available via /commit.",
-			state)})
+			state,
+		)})
 	case "on", "enable", "true", "1":
 		m.session.SetShipAutoCommit(true)
 		_ = persistShipAutoCommitSetting("true")

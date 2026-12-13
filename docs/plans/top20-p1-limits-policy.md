@@ -1,7 +1,7 @@
 # P1-11: UsageLimits + local policy ceiling (G17/G21/G44)
 
 Status: Implemented (tests pass — see Verification)
-Source: Pydantic usage limits (https://pydantic.dev/docs/ai/usage-limits), Copilot org-policy shape (https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent/customize-the-agent-environment); report `reports/Top harness features for Reflect.md` P1-11, audit `research_notes/Top harness features for Reflect/reflect_audit.md` §10/§12
+Source: Pydantic usage limits (<https://pydantic.dev/docs/ai/usage-limits>), Copilot org-policy shape (<https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent/customize-the-agent-environment>); report `reports/Top harness features for Reflect.md` P1-11, audit `research_notes/Top harness features for Reflect/reflect_audit.md` §10/§12
 Existing: per-session `MaxBudgetUSD` only (`internal/config/settings.go:44`, enforced `internal/engine/stream.go:760-761`); governance fail-open until a policy loads (`internal/governance/governance.go:120`); `AutonomousBudget` (`internal/engine/autonomous_budget.go`) tracked turns/tokens/time/continuations but was not wired into the stream loop; `lifecycle.LimitTracker` enforced per-request tool/file/bash caps with shipped defaults; rolling hourly/daily/session windows lived in `internal/token.UsageTracker`.
 Decision: Adopt-host (G17+G21+G44). Host-enforced `UsageLimits` checked per step in the engine loop, tracking reused from the extended `AutonomousBudget`; cumulative per-project/per-agent quotas are local persisted counters with 80%/100% alerts; governance fails closed only when a policy file is present but unloadable (absent file = documented no-ceiling, preserving the unmanaged default).
 

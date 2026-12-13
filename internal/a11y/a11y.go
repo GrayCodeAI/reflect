@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
 // ErrNotSmaller reports that compression produced no reduction; per the
@@ -265,7 +267,7 @@ func rankMatches(nodes []Node, byID map[string]*Node, root, query string) []stri
 func oneLine(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if len(s) > 120 {
-		s = s[:120] + "…"
+		s = toolsafety.TruncateToUTF8Boundary(s, 120) + "…"
 	}
 	return s
 }

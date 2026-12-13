@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
 
@@ -124,7 +125,7 @@ func renderText(c Completion) string {
 	if c.Body != "" {
 		body := c.Body
 		if len(body) > 800 {
-			body = body[:800] + "…"
+			body = toolsafety.TruncateToUTF8Boundary(body, 800) + "…"
 		}
 		out += "\n\n" + body
 	}

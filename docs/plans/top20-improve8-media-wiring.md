@@ -142,8 +142,8 @@ Unchanged honesty: relay v1.0.0 `engine/media.go` exposes only
 **No Relay facade for desktop control exists in v1.0.0 — evidence:**
 
 ```text
-$ grep -rn Computer .../relay@v1.0.0/engine/          → (no hits)
-$ grep -rn Computer .../relay@v1.0.0 --include='*.go' → (no hits)
+grep -rn Computer .../relay@v1.0.0/engine/          → (no hits)
+grep -rn Computer .../relay@v1.0.0 --include='*.go' → (no hits)
 ```
 
 So the `tool.SetComputerBackend` seam and its honesty text

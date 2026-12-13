@@ -53,17 +53,25 @@ type Session struct {
 	dbRevision          string
 	generationRevision  string
 	generationChunksDir string
-	ID                  string             `json:"id"`
-	ParentSessionID     string             `json:"parent_session_id,omitempty"`
-	DelegationDepth     int                `json:"delegation_depth,omitempty"`
-	Model               string             `json:"model"`
-	Provider            string             `json:"provider"`
-	Agent               string             `json:"agent,omitempty"`
-	WorkMode            string             `json:"work_mode,omitempty"`
-	SpentUSD            float64            `json:"spent_usd,omitempty"`
-	RemoteWorkspace     *WorkspaceIdentity `json:"remote_workspace,omitempty"`
-	CWD                 string             `json:"cwd,omitempty"`
-	Name                string             `json:"name,omitempty"`
+	ID                  string  `json:"id"`
+	ParentSessionID     string  `json:"parent_session_id,omitempty"`
+	DelegationDepth     int     `json:"delegation_depth,omitempty"`
+	Model               string  `json:"model"`
+	Provider            string  `json:"provider"`
+	Agent               string  `json:"agent,omitempty"`
+	WorkMode            string  `json:"work_mode,omitempty"`
+	SpentUSD            float64 `json:"spent_usd,omitempty"`
+	// Token splits persisted beside SpentUSD (additive, omitempty) so
+	// `reflect eval export --session` can emit ATIF prompt/completion/
+	// cache splits. Sessions written before these fields existed load
+	// with zeros, which export renders as unknown (null) splits.
+	PromptTokens     int                `json:"prompt_tokens,omitempty"`
+	CompletionTokens int                `json:"completion_tokens,omitempty"`
+	CacheReadTokens  int                `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens int                `json:"cache_write_tokens,omitempty"`
+	RemoteWorkspace  *WorkspaceIdentity `json:"remote_workspace,omitempty"`
+	CWD              string             `json:"cwd,omitempty"`
+	Name             string             `json:"name,omitempty"`
 	// BranchSummary is a deterministic one-line summary recorded when this
 	// session was forked/cloned from a parent (G10). Additive and
 	// omitempty: sessions written before it existed load with it empty.
@@ -206,6 +214,18 @@ func writeJSONLSession(s *Session, dir string, compress bool) error {
 	}
 	if s.SpentUSD > 0 {
 		meta["spent_usd"] = s.SpentUSD
+	}
+	if s.PromptTokens > 0 {
+		meta["prompt_tokens"] = s.PromptTokens
+	}
+	if s.CompletionTokens > 0 {
+		meta["completion_tokens"] = s.CompletionTokens
+	}
+	if s.CacheReadTokens > 0 {
+		meta["cache_read_tokens"] = s.CacheReadTokens
+	}
+	if s.CacheWriteTokens > 0 {
+		meta["cache_write_tokens"] = s.CacheWriteTokens
 	}
 	if s.WorkMode != "" {
 		meta["work_mode"] = s.WorkMode
@@ -495,6 +515,7 @@ func RecoverFromWAL(sessionID string) (*Session, error) {
 	}
 	s.WorkMode = asString(meta["work_mode"])
 	s.SpentUSD, _ = meta["spent_usd"].(float64)
+	s.PromptTokens, s.CompletionTokens, s.CacheReadTokens, s.CacheWriteTokens = readTokenSplits(meta)
 	if p := asString(meta["parent_session_id"]); p != "" {
 		s.ParentSessionID = p
 	} else if p := asString(meta["parent_session"]); p != "" {
@@ -782,6 +803,7 @@ func readJSONL(r io.Reader, id string, validate bool) (*Session, error) {
 		}
 		s.WorkMode = asString(meta["work_mode"])
 		s.SpentUSD, _ = meta["spent_usd"].(float64)
+		s.PromptTokens, s.CompletionTokens, s.CacheReadTokens, s.CacheWriteTokens = readTokenSplits(meta)
 		s.Name = asString(meta["name"])
 		if p := asString(meta["parent_session_id"]); p != "" {
 			s.ParentSessionID = p
@@ -805,6 +827,31 @@ func readJSONL(r io.Reader, id string, validate bool) (*Session, error) {
 		return nil, ErrNotFound
 	}
 	return &s, nil
+}
+
+// readTokenSplits extracts the persisted token counters from session
+// meta (additive keys beside spent_usd). Older sessions without the
+// keys read as zero.
+func readTokenSplits(meta map[string]any) (prompt, completion, cacheRead, cacheWrite int) {
+	return metaTokenCount(meta, "prompt_tokens"),
+		metaTokenCount(meta, "completion_tokens"),
+		metaTokenCount(meta, "cache_read_tokens"),
+		metaTokenCount(meta, "cache_write_tokens")
+}
+
+// metaTokenCount reads one integer counter from JSON-decoded meta
+// (numbers decode as float64; tolerate int spellings from hand-written
+// fixtures, mirroring the delegation_depth handling in the loaders).
+func metaTokenCount(meta map[string]any, key string) int {
+	switch v := meta[key].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case int64:
+		return int(v)
+	}
+	return 0
 }
 
 // asString safely extracts a string value from a JSON-decoded map.

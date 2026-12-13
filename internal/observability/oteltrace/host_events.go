@@ -189,8 +189,10 @@ func ToolStartedEvent(toolName, toolCallID string, _ map[string]any) HostEvent {
 
 // ToolEndedEvent builds a tool.end event from categorical status only.
 func ToolEndedEvent(toolName, toolCallID string, d time.Duration, status, errorKind string) HostEvent {
-	return HostEvent{Kind: HostEventToolEnd, ToolName: toolName, ToolCallID: toolCallID,
-		DurationMS: d.Milliseconds(), Status: status, ErrorKind: errorKind}
+	return HostEvent{
+		Kind: HostEventToolEnd, ToolName: toolName, ToolCallID: toolCallID,
+		DurationMS: d.Milliseconds(), Status: status, ErrorKind: errorKind,
+	}
 }
 
 // TurnStartedEvent builds a turn.start (agent-loop iteration) event.
@@ -203,8 +205,10 @@ func TurnStartedEvent(sessionID, provider, model string, messageCount int) HostE
 // costUSD is the turn's accumulated per-request cost delta; zero values are
 // omitted on the wire via the fields' omitempty tags.
 func TurnEndedEvent(sessionID string, d time.Duration, promptTokens, completionTokens, cachedTokens int, costUSD float64, status string) HostEvent {
-	return HostEvent{Kind: HostEventTurnEnd, SessionID: sessionID, DurationMS: d.Milliseconds(),
-		PromptTokens: promptTokens, CompletionTokens: completionTokens, CachedTokens: cachedTokens, CostUSD: costUSD, Status: status}
+	return HostEvent{
+		Kind: HostEventTurnEnd, SessionID: sessionID, DurationMS: d.Milliseconds(),
+		PromptTokens: promptTokens, CompletionTokens: completionTokens, CachedTokens: cachedTokens, CostUSD: costUSD, Status: status,
+	}
 }
 
 // ApprovalEvent builds an approval event: decision + tool name only,

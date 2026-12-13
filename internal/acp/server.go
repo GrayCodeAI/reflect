@@ -561,6 +561,7 @@ func (s *Server) handleSessionLoad(msg rpcMessage) {
 		return
 	}
 	sess.RestoreSpendUSD(persisted.SpentUSD)
+	sess.RestoreTokenCounts(persisted.PromptTokens, persisted.CompletionTokens, persisted.CacheReadTokens, persisted.CacheWriteTokens)
 	if persisted.WorkMode != "" {
 		if err := sess.SetWorkMode(engine.WorkMode(persisted.WorkMode)); err != nil {
 			s.writeError(msg.ID, errCodeInvalidParams, "invalid saved work mode: "+err.Error())

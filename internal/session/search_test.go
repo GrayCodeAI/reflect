@@ -636,6 +636,27 @@ func TestIndexSessionPreviewTruncation_Multibyte(t *testing.T) {
 	}
 }
 
+// The 100-byte preview cut must not tear a multi-byte rune (this is the
+// former hand-rolled truncateUTF8 loop, now the toolsafety helper).
+func TestIndexSessionPreviewAstralCutStaysValidUTF8(t *testing.T) {
+	se := NewSearchEngine("/tmp/sessions")
+	content := strings.Repeat("a", 99) + "\U0001F680" + strings.Repeat("b", 50)
+	if err := se.IndexSession("astral", []Message{{Role: "user", Content: content}}); err != nil {
+		t.Fatalf("IndexSession: %v", err)
+	}
+	idx := se.Index["astral"]
+	if idx == nil || len(idx.Messages) != 1 {
+		t.Fatalf("index = %+v", idx)
+	}
+	preview := idx.Messages[0].Preview
+	if !utf8.ValidString(preview) {
+		t.Fatalf("preview is not valid UTF-8: %q", preview)
+	}
+	if len(preview) > 100 {
+		t.Fatalf("preview exceeds 100 bytes: %d", len(preview))
+	}
+}
+
 func TestConcurrentAccess(t *testing.T) {
 	se := NewSearchEngine("/tmp/sessions")
 

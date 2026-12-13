@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestWorktreeSetupHookCreatesMarker(t *testing.T) {
@@ -86,6 +87,34 @@ func TestWorktreeSetupHookAbsentAndSymlinkBlocked(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(wt, "pwned.txt")); !os.IsNotExist(err) {
 		t.Fatal("blocked hook must never execute")
+	}
+}
+
+// The 8192-byte tail cut of stored hook output must not tear a
+// multi-byte rune straddling the window start.
+func TestWorktreeSetupHookTailCutStaysValidUTF8(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup hook is a bash script")
+	}
+	source := t.TempDir()
+	wt := t.TempDir()
+	// 10 a-bytes, a 4-byte astral rune, then 8189 b-bytes (8203 total):
+	// the tail window starts at byte 11, inside the rune.
+	writeFile(t, filepath.Join(wt, ".reflect", "worktree.setup.sh"),
+		"#!/bin/sh\nhead -c 10 /dev/zero | tr '\\0' 'a'\nprintf '\U0001F680'\nhead -c 8189 /dev/zero | tr '\\0' 'b'\n")
+
+	res, err := RunWorktreeSetupHook(context.Background(), source, wt, SetupOptions{})
+	if err != nil {
+		t.Fatalf("hook err: %v", err)
+	}
+	if res.Outcome != SetupRan {
+		t.Fatalf("outcome = %s detail=%s", res.Outcome, res.Detail)
+	}
+	if !utf8.ValidString(res.Output) {
+		t.Fatalf("stored output is not valid UTF-8 (len=%d)", len(res.Output))
+	}
+	if len(res.Output) > 8192 {
+		t.Fatalf("stored output exceeds the tail cap: %d bytes", len(res.Output))
 	}
 }
 

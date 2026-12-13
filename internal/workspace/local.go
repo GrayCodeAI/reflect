@@ -61,12 +61,17 @@ type runningProcess struct {
 }
 
 // cappedBuffer discards beyond cap and records truncation.
+// It is safe for concurrent writes (from os/exec copy goroutines) and reads
+// (from ProcessOutput snapshots).
 type cappedBuffer struct {
+	mu        sync.Mutex
 	buf       bytes.Buffer
 	truncated bool
 }
 
 func (c *cappedBuffer) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.buf.Len() >= maxCaptureBytes {
 		c.truncated = true
 		return len(p), nil
@@ -78,6 +83,18 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 		c.buf.Write(p)
 	}
 	return len(p), nil
+}
+
+func (c *cappedBuffer) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
+}
+
+func (c *cappedBuffer) Truncated() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.truncated
 }
 
 // NewLocalAt builds a LocalWorkspace rooted at root (must be an existing dir).
@@ -296,9 +313,9 @@ func (w *LocalWorkspace) Exec(ctx context.Context, command string, opts ExecOpti
 	runErr := cmd.Run()
 	res := ExecResult{
 		ExitCode:  exitCodeOf(runErr),
-		Stdout:    outBuf.buf.String(),
-		Stderr:    errBuf.buf.String(),
-		Truncated: outBuf.truncated || errBuf.truncated,
+		Stdout:    outBuf.String(),
+		Stderr:    errBuf.String(),
+		Truncated: outBuf.Truncated() || errBuf.Truncated(),
 	}
 	if runErr != nil && res.ExitCode == -1 {
 		// Start/ctx failure (not a plain non-zero exit) surfaces as error
@@ -398,7 +415,7 @@ func (w *LocalWorkspace) ProcessOutput(id string) (ProcessInfo, error) {
 	p.mu.Unlock()
 	return ProcessInfo{
 		ID: p.id, Name: p.name, Command: p.command, Running: running, ExitCode: exit,
-		Stdout: p.out.buf.String(), Stderr: p.errBuf.buf.String(),
+		Stdout: p.out.String(), Stderr: p.errBuf.String(),
 	}, nil
 }
 
