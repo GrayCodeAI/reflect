@@ -120,5 +120,6 @@ func skillApprovalQuestion(req plugin.SkillApprovalRequest) string {
 	}
 	return fmt.Sprintf(
 		"Activate distilled skill %q [%s]? It becomes active for future sessions.\n%s\nAnswer y to approve; anything else denies and quarantines the draft.",
-		req.Name, req.Source, string(preview))
+		req.Name, req.Source, string(preview),
+	)
 }

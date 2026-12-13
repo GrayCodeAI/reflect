@@ -121,7 +121,7 @@ Source: `/tmp/opencode/top20-audit10.md` candidates 1 and 2.
   `summary`, `--json`, `--session`, `--since`, output shapes, empty-state
   wording (path now points at the usage ledger).
 - Delete the dead tracker cluster (grep evidence above): `cost_tracker.go`
-  + its test, `LifecycleService.costTracker` field + `CostTracker()` /
+  and its test, `LifecycleService.costTracker` field + `CostTracker()` /
   `SetCostTracker()`, and the tracker branch in `recordStreamUsage`.
 - Retained, deliberately: `internal/engine/lifecycle SessionLifecycle.
   CostTracker` interface seam — a *different* type (`lifecycle.CostEntry`;

@@ -190,3 +190,33 @@ func TestLocalWorkspaceExecGuard(t *testing.T) {
 		t.Fatalf("guard should allow echo: %v", err)
 	}
 }
+
+func TestLocalWorkspaceProcessOutputConcurrent(t *testing.T) {
+	root := t.TempDir()
+	ws, err := NewLocalAt(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ws.Close() }()
+
+	h, err := ws.Start(context.Background(), "noisy", "for i in 1 2 3 4 5 6 7 8 9 10; do echo out-$i; echo err-$i >&2; done", ExecOptions{})
+	if err != nil {
+		t.Fatalf("start noisy: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		pi, err := ws.ProcessOutput(h.ID)
+		if err != nil {
+			t.Fatalf("process output: %v", err)
+		}
+		if !pi.Running {
+			if !strings.Contains(pi.Stdout, "out-10") || !strings.Contains(pi.Stderr, "err-10") {
+				t.Fatalf("unexpected output: stdout=%q stderr=%q exit=%d", pi.Stdout, pi.Stderr, pi.ExitCode)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("noisy process did not exit in time")
+		}
+	}
+}

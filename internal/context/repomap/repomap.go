@@ -154,16 +154,6 @@ func RepoMapRoots(roots []string, chatFiles []string, budget int) (string, error
 	return g.Render(Options{Budget: budget}), nil
 }
 
-// BuildWithOptions scans opts.Roots (or the single root argument when
-// Roots is empty) and pins opts.ChatFiles.
-func BuildWithOptions(root string, opts Options) (*Graph, error) {
-	roots := opts.Roots
-	if len(roots) == 0 {
-		roots = []string{root}
-	}
-	return BuildRoots(roots, opts.ChatFiles)
-}
-
 // BuildRoots scans every root into one graph and pins chatFiles. With a
 // single root, node paths are root-relative as in Build. With several
 // roots, each path is prefixed with the root's label (its directory base

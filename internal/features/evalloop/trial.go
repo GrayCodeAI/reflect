@@ -222,8 +222,10 @@ func RunTrial(ctx context.Context, client engine.ChatClient, provider, model, pr
 			switch {
 			case serr != nil:
 				t.Status, t.Detail = "error", serr.Error()
-				verifier = VerifierResult{Task: t.Task, Status: "error", Detail: serr.Error(),
-					GradeDuration: t.GradeDuration, ArtifactSHA256: t.ArtifactSHA256, RecordedAt: time.Now().UTC()}
+				verifier = VerifierResult{
+					Task: t.Task, Status: "error", Detail: serr.Error(),
+					GradeDuration: t.GradeDuration, ArtifactSHA256: t.ArtifactSHA256, RecordedAt: time.Now().UTC(),
+				}
 			default:
 				t.Score, t.Gates = score.Score, score.Gates
 				if score.Passed {

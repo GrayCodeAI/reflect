@@ -20,8 +20,10 @@ import (
 
 const startupMCPToolLoadTimeout = 1500 * time.Millisecond
 
-type mcpStdioLoader func(ctx context.Context, name, command string, opts tool.MCPToolOptions, args ...string) ([]tool.Tool, error)
-type mcpRemoteLoader func(ctx context.Context, name, serverType, url string, headers map[string]string, opts tool.MCPToolOptions) ([]tool.Tool, error)
+type (
+	mcpStdioLoader  func(ctx context.Context, name, command string, opts tool.MCPToolOptions, args ...string) ([]tool.Tool, error)
+	mcpRemoteLoader func(ctx context.Context, name, serverType, url string, headers map[string]string, opts tool.MCPToolOptions) ([]tool.Tool, error)
+)
 
 var (
 	defaultRegistryLoadMCPTools       mcpStdioLoader  = tool.LoadMCPToolsWithOptions

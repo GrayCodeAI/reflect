@@ -25,7 +25,7 @@ consumer — safe to append**. Evidence:
 
 - `LS` (`ls.go`): newline listing `path:\n<names>`; no parser in tree.
 - `SmartRead` (`smart_reader.go`, `SmartReaderTool`): `FormatResult` header
-  + content text. The internal `SmartReader.ReadFile` struct result is
+  plus content text. The internal `SmartReader.ReadFile` struct result is
   formatted to text inside `Execute`; nothing parses the formatted string.
 - `CodeSearch` (`code_search.go`): fenced text snippets
   (`path:start-end` + ```` ```lang ```` blocks). The structured

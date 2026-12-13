@@ -92,10 +92,14 @@ func (l UsageLimits) Validate() error {
 		name string
 		v    int
 	}{
-		{"max_steps", l.MaxSteps}, {"max_requests", l.MaxRequests},
-		{"token_budget", l.TokenBudget}, {"max_tool_calls", l.MaxToolCalls},
-		{"max_turns", l.MaxTurns}, {"max_continuations", l.MaxContinuations},
-		{"project_token_quota", l.ProjectTokenQuota}, {"agent_token_quota", l.AgentTokenQuota},
+		{"max_steps", l.MaxSteps},
+		{"max_requests", l.MaxRequests},
+		{"token_budget", l.TokenBudget},
+		{"max_tool_calls", l.MaxToolCalls},
+		{"max_turns", l.MaxTurns},
+		{"max_continuations", l.MaxContinuations},
+		{"project_token_quota", l.ProjectTokenQuota},
+		{"agent_token_quota", l.AgentTokenQuota},
 	} {
 		if f.v < 0 {
 			return fmt.Errorf("usage limits: %s must be >= 0 (0 = unlimited), got %d", f.name, f.v)

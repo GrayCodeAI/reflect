@@ -227,11 +227,13 @@ var crossAgentFileTable = []struct {
 	name   string
 	format string
 }{
-	{"CLAUDE.md", "claude"}, {"CLAUDE.local.md", "claude"},
+	{"CLAUDE.md", "claude"},
+	{"CLAUDE.local.md", "claude"},
 	{"GEMINI.md", "gemini"},
 	{".cursorrules", "cursor"},
 	{".github/copilot-instructions.md", "copilot"},
-	{"crush.md", "crush"}, {"CRUSH.md", "crush"},
+	{"crush.md", "crush"},
+	{"CRUSH.md", "crush"},
 }
 
 // loadCrossAgentInstructionRecords is the loader call both the prompt

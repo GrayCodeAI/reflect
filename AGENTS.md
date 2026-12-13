@@ -115,9 +115,10 @@ Installed skills live in user or project scope:
 - User-scoped: `~/.reflect/skills/`
 - Project-scoped: Reflect's project state directory under `skills/`
 
-`reflect skills search` and `reflect skills trending` read a community index;
-there is no published index at this time, so treat those subcommands as
-unavailable and install directly from a repository you trust.
+`reflect skills search` and `reflect skills trending` read the published index
+from [GrayCodeAI/graycode-skills](https://github.com/GrayCodeAI/graycode-skills)
+(`registry-latest` release). You can also install skills directly from any
+public GitHub repository you trust.
 
 A `SKILL.md` manifest:
 

@@ -119,7 +119,8 @@ func TestHierarchyPerFileCapRuneBoundary(t *testing.T) {
 	content := strings.Repeat("a", MaxHierarchyFileBytes-2) + strings.Repeat(utf8Astral, 4)
 	f, warnings := prepareHierarchyFile(
 		ruleFile{path: "/repo/.reflect/rules/big.md", content: content},
-		"/repo", HierarchyOptions{})
+		"/repo", HierarchyOptions{},
+	)
 	if !f.Truncated {
 		t.Fatalf("expected Truncated, got %+v", f)
 	}

@@ -40,6 +40,7 @@ func (a *approvalsSubcommand) Aliases() []string { return nil }
 func (a *approvalsSubcommand) Description() string {
 	return "list persisted pending approvals; approve/reject by tool-call id, or reject-all"
 }
+
 func (a *approvalsSubcommand) Usage() string {
 	return "/approvals [approve|reject <tool-call-id>|reject-all]"
 }
@@ -133,7 +134,8 @@ func approvalsTargetID(args []string) string {
 
 func approvalsListAfterAction(perms interface {
 	PendingApprovals() ([]safety.PendingApproval, error)
-}) string {
+},
+) string {
 	recs, err := perms.PendingApprovals()
 	if err != nil {
 		return fmt.Sprintf("Pending approvals unavailable: %v", err)

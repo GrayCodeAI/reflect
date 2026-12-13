@@ -28,7 +28,7 @@ instruction total is a separate prompt-behaviour change").
 - **One 32 KiB total** (`maxInstructionTotalSize`, unchanged) now covers all
   startup-loaded instruction *content* for the primary workspace:
   user ZERO.md + project AGENTS/ZERO chain (unscoped, i.e. startup-loaded)
-  + cross-agent files + unscoped `.reflect/rules`.
+  plus cross-agent files + unscoped `.reflect/rules`.
 - **Bytes counted** are the same unit every source already used: included
   content length (`len(Content)`; cross-agent `Injected`), after each
   source's per-file cap and after `@`-expansion/frontmatter handling.

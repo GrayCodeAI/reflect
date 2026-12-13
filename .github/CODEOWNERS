@@ -17,7 +17,8 @@
 
 # Permissions and credential handling (security-sensitive)
 /internal/permissions/ @GrayCodeAI/security-team
-/internal/credentials/ @GrayCodeAI/security-team
+/internal/auth/        @GrayCodeAI/security-team
+/internal/config/credentials_store.go @GrayCodeAI/security-team
 /internal/governance/  @GrayCodeAI/security-team
 
 # CI / release / build tooling

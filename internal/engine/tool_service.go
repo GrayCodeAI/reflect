@@ -204,8 +204,10 @@ func (s *ToolService) hierarchySessionBudgetLocked() int {
 	return s.hierarchyBudgetBytes
 }
 
-var _ tool.HierarchyClaimer = (*ToolService)(nil)
-var _ tool.HierarchyBudgetPeeker = (*ToolService)(nil)
+var (
+	_ tool.HierarchyClaimer      = (*ToolService)(nil)
+	_ tool.HierarchyBudgetPeeker = (*ToolService)(nil)
+)
 
 // semanticIndex returns the cached TF-IDF code-search index, building it from
 // the working directory on first use. It is safe for concurrent callers.

@@ -8,8 +8,27 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/extensionconsent"
 )
 
+func resetExtensionCmdFlags() {
+	extensionsConsentListJSON = false
+	for _, cmdFlag := range []struct {
+		flags interface {
+			Set(name, value string) error
+		}
+		name string
+	}{
+		{extensionsConsentCmd.Flags(), "json"},
+		{extensionsConsentListCmd.Flags(), "json"},
+		{extensionsConsentRevokeCmd.Flags(), "yes"},
+		{extensionsConsentApproveCmd.Flags(), "yes"},
+	} {
+		_ = cmdFlag.flags.Set(cmdFlag.name, "false")
+	}
+}
+
 func runExtensionsCmd(t *testing.T, args ...string) (string, error) {
 	t.Helper()
+	resetExtensionCmdFlags()
+	t.Cleanup(resetExtensionCmdFlags)
 	buf := new(bytes.Buffer)
 	rootCmd.SetOut(buf)
 	rootCmd.SetErr(buf)

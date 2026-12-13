@@ -13,18 +13,11 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/terminal"
 )
 
-// LocalPTYAllowed reports whether host PTYs fit the active settings/environment
-// sandbox. Other shell backends have no native PTY transport. Callers that
-// know the configured sandbox preset must use LocalPTYAllowedForSetting so a
-// preset-only selection (sandbox_preset set, sandbox empty) still denies
-// host PTYs instead of bypassing the requested sandbox.
-func LocalPTYAllowed(setting string) bool {
-	return LocalPTYAllowedForSetting(setting, "")
-}
-
-// LocalPTYAllowedForSetting is LocalPTYAllowed plus the preset setting: any
-// explicit preset (including full) means a sandbox was requested, and any
-// non-off sandbox value (backend, preset name, or mode:preset) denies.
+// LocalPTYAllowedForSetting reports whether host PTYs fit the active
+// settings/environment sandbox plus the preset setting: any explicit preset
+// (including full) means a sandbox was requested, and any non-off sandbox value
+// (backend, preset name, or mode:preset) denies. Other shell backends have no
+// native PTY transport.
 func LocalPTYAllowedForSetting(setting, preset string) bool {
 	if strings.TrimSpace(preset) != "" || strings.TrimSpace(os.Getenv("REFLECT_SANDBOX_PRESET")) != "" {
 		return false

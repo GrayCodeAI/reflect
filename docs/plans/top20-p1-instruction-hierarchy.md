@@ -1,7 +1,7 @@
 # P1-3: Instruction hierarchy completion (G18 step 2)
 
 Status: Implemented on the `main` baseline (8525e51a), pending rebase onto P0-2 before merge. Tests pass on this baseline; see Verification.
-Source: report `reports/Top harness features for Reflect.md` P1-3 (~lines 307-315), matrix row G18; audit `research_notes/Top harness features for Reflect/reflect_audit.md` §5. Concepts only from Claude `paths:` rules + subtree load (https://code.claude.com/docs/en/memory) and Cline per-rule toggles (https://docs.cline.bot/features/cline-rules); no code copied.
+Source: report `reports/Top harness features for Reflect.md` P1-3 (~lines 307-315), matrix row G18; audit `research_notes/Top harness features for Reflect/reflect_audit.md` §5. Concepts only from Claude `paths:` rules + subtree load (<https://code.claude.com/docs/en/memory>) and Cline per-rule toggles (<https://docs.cline.bot/features/cline-rules>); no code copied.
 Existing: single-file first-match AGENTS.md loader, 10 KB cap, ancestor walk to filesystem root (`internal/config/config.go:35-68` on main); `@path` reference expansion bounded by git root/depth 3 (`internal/config/context_refs.go`); cross-agent files (CLAUDE.md/GEMINI.md/.cursorrules/copilot/crush) loaded unconditionally (`config.go:194-210` on main). P0-2 (ancestor merge, ZERO.md) is a prerequisite per the report sequencing table and is being built in parallel on `fix/instruction-loader-truth`.
 Decision: Adopt-host (G18 step 2), additive-only against the P0-2 loader rewrite.
 

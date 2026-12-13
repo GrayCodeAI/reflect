@@ -28,9 +28,11 @@ func (c *commitSubcommand) Aliases() []string { return nil }
 func (c *commitSubcommand) Description() string {
 	return "ship changes: user dirty files first, then agent commit with Reflect-Session trailer"
 }
+
 func (c *commitSubcommand) Usage() string {
 	return "/commit [message...]"
 }
+
 func (c *commitSubcommand) Handle(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
 	tr := shipTrackerForModel(m)
 	if tr == nil || len(tr.AgentFiles()) == 0 {

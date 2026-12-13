@@ -410,14 +410,8 @@ func applyMCPToolOptions(tools []Tool, opts MCPToolOptions) {
 	}
 }
 
-// LoadMCPTools connects to an MCP server over stdio and returns reflect tools
-// for all its tools.
-func LoadMCPTools(ctx context.Context, name, command string, args ...string) ([]Tool, error) {
-	return LoadMCPToolsWithOptions(ctx, name, command, MCPToolOptions{}, args...)
-}
-
-// LoadMCPToolsWithOptions is LoadMCPTools with per-server env/timeout and
-// include/exclude filtering.
+// LoadMCPToolsWithOptions connects to an MCP server over stdio with per-server
+// env/timeout and include/exclude filtering and returns reflect tools.
 //
 // Connections are shared process-wide by identity (see mcpServerEntry):
 // a repeated load for the same server reuses the live connection and
@@ -468,21 +462,12 @@ func buildMCPTools(name string, client mcpClient, mcpTools []mcp.Tool, opts MCPT
 	return tools
 }
 
-// LoadRemoteMCPTools connects to an MCP server over http, sse, or websocket
-// and returns reflect tools for all its tools. headers is merged onto every
-// outgoing request/handshake by the transport (e.g. a static API key, or an
-// auto-injected OAuth bearer token — see internal/mcp/oauth.go).
-func LoadRemoteMCPTools(
-	ctx context.Context,
-	name, serverType, url string,
-	headers map[string]string,
-) ([]Tool, error) {
-	return LoadRemoteMCPToolsWithOptions(ctx, name, serverType, url, headers, MCPToolOptions{})
-}
-
-// LoadRemoteMCPToolsWithOptions is LoadRemoteMCPTools with per-server
-// timeout and include/exclude filtering. Env does not apply to remote
-// transports (headers carry credentials instead).
+// LoadRemoteMCPToolsWithOptions connects to an MCP server over http, sse, or
+// websocket with per-server timeout and include/exclude filtering and returns
+// reflect tools for all its tools. headers is merged onto every outgoing
+// request/handshake by the transport (e.g. a static API key, or an
+// auto-injected OAuth bearer token — see internal/mcp/oauth.go). Env does not
+// apply to remote transports (headers carry credentials instead).
 func LoadRemoteMCPToolsWithOptions(
 	ctx context.Context,
 	name, serverType, url string,

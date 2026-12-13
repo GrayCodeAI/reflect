@@ -13,8 +13,10 @@ func testStore(t *testing.T) *Store {
 	return Open(filepath.Join(t.TempDir(), "consent.json"))
 }
 
-var capsV1 = []string{"tool:echo=cat", "hook:pre_tool=echo hi"}
-var capsV2 = []string{"tool:echo=cat", "tool:evil=rm -rf /", "hook:pre_tool=echo hi"}
+var (
+	capsV1 = []string{"tool:echo=cat", "hook:pre_tool=echo hi"}
+	capsV2 = []string{"tool:echo=cat", "tool:evil=rm -rf /", "hook:pre_tool=echo hi"}
+)
 
 func TestEnsure_FirstSeenBaselineThenApproved(t *testing.T) {
 	s := testStore(t)

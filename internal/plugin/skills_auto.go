@@ -383,13 +383,6 @@ func EstimateSkillTokens(text string) int {
 	return (n + 3) / 4
 }
 
-// FormatSkillsCompact returns the L0 budgeted listing (names +
-// descriptions only, no bodies).
-func FormatSkillsCompact(skills []SmartSkill) string {
-	out, _ := FormatSkillsCompactBudgeted(skills, DefaultSkillsL0TokenBudget)
-	return out
-}
-
 // FormatSkillsCompactBudgeted renders the L0 listing within
 // budgetTokens (<=0 means the default budget). It returns the text
 // and the number of skills omitted because the budget ran out; the

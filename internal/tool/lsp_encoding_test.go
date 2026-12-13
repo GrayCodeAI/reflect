@@ -327,8 +327,10 @@ func fakeEncodingManagerWithEnv(t *testing.T, declared string, extra map[string]
 // The astral fixture: "alpha" sits after a 𝄞 on its line, at 1-based
 // column 14 in UTF-8 bytes, 12 in UTF-16 units, 11 in runes. It
 // discriminates every encoding mix-up in both directions.
-const fakeEncodingFixture = "package main\n\nx := \"𝄞\"; alpha = 1\nalpha++\n"
-const fakeEncodingRenamed = "package main\n\nx := \"𝄞\"; beta = 1\nbeta++\n"
+const (
+	fakeEncodingFixture = "package main\n\nx := \"𝄞\"; alpha = 1\nalpha++\n"
+	fakeEncodingRenamed = "package main\n\nx := \"𝄞\"; beta = 1\nbeta++\n"
+)
 
 func TestLSPRenameNegotiatedEncodingFakeServer(t *testing.T) {
 	cases := []struct {

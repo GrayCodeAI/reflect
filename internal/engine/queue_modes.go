@@ -2,8 +2,6 @@ package engine
 
 import (
 	"strings"
-
-	"github.com/GrayCodeAI/reflect/internal/engine/streaming"
 )
 
 // Typed in-process input queue contracts (G09).
@@ -100,10 +98,3 @@ func (s *Session) DrainFollowUps() []string {
 	}
 	return out
 }
-
-// Compile-time lane checks: the typed constructors live on the streaming
-// queue and are re-exported through the engine aliases in prompt_queue.go.
-var (
-	_ = streaming.SteerMessage
-	_ = streaming.FollowUpMessage
-)

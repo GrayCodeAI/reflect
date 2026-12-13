@@ -225,6 +225,7 @@ func (r *progRef) program() *tea.Program {
 	defer r.mu.Unlock()
 	return r.p
 }
+
 func (r *progRef) Send(msg tea.Msg) {
 	r.mu.Lock()
 	p := r.p
