@@ -1,12 +1,15 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strconv"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/gitworktree"
 	"github.com/GrayCodeAI/reflect/internal/session"
 )
 
@@ -18,15 +21,25 @@ func listSavedSessions(w http.ResponseWriter) {
 		return
 	}
 	type summary struct {
-		Name      string    `json:"name,omitempty"`
-		ID        string    `json:"id"`
-		Preview   string    `json:"preview,omitempty"`
-		Model     string    `json:"model,omitempty"`
-		UpdatedAt time.Time `json:"updated_at"`
+		Name            string    `json:"name,omitempty"`
+		ID              string    `json:"id"`
+		ParentSessionID string    `json:"parent_session_id,omitempty"`
+		Preview         string    `json:"preview,omitempty"`
+		Model           string    `json:"model,omitempty"`
+		CWD             string    `json:"cwd,omitempty"`
+		UpdatedAt       time.Time `json:"updated_at"`
 	}
 	out := make([]summary, 0, len(entries))
 	for _, entry := range entries {
-		out = append(out, summary{ID: entry.ID, Name: entry.Name, Preview: entry.Preview, Model: entry.Model, UpdatedAt: entry.UpdatedAt})
+		out = append(out, summary{
+			ID:              entry.ID,
+			ParentSessionID: entry.ParentSessionID,
+			Name:            entry.Name,
+			Preview:         entry.Preview,
+			Model:           entry.Model,
+			CWD:             entry.CWD,
+			UpdatedAt:       entry.UpdatedAt,
+		})
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, out)
@@ -63,16 +76,18 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, SessionDetailResponse{
-		ID:           sess.ID,
-		CreatedAt:    sess.CreatedAt,
-		UpdatedAt:    sess.UpdatedAt,
-		Model:        sess.Model,
-		Provider:     sess.Provider,
-		Agent:        sess.Agent,
-		CWD:          sess.CWD,
-		Name:         sess.Name,
-		MessageCount: len(sess.Messages),
-		ToolCalls:    toolCalls,
+		ID:              sess.ID,
+		ParentSessionID: sess.ParentSessionID,
+		BranchSummary:   sess.BranchSummary,
+		CreatedAt:       sess.CreatedAt,
+		UpdatedAt:       sess.UpdatedAt,
+		Model:           sess.Model,
+		Provider:        sess.Provider,
+		Agent:           sess.Agent,
+		CWD:             sess.CWD,
+		Name:            sess.Name,
+		MessageCount:    len(sess.Messages),
+		ToolCalls:       toolCalls,
 	})
 }
 
@@ -217,4 +232,70 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	s.sessions.Delete(id)
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleGetSessionChildren(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" || !validSessionID(id) {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{
+			Error: "invalid session id",
+			Code:  "invalid_id",
+		})
+		return
+	}
+	parent, err := session.Load(id)
+	if err != nil {
+		writeSessionLoadError(w, id, err)
+		return
+	}
+	children, err := collectSessionChildren(r.Context(), id, parent.CWD)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, ErrorResponse{
+			Error: "child session lookup failed",
+			Code:  "children_list_failed",
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, children)
+}
+
+func collectSessionChildren(ctx context.Context, parentID, repoDir string) ([]ChildSessionSummary, error) {
+	entries, err := session.List()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ChildSessionSummary, 0)
+	for _, entry := range entries {
+		if entry.ParentSessionID != parentID {
+			continue
+		}
+		summary := ChildSessionSummary{
+			ID:              entry.ID,
+			ParentSessionID: entry.ParentSessionID,
+			Name:            entry.Name,
+			CWD:             entry.CWD,
+			Model:           entry.Model,
+			UpdatedAt:       entry.UpdatedAt,
+		}
+		if full, loadErr := session.Load(entry.ID); loadErr == nil && full != nil {
+			summary.BranchSummary = full.BranchSummary
+			summary.MessageCount = len(full.Messages)
+			if summary.Name == "" {
+				summary.Name = full.Name
+			}
+			if summary.CWD == "" {
+				summary.CWD = full.CWD
+			}
+		}
+		if summary.CWD != "" {
+			if wtInfo, wtErr := gitworktree.Inspect(ctx, repoDir, summary.CWD, ""); wtErr == nil && wtInfo.Exists {
+				summary.Worktree = &wtInfo
+			}
+		}
+		out = append(out, summary)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].UpdatedAt.Before(out[j].UpdatedAt)
+	})
+	return out, nil
 }

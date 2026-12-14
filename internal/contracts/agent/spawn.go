@@ -53,33 +53,41 @@ const (
 
 // SpawnRequest is the cross-repo contract for spawning a subagent.
 type SpawnRequest struct {
-	Persona        string `json:"persona,omitempty"`
-	Prompt         string `json:"prompt"`
-	Description    string `json:"description,omitempty"`
-	SubagentType   string `json:"subagent_type,omitempty"`
-	CapabilityMode string `json:"capability_mode,omitempty"`
-	Isolation      string `json:"isolation,omitempty"`
-	ResumeFrom     string `json:"resume_from,omitempty"`
-	CWD            string `json:"cwd,omitempty"`
-	Model          string `json:"model,omitempty"`
-	Background     bool   `json:"background,omitempty"`
-	Thoroughness   string `json:"thoroughness,omitempty"`
-	ParentSession  string `json:"parent_session,omitempty"`
+	Persona        string   `json:"persona,omitempty"`
+	Prompt         string   `json:"prompt"`
+	Description    string   `json:"description,omitempty"`
+	SubagentType   string   `json:"subagent_type,omitempty"`
+	CapabilityMode string   `json:"capability_mode,omitempty"`
+	Isolation      string   `json:"isolation,omitempty"`
+	ResumeFrom     string   `json:"resume_from,omitempty"`
+	CWD            string   `json:"cwd,omitempty"`
+	Model          string   `json:"model,omitempty"`
+	Background     bool     `json:"background,omitempty"`
+	Thoroughness   string   `json:"thoroughness,omitempty"`
+	ParentSession  string   `json:"parent_session,omitempty"`
+	Branch         string   `json:"branch,omitempty"`
+	KeepWorktree   *bool    `json:"keep_worktree,omitempty"`
+	PersistSession *bool    `json:"persist_session,omitempty"`
+	Sandbox        string   `json:"sandbox,omitempty"`
+	ContextFiles   []string `json:"context_files,omitempty"`
 }
 
 // SpawnResult is the cross-repo contract returned after spawn completes or is accepted.
 type SpawnResult struct {
-	SubagentID   string `json:"subagent_id,omitempty"`
-	SubagentType string `json:"subagent_type,omitempty"`
-	Status       string `json:"status,omitempty"`
-	Output       string `json:"output,omitempty"`
-	Summary      string `json:"summary,omitempty"`
-	ToolCalls    int    `json:"tool_calls,omitempty"`
-	Turns        int    `json:"turns,omitempty"`
-	DurationMs   int64  `json:"duration_ms,omitempty"`
-	WorktreePath string `json:"worktree_path,omitempty"`
-	Persona      string `json:"persona,omitempty"`
-	Error        string `json:"error,omitempty"`
+	SubagentID     string `json:"subagent_id,omitempty"`
+	ChildSessionID string `json:"child_session_id,omitempty"`
+	SubagentType   string `json:"subagent_type,omitempty"`
+	Status         string `json:"status,omitempty"`
+	Output         string `json:"output,omitempty"`
+	Summary        string `json:"summary,omitempty"`
+	ToolCalls      int    `json:"tool_calls,omitempty"`
+	Turns          int    `json:"turns,omitempty"`
+	DurationMs     int64  `json:"duration_ms,omitempty"`
+	WorktreePath   string `json:"worktree_path,omitempty"`
+	WorktreeBranch string `json:"worktree_branch,omitempty"`
+	WorktreeKept   bool   `json:"worktree_kept,omitempty"`
+	Persona        string `json:"persona,omitempty"`
+	Error          string `json:"error,omitempty"`
 }
 
 // ParseSubagentType normalizes aliases (e.g. "general" → general-purpose).
@@ -154,6 +162,21 @@ func DefaultCapabilityForType(t SubagentType) CapabilityMode {
 	}
 }
 
+// ParseSandboxChoice validates and normalizes an optional subagent sandbox
+// setting ("", "off", "auto", "os", "docker", "bwrap", "seatbelt", "microsandbox").
+func ParseSandboxChoice(s string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "":
+		return "", nil
+	case "off", "none", "false":
+		return "off", nil
+	case "auto", "os", "docker", "bwrap", "seatbelt", "microsandbox":
+		return strings.ToLower(strings.TrimSpace(s)), nil
+	default:
+		return "", fmt.Errorf("agent: unknown sandbox %q (want auto|os|docker|off|bwrap|seatbelt|microsandbox)", s)
+	}
+}
+
 // Normalized is a validated, alias-resolved spawn request.
 type Normalized struct {
 	Persona        string
@@ -168,6 +191,11 @@ type Normalized struct {
 	Background     bool
 	Thoroughness   string
 	ParentSession  string
+	Branch         string
+	KeepWorktree   *bool
+	PersistSession *bool
+	Sandbox        string
+	ContextFiles   []string
 }
 
 // Normalize validates and resolves aliases on r.
@@ -220,6 +248,18 @@ func (r SpawnRequest) Normalize() (Normalized, error) {
 		return Normalized{}, fmt.Errorf("agent: thoroughness is only valid for explore subagents")
 	}
 
+	sbChoice, err := ParseSandboxChoice(r.Sandbox)
+	if err != nil {
+		return Normalized{}, err
+	}
+
+	var ctxFiles []string
+	for _, f := range r.ContextFiles {
+		if t := strings.TrimSpace(f); t != "" {
+			ctxFiles = append(ctxFiles, t)
+		}
+	}
+
 	return Normalized{
 		Persona:        strings.TrimSpace(r.Persona),
 		Prompt:         prompt,
@@ -233,6 +273,11 @@ func (r SpawnRequest) Normalize() (Normalized, error) {
 		Background:     r.Background,
 		Thoroughness:   thorough,
 		ParentSession:  strings.TrimSpace(r.ParentSession),
+		Branch:         strings.TrimSpace(r.Branch),
+		KeepWorktree:   r.KeepWorktree,
+		PersistSession: r.PersistSession,
+		Sandbox:        sbChoice,
+		ContextFiles:   ctxFiles,
 	}, nil
 }
 

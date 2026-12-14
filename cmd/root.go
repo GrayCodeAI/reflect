@@ -314,6 +314,7 @@ func init() {
 	rootCmd.AddCommand(agentCmd)
 	rootCmd.AddCommand(missionCmd)
 	rootCmd.AddCommand(searchCmd)
+	rootCmd.AddCommand(specCmd)
 	rootCmd.AddCommand(snapshotCmd)
 	rootCmd.AddCommand(evalCmd)
 	rootCmd.AddCommand(harnessCmd)
@@ -375,6 +376,7 @@ func groupRootCommands() {
 		"issue":      groupWorkflow,
 		"work":       groupWorkflow,
 		"pr":         groupWorkflow,
+		"spec":       groupWorkflow,
 		"checkpoint": groupWorkflow,
 		"resume":     groupWorkflow,
 		"recover":    groupWorkflow,

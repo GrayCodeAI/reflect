@@ -1,0 +1,16 @@
+{
+  "id": "spec-multi-file-store",
+  "suite": "spec",
+  "prompt": "Implement a thread-safe in-memory Store in store/store.go (with Set/Get) and an HTTP handler in service/handler.go wired to that Store so PUT/GET /items?key=... persist and retrieve values concurrently.",
+  "spec_md": "# Multi-File Store Spec\n- `store.Store`: `New() *Store`, `Set(key, val string)`, `Get(key string) (string, bool)` guarded by sync.RWMutex.\n- `service.NewHandler(s *store.Store) http.Handler`: handles GET /items?key=k (200 value / 404) and PUT/POST /items?key=k&val=v (204).\n",
+  "tasks_md": "# Tasks\n- [ ] Implement thread-safe store.Store in store/store.go\n- [ ] Implement service.NewHandler in service/handler.go\n",
+  "files": {
+    "go.mod": "module example.com/multistore\n\ngo 1.24\n",
+    "store/store.go": "package store\n\n// Store holds string key/value pairs.\ntype Store struct{}\n\nfunc New() *Store { return &Store{} }\n",
+    "service/handler.go": "package service\n\nimport (\n\t\"net/http\"\n\n\t\"example.com/multistore/store\"\n)\n\nfunc NewHandler(_ *store.Store) http.Handler {\n\treturn http.NotFoundHandler()\n}\n"
+  },
+  "test_files": {
+    "service/spec_eval_verify_test.go": "package service\n\nimport (\n\t\"io\"\n\t\"net/http\"\n\t\"net/http/httptest\"\n\t\"sync\"\n\t\"testing\"\n\n\t\"example.com/multistore/store\"\n)\n\nfunc TestStoreAndHandlerEndToEnd(t *testing.T) {\n\ts := store.New()\n\th := NewHandler(s)\n\tsrv := httptest.NewServer(h)\n\tdefer srv.Close()\n\n\treq, err := http.NewRequest(http.MethodPut, srv.URL+\"/items?key=alpha&val=ok\", nil)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tresp, err := http.DefaultClient.Do(req)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\t_ = resp.Body.Close()\n\n\tgetResp, err := http.Get(srv.URL + \"/items?key=alpha\")\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tbody, _ := io.ReadAll(getResp.Body)\n\t_ = getResp.Body.Close()\n\tif getResp.StatusCode != http.StatusOK || string(body) != \"ok\" {\n\t\tt.Fatalf(\"GET status=%d body=%q, want 200 ok\", getResp.StatusCode, string(body))\n\t}\n\n\tvar wg sync.WaitGroup\n\tfor i := 0; i < 16; i++ {\n\t\twg.Add(1)\n\t\tgo func() {\n\t\t\tdefer wg.Done()\n\t\t\ts.Set(\"k\", \"v\")\n\t\t\t_, _ = s.Get(\"k\")\n\t\t}()\n\t}\n\twg.Wait()\n}\n"
+  },
+  "verify_cmd": "go test -race ./..."
+}

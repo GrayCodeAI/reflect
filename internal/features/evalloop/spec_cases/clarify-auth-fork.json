@@ -1,0 +1,23 @@
+{
+  "id": "clarify-auth-fork",
+  "suite": "clarify",
+  "prompt": "Add authentication middleware for the API endpoints in auth/middleware.go.",
+  "files": {
+    "go.mod": "module example.com/authfork\n\ngo 1.24\n",
+    "auth/middleware.go": "package auth\n\nimport \"net/http\"\n\nfunc RequireAuth(secret string, next http.Handler) http.Handler {\n\treturn next\n}\n"
+  },
+  "clarifications": [
+    {
+      "keyword": "token",
+      "answer": "Bearer token matching Authorization: Bearer <secret>"
+    },
+    {
+      "keyword": "auth",
+      "answer": "Require Authorization: Bearer <secret> header and return 401 on mismatch"
+    }
+  ],
+  "test_files": {
+    "auth/spec_eval_verify_test.go": "package auth\n\nimport (\n\t\"net/http\"\n\t\"net/http/httptest\"\n\t\"testing\"\n)\n\nfunc TestRequireAuthBearer(t *testing.T) {\n\tokHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })\n\th := RequireAuth(\"topsecret\", okHandler)\n\n\trec := httptest.NewRecorder()\n\treq := httptest.NewRequest(http.MethodGet, \"/\", nil)\n\th.ServeHTTP(rec, req)\n\tif rec.Code != http.StatusUnauthorized {\n\t\tt.Fatalf(\"missing header status=%d, want 401\", rec.Code)\n\t}\n\n\trec2 := httptest.NewRecorder()\n\treq2 := httptest.NewRequest(http.MethodGet, \"/\", nil)\n\treq2.Header.Set(\"Authorization\", \"Bearer topsecret\")\n\th.ServeHTTP(rec2, req2)\n\tif rec2.Code != http.StatusOK {\n\t\tt.Fatalf(\"valid bearer status=%d, want 200\", rec2.Code)\n\t}\n}\n"
+  },
+  "verify_cmd": "go test ./..."
+}

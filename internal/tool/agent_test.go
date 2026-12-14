@@ -147,3 +147,45 @@ func TestMultiAgentTool_PartialError(t *testing.T) {
 		t.Fatalf("expected both success and error in output: %s", out)
 	}
 }
+
+func TestAgentAndMultiAgent_ChildSessionEnvelope(t *testing.T) {
+	ctx := WithToolContext(context.Background(), &ToolContext{
+		AgentSpawnFn: func(_ context.Context, req agentcontracts.SpawnRequest) (agentcontracts.SpawnResult, error) {
+			return agentcontracts.SpawnResult{
+				SubagentID:     "child-abc",
+				ChildSessionID: "child-abc",
+				Status:         agentcontracts.StatusCompleted,
+				Output:         "done:" + req.Description,
+				WorktreePath:   "/tmp/wt-abc",
+				WorktreeBranch: "feat/char-a",
+				WorktreeKept:   true,
+			}, nil
+		},
+	})
+
+	out, err := AgentTool{}.Execute(ctx, json.RawMessage(`{"prompt":"build char A","description":"Char A","subagent_type":"general-purpose","isolation":"worktree","branch":"feat/char-a"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env struct {
+		Agent          string `json:"agent"`
+		ChildSessionID string `json:"child_session_id"`
+		WorktreePath   string `json:"worktree_path"`
+		WorktreeBranch string `json:"worktree_branch"`
+		WorktreeKept   bool   `json:"worktree_kept"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatalf("unmarshal Agent envelope: %v", err)
+	}
+	if env.ChildSessionID != "child-abc" || env.WorktreePath != "/tmp/wt-abc" || env.WorktreeBranch != "feat/char-a" || !env.WorktreeKept {
+		t.Fatalf("unexpected Agent envelope: %+v", env)
+	}
+
+	multiOut, err := MultiAgentTool{}.Execute(ctx, json.RawMessage(`{"tasks":[{"prompt":"A","description":"Char A","subagent_type":"general-purpose","isolation":"worktree"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(multiOut, `"child_session_id":"child-abc"`) || !strings.Contains(multiOut, `"worktree_branch":"feat/char-a"`) {
+		t.Fatalf("unexpected MultiAgent envelope: %s", multiOut)
+	}
+}

@@ -23,6 +23,7 @@ import (
 
 	agentcontracts "github.com/GrayCodeAI/reflect/internal/contracts/agent"
 	"github.com/GrayCodeAI/reflect/internal/conversationarc"
+	"github.com/GrayCodeAI/reflect/internal/engine/ambiguity"
 	"github.com/GrayCodeAI/reflect/internal/engine/planning"
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
 	"github.com/GrayCodeAI/reflect/internal/hooks"
@@ -116,6 +117,9 @@ type Session struct {
 	// cross-session store (e.g. the chat client's SelfImprover). It is a
 	// callback so the engine stays decoupled from storage; nil disables it.
 	learnFn func(what, why, lesson, category string)
+	// CAPA clarification memory provider and recorder callbacks.
+	clarificationProvider func() []ambiguity.ResolvedPreference
+	clarificationRecorder func(question, answer, decision string)
 	// usageAttrib carries optional per-helper attribution (subagent/mission
 	// identity) stamped onto this session's usage-ledger records; the zero
 	// value means the main interactive session. See usage_attribution.go.
@@ -540,6 +544,8 @@ func (s *Session) subSession(model, systemPrompt string, registry *tool.Registry
 	// cross-session lessons.
 	s.mu.RLock()
 	sub.learnFn = s.learnFn
+	sub.clarificationProvider = s.clarificationProvider
+	sub.clarificationRecorder = s.clarificationRecorder
 	sub.fixedPrompt = s.fixedPrompt
 	sub.childPersona = s.childPersona
 	sub.taskOwner = s.taskOwner

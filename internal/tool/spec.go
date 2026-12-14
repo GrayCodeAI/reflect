@@ -952,13 +952,26 @@ func (ProposalTool) Execute(ctx context.Context, input json.RawMessage) (string,
 	if strings.TrimSpace(p.Proposal) == "" {
 		return "", fmt.Errorf("proposal is required")
 	}
-	slug := slugify(p.Title)
-	if slug == "spec" {
-		slug = slugify(firstLine(p.Proposal))
+	slug := ""
+	if existing, _ := specSlug(ctx); existing != "" && reSpecSlug.MatchString(existing) {
+		// Reuse a spec directory initialized earlier during pre-Proposal
+		// discovery (e.g. SpecInterview or SpecRestart) when proposal.md has
+		// not been written yet so interview/learnings artifacts stay together.
+		if cwd, wdErr := os.Getwd(); wdErr == nil {
+			if _, statErr := os.Stat(filepath.Join(cwd, ".reflect", "specs", existing, "proposal.md")); os.IsNotExist(statErr) {
+				slug = existing
+			}
+		}
 	}
-	slug = fmt.Sprintf("%s-%d", slug, time.Now().Unix())
-	if err := setSpecSlug(ctx, ""); err != nil {
-		return "", err
+	if slug == "" {
+		slug = slugify(p.Title)
+		if slug == "spec" {
+			slug = slugify(firstLine(p.Proposal))
+		}
+		slug = fmt.Sprintf("%s-%d", slug, time.Now().Unix())
+		if err := setSpecSlug(ctx, ""); err != nil {
+			return "", err
+		}
 	}
 	path, err := writeSpecArtifactForSlug(ctx, slug, "proposal.md", p.Proposal)
 	if err != nil {

@@ -30,6 +30,9 @@ type SessionRuntime struct {
 	Config Config
 	// Harness configures service bindings for a profiled trial.
 	Harness *TrialHarness
+	// SetupSession optionally attaches per-trial callbacks (such as ClarifyCodeBench
+	// AskUserQuestion oracles) before the first turn starts.
+	SetupSession func(*engine.Session)
 }
 
 // NewSessionRuntime builds a SessionRuntime.
@@ -94,6 +97,9 @@ func (r *SessionRuntime) Run(ctx context.Context, workDir, prompt string) (Resul
 		}
 	}
 	allowWorkspaceFileTools(sess, registry)
+	if r.SetupSession != nil {
+		r.SetupSession(sess)
+	}
 	if r.Config.MaxTurns != 0 {
 		if err := sess.SetMaxTurns(r.Config.MaxTurns); err != nil {
 			return Result{}, err

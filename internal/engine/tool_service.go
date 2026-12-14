@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/engine/token"
 
+	"github.com/GrayCodeAI/reflect/internal/engine/ambiguity"
 	"github.com/GrayCodeAI/reflect/internal/engine/planning"
 	"github.com/GrayCodeAI/reflect/internal/hooks"
 	"github.com/GrayCodeAI/reflect/internal/hunkreview"
@@ -24,8 +26,10 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/observability/metrics"
 	"github.com/GrayCodeAI/reflect/internal/observability/oteltrace"
 	"github.com/GrayCodeAI/reflect/internal/prompts"
+	"github.com/GrayCodeAI/reflect/internal/sandbox"
 	"github.com/GrayCodeAI/reflect/internal/schedule"
 	"github.com/GrayCodeAI/reflect/internal/securitylog"
+	"github.com/GrayCodeAI/reflect/internal/spec"
 	"github.com/GrayCodeAI/reflect/internal/terminal"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/toolsafety"
@@ -47,6 +51,7 @@ type ToolService struct {
 	executionConfigMu sync.RWMutex
 	terminals         *terminal.Store
 	askUserQuestion   func(context.Context, tool.AskUserInput) (string, error)
+	openBrowser       func(string) error
 	workingDir        string
 	workMode          WorkMode
 	readOnlyBash      bool
@@ -68,7 +73,10 @@ type ToolService struct {
 	pipeline          *tool.Pipeline
 	// guardrails is the named input/tool/output middleware layer (P1-2).
 	// Materialized lazily from the environment; empty = pass-through.
-	guardrails *guardrail.Chain
+	guardrails            *guardrail.Chain
+	clarificationRecordFn func(question, answer, decision string)
+	unresolvedTopics      []string
+	sandboxCfg            *sandbox.Config
 
 	// semanticMu guards semanticIdx, the lazily-built local code-search index.
 	semanticMu  sync.Mutex
@@ -363,6 +371,14 @@ func (s *ToolService) SetAskUserQuestionFn(fn func(context.Context, tool.AskUser
 	s.executionConfigMu.Lock()
 	defer s.executionConfigMu.Unlock()
 	s.askUserQuestion = fn
+}
+
+// SetOpenBrowserFn installs a host callback used by SpecMockup to open a local
+// loopback preview URL in the user's browser. Leave nil in headless/test runs.
+func (s *ToolService) SetOpenBrowserFn(fn func(string) error) {
+	s.executionConfigMu.Lock()
+	defer s.executionConfigMu.Unlock()
+	s.openBrowser = fn
 }
 
 // toolExecutionDeps contains the service-owned collaborators needed for one
@@ -700,7 +716,11 @@ func (s *ToolService) ExecuteAll(ctx context.Context, calls []types.ToolCall, ch
 		}
 	}
 	if report := planning.EstimateBlastRadius(plannedCalls); report.Radius.NeedsConfirmation() && ch != nil {
-		emitEvent(ctx, ch, StreamEvent{Type: "blast_radius", Content: report.Message})
+		msg := report.Message
+		if extra := ambiguity.BlastRadiusFollowup(len(plannedCalls), s.UnresolvedTopics()); extra != "" {
+			msg += "\n" + extra
+		}
+		emitEvent(ctx, ch, StreamEvent{Type: "blast_radius", Content: msg})
 	}
 
 	results := make([]toolExecResult, len(calls))
@@ -926,6 +946,7 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 	}
 	s.executionConfigMu.RLock()
 	askQuestion := s.askUserQuestion
+	openBrowser := s.openBrowser
 	terminals := s.terminals
 	s.executionConfigMu.RUnlock()
 	toolCtx := tool.WithToolContext(ctx, &tool.ToolContext{
@@ -935,12 +956,16 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		AgentSpawnFn:        s.deps.agentSpawn,
 		AskUserFn:           s.deps.askUser,
 		AskUserQuestionFn:   askQuestion,
+		OpenBrowserFn:       openBrowser,
 		HierarchyClaim:      s,
 		AuditLog:            s.ensureFileAuditLog(),
 		AuditToolName:       tc.Name,
 		CommitMessageChatFn: commitChat,
 		SpecSlugGet:         func() string { return s.deps.permissions.SpecSlug() },
 		SpecSlugSet:         func(slug string) { s.deps.permissions.SetSpecSlug(slug) },
+		SpecPhaseGet:        func() (int, int) { return s.deps.permissions.SpecPhaseProgress() },
+		SpecPhaseAdvance:    func() (int, int) { return s.deps.permissions.AdvanceSpecPhase() },
+		SpecRestartStage:    func(newSlug string) { s.deps.permissions.RestartSpec(newSlug) },
 		AllowedDirectories:  s.deps.permissions.AllowedDirs(),
 		BackgroundManager:   s.EnsureBackgroundManager(),
 		ReadOnlyBash:        s.ReadOnlyBash(),
@@ -948,6 +973,8 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		AvailableTools:      available,
 		Registry:            s.registry,
 		AutoCommit:          s.AutoCommit(),
+		ClarificationRecord: s.ClarificationRecordFn(),
+		Sandbox:             s.SandboxConfig(),
 		// P1-4: tool-layer file-mutation hooks feeding the hunk tracker.
 		BeforeFileMutate: func(path string) {
 			if tr := s.HunkTracker(); tr != nil {
@@ -1322,7 +1349,16 @@ func (s *ToolService) CompleteResult(ctx context.Context, result toolExecResult,
 			s.deps.permissions.AdvanceSpecStage(result.tc.Name)
 		case "ApproveImplementation":
 			s.deps.permissions.AdvanceSpecStage(result.tc.Name)
-			output = "Spec approved — switched to implementation. You may now make changes."
+			seeded := s.seedApprovedSpecTasks(s.deps.permissions.SpecSlug())
+			cur, total := s.deps.permissions.SpecPhaseProgress()
+			switch {
+			case total > 0 && seeded > 0:
+				output = fmt.Sprintf("Spec approved — switched to implementation (Phase %d/%d; seeded %d task(s) from tasks.md). Implement and verify one phase at a time, then call SpecAdvancePhase.", cur, total, seeded)
+			case total > 0:
+				output = fmt.Sprintf("Spec approved — switched to implementation (Phase %d/%d). Implement and verify one phase at a time, then call SpecAdvancePhase.", cur, total)
+			default:
+				output = "Spec approved — switched to implementation. Build and verify piece by piece."
+			}
 		}
 	}
 	if s.metrics != nil {
@@ -1413,4 +1449,58 @@ func (s *ToolService) SetTerminalStore(store *terminal.Store) {
 	s.executionConfigMu.Lock()
 	defer s.executionConfigMu.Unlock()
 	s.terminals = store
+}
+
+// seedApprovedSpecTasks bridges unchecked tasks from .reflect/specs/<slug>/tasks.md
+// into the session's TaskStore after ApproveImplementation succeeds, avoiding
+// duplicate subjects if already seeded.
+func (s *ToolService) seedApprovedSpecTasks(slug string) int {
+	if s == nil || slug == "" || s.deps.tasks == nil {
+		return 0
+	}
+	store, err := s.deps.tasks()
+	if err != nil || store == nil {
+		return 0
+	}
+	cwd := s.WorkingDir()
+	if cwd == "" {
+		var wdErr error
+		cwd, wdErr = os.Getwd()
+		if wdErr != nil {
+			return 0
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(cwd, ".reflect", "specs", slug, "tasks.md")) // #nosec G304 -- active spec slug under cwd/.reflect/specs
+	if err != nil {
+		return 0
+	}
+	parsed := spec.ParseTasks(string(data))
+	if len(parsed) == 0 {
+		return 0
+	}
+	existing := make(map[string]bool)
+	for _, t := range store.List() {
+		existing[strings.TrimSpace(t.Subject)] = true
+	}
+	seeded := 0
+	for _, t := range parsed {
+		if t.Completed {
+			continue
+		}
+		subject := strings.TrimSpace(t.Description)
+		if subject == "" || existing[subject] {
+			continue
+		}
+		meta := map[string]any{"spec_slug": slug}
+		if t.Phase != "" {
+			meta["phase"] = t.Phase
+		}
+		if len(t.Files) > 0 {
+			meta["files"] = t.Files
+		}
+		store.Create(subject, fmt.Sprintf("Phase: %s (spec %s)", t.Phase, slug), "Implementing "+subject, meta)
+		existing[subject] = true
+		seeded++
+	}
+	return seeded
 }

@@ -28,6 +28,11 @@ func FormatResultsTable(trials []Trial, commit string) string {
 	}
 	b.WriteString("\nModel/config are pinned per trial in each trial's config.json; ")
 	b.WriteString("trajectory.json is ATIF-v1.8. Scripted smoke trials are not model scores.\n")
+	if len(trials) > 0 {
+		b.WriteByte('\n')
+		b.WriteString(FormatScorecardMarkdown(BuildScorecard(trials, commit)))
+		b.WriteByte('\n')
+	}
 	return b.String()
 }
 

@@ -29,29 +29,33 @@ type AgentTool struct{}
 
 // AgentInput is the typed input for AgentTool.
 type AgentInput struct {
-	Persona         string `json:"persona"`
-	Prompt          string `json:"prompt"`
-	Description     string `json:"description"`
-	SubagentType    string `json:"subagent_type"`
-	CapabilityMode  string `json:"capability_mode"`
-	Isolation       string `json:"isolation"`
-	Thoroughness    string `json:"thoroughness"`
-	CWD             string `json:"cwd"`
-	Model           string `json:"model"`
-	RunInBackground bool   `json:"run_in_background"`
-	AgentID         string `json:"agent_id"`
-	ResumeFrom      string `json:"resume_from"`
-	RetryOf         string `json:"retry_of"`
+	Persona         string   `json:"persona"`
+	Prompt          string   `json:"prompt"`
+	Description     string   `json:"description"`
+	SubagentType    string   `json:"subagent_type"`
+	CapabilityMode  string   `json:"capability_mode"`
+	Isolation       string   `json:"isolation"`
+	Thoroughness    string   `json:"thoroughness"`
+	CWD             string   `json:"cwd"`
+	Model           string   `json:"model"`
+	RunInBackground bool     `json:"run_in_background"`
+	AgentID         string   `json:"agent_id"`
+	ResumeFrom      string   `json:"resume_from"`
+	RetryOf         string   `json:"retry_of"`
+	Branch          string   `json:"branch,omitempty"`
+	KeepWorktree    *bool    `json:"keep_worktree,omitempty"`
+	PersistSession  *bool    `json:"persist_session,omitempty"`
+	Sandbox         string   `json:"sandbox,omitempty"`
+	ContextFiles    []string `json:"context_files,omitempty"`
 }
 
 func (AgentTool) Name() string      { return "Agent" }
 func (AgentTool) RiskLevel() string { return "medium" }
 func (AgentTool) Aliases() []string { return []string{"agent", "Task"} }
 func (AgentTool) Description() string {
-	return "Spawn a sub-agent to handle a complex task independently. " +
-		"Choose subagent_type: explore (read-only research), plan (read-only planning), " +
-		"or general-purpose (full tools). Optional capability_mode, isolation, thoroughness, " +
-		"cwd, model, description, and run_in_background control spawn behavior."
+	return "Spawn an independent child session to handle a cleanly separable slice of work (e.g., implementing one feature/character/module in its own git worktree). " +
+		"Keep task decomposition and architecture in the main thread — do not spawn sub-agents merely to break down a coupled task. " +
+		"Write-capable children with isolation='worktree' preserve their branch and persist as resumable child sessions (/children, /resume, or resume_from)."
 }
 
 // Schema returns the typed input schema. Parameters() delegates to it so the
@@ -71,8 +75,13 @@ func (AgentTool) Schema() ToolSchema {
 			"model":             {Type: "string", Description: "Optional model override for the sub-agent."},
 			"run_in_background": {Type: "boolean", Description: "If true, spawn asynchronously — results are collected when the main turn ends."},
 			"agent_id":          {Type: "string", Description: "ID of a previous sub-agent to query status/result (legacy resume lookup)."},
-			"resume_from":       {Type: "string", Description: "Subagent ID to resume with full transcript (typed spawn)."},
+			"resume_from":       {Type: "string", Description: "Child session ID to resume with full transcript and preserved worktree."},
 			"retry_of":          {Type: "string", Description: "ID of a failed sub-agent to retry. Spawns a new agent with the same request."},
+			"branch":            {Type: "string", Description: "Optional git branch name when isolation='worktree'."},
+			"keep_worktree":     {Type: "boolean", Description: "Keep the git worktree and branch after completion (default: true for write-capable worktree children)."},
+			"persist_session":   {Type: "boolean", Description: "Persist as a durable child session linked via ParentSessionID (default: true)."},
+			"sandbox":           {Type: "string", Enum: []interface{}{"auto", "os", "docker", "off"}, Description: "Sandbox mode for child Bash commands: auto (enables bwrap/seatbelt when available), os (fail-closed), docker, or off."},
+			"context_files":     {Type: "array", Description: "Optional spec/design/mockup/plan file paths to hand off to the child session.", Items: &SchemaProperty{Type: "string"}},
 		},
 		Required: []string{"prompt"},
 	}
@@ -145,6 +154,11 @@ func (AgentTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 		Model:          p.Model,
 		Background:     p.RunInBackground,
 		Thoroughness:   p.Thoroughness,
+		Branch:         p.Branch,
+		KeepWorktree:   p.KeepWorktree,
+		PersistSession: p.PersistSession,
+		Sandbox:        p.Sandbox,
+		ContextFiles:   p.ContextFiles,
 	}
 	if _, err := req.Normalize(); err != nil {
 		return "", err
@@ -163,11 +177,26 @@ func (AgentTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 	if err != nil {
 		return "", err
 	}
+	return agentEnvelopeFromResult(res), nil
+}
+
+func agentEnvelopeWithID(id, status, output string) string {
+	return agentEnvelopeFromResult(agentcontracts.SpawnResult{
+		SubagentID: id,
+		Status:     status,
+		Output:     output,
+	})
+}
+
+func agentEnvelopeFromResult(res agentcontracts.SpawnResult) string {
 	out := res.Output
 	if out == "" {
 		out = res.Summary
 	}
-	id := res.SubagentID
+	id := res.ChildSessionID
+	if id == "" {
+		id = res.SubagentID
+	}
 	if id == "" {
 		id = "sub-agent"
 	}
@@ -175,37 +204,45 @@ func (AgentTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 	if status == "" {
 		status = "success"
 	}
-	return agentEnvelopeWithID(id, status, out), nil
-}
-
-func agentEnvelope(status, output string) string {
-	return agentEnvelopeWithID("sub-agent", status, output)
-}
-
-func agentEnvelopeWithID(id, status, output string) string {
-	summary := output
+	summary := out
 	if len(summary) > 200 {
 		summary = toolsafety.TruncateToUTF8Boundary(summary, 200)
 	}
 	env := struct {
-		Agent      string `json:"agent"`
-		Status     string `json:"status"`
-		Summary    string `json:"summary"`
-		TokensUsed int    `json:"tokens_used"`
-		FullOutput string `json:"full_output"`
+		Agent          string `json:"agent"`
+		ChildSessionID string `json:"child_session_id,omitempty"`
+		Status         string `json:"status"`
+		Summary        string `json:"summary"`
+		TokensUsed     int    `json:"tokens_used"`
+		FullOutput     string `json:"full_output"`
+		WorktreePath   string `json:"worktree_path,omitempty"`
+		WorktreeBranch string `json:"worktree_branch,omitempty"`
+		WorktreeKept   bool   `json:"worktree_kept,omitempty"`
 	}{
-		Agent:      id,
-		Status:     status,
-		Summary:    summary,
-		TokensUsed: 0,
-		FullOutput: output,
+		Agent:          id,
+		ChildSessionID: res.ChildSessionID,
+		Status:         status,
+		Summary:        summary,
+		TokensUsed:     0,
+		FullOutput:     out,
+		WorktreePath:   res.WorktreePath,
+		WorktreeBranch: res.WorktreeBranch,
+		WorktreeKept:   res.WorktreeKept,
 	}
 	b, _ := json.Marshal(env)
 	return string(b)
 }
 
-// MultiAgentTool spawns multiple sub-agents in parallel.
+// MultiAgentTool spawns multiple independent child sessions in parallel.
 type MultiAgentTool struct{}
+
+func (MultiAgentTool) Name() string      { return "MultiAgent" }
+func (MultiAgentTool) RiskLevel() string { return "high" }
+func (MultiAgentTool) Aliases() []string { return []string{"multi_agent", "multiagent"} }
+func (MultiAgentTool) Description() string {
+	return "Spin off multiple independent child sessions in parallel once the main thread has settled the shared plan/interfaces (e.g., implementing separate characters, modules, or endpoints in isolated git worktrees). " +
+		"Do not use to decompose a single coupled task — keep decomposition in the main thread."
+}
 
 // MultiAgentInput is the typed input for MultiAgentTool.
 type MultiAgentInput struct {
@@ -236,6 +273,11 @@ func (MultiAgentTool) Schema() ToolSchema {
 								"description":     {Type: "string"},
 								"model":           {Type: "string"},
 								"cwd":             {Type: "string"},
+								"branch":          {Type: "string"},
+								"keep_worktree":   {Type: "boolean"},
+								"persist_session": {Type: "boolean"},
+								"sandbox":         {Type: "string"},
+								"context_files":   {Type: "array", Items: &SchemaProperty{Type: "string"}},
 							},
 							Required: []string{"prompt"},
 						},
@@ -300,9 +342,9 @@ func (MultiAgentTool) Execute(ctx context.Context, input json.RawMessage) (strin
 	}
 
 	type result struct {
-		idx    int
-		output string
-		err    error
+		idx int
+		res agentcontracts.SpawnResult
+		err error
 	}
 	results := make([]result, len(reqs))
 	var wg sync.WaitGroup
@@ -314,25 +356,24 @@ func (MultiAgentTool) Execute(ctx context.Context, input json.RawMessage) (strin
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			res, err := tc.AgentSpawnFn(ctx, r)
-			out := res.Output
-			if out == "" {
-				out = res.Summary
-			}
-			results[idx] = result{idx: idx, output: out, err: err}
+			results[idx] = result{idx: idx, res: res, err: err}
 		}(i, req)
 	}
 	wg.Wait()
 	envelopes := make([]json.RawMessage, len(results))
 	for i, r := range results {
-		var status, output string
 		if r.err != nil {
-			status = "error"
-			output = r.err.Error()
+			errRes := r.res
+			errRes.Status = "error"
+			errRes.Output = r.err.Error()
+			envelopes[i] = json.RawMessage(agentEnvelopeFromResult(errRes))
 		} else {
-			status = "success"
-			output = r.output
+			okRes := r.res
+			if okRes.Status == "" {
+				okRes.Status = "success"
+			}
+			envelopes[i] = json.RawMessage(agentEnvelopeFromResult(okRes))
 		}
-		envelopes[i] = json.RawMessage(agentEnvelope(status, output))
 	}
 	b, _ := json.Marshal(envelopes)
 	return string(b), nil
@@ -345,15 +386,20 @@ func parseMultiAgentTask(raw json.RawMessage) (agentcontracts.SpawnRequest, erro
 		return agentcontracts.SpawnRequest{Prompt: asString}, nil
 	}
 	var obj struct {
-		Persona        string `json:"persona"`
-		Prompt         string `json:"prompt"`
-		Description    string `json:"description"`
-		SubagentType   string `json:"subagent_type"`
-		CapabilityMode string `json:"capability_mode"`
-		Isolation      string `json:"isolation"`
-		Thoroughness   string `json:"thoroughness"`
-		CWD            string `json:"cwd"`
-		Model          string `json:"model"`
+		Persona        string   `json:"persona"`
+		Prompt         string   `json:"prompt"`
+		Description    string   `json:"description"`
+		SubagentType   string   `json:"subagent_type"`
+		CapabilityMode string   `json:"capability_mode"`
+		Isolation      string   `json:"isolation"`
+		Thoroughness   string   `json:"thoroughness"`
+		CWD            string   `json:"cwd"`
+		Model          string   `json:"model"`
+		Branch         string   `json:"branch"`
+		KeepWorktree   *bool    `json:"keep_worktree"`
+		PersistSession *bool    `json:"persist_session"`
+		Sandbox        string   `json:"sandbox"`
+		ContextFiles   []string `json:"context_files"`
 	}
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return agentcontracts.SpawnRequest{}, fmt.Errorf("invalid multi-agent task: %w", err)
@@ -368,5 +414,10 @@ func parseMultiAgentTask(raw json.RawMessage) (agentcontracts.SpawnRequest, erro
 		Thoroughness:   obj.Thoroughness,
 		CWD:            obj.CWD,
 		Model:          obj.Model,
+		Branch:         obj.Branch,
+		KeepWorktree:   obj.KeepWorktree,
+		PersistSession: obj.PersistSession,
+		Sandbox:        obj.Sandbox,
+		ContextFiles:   obj.ContextFiles,
 	}, nil
 }

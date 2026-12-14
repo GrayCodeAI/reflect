@@ -122,20 +122,42 @@ func (s *Session) buildTurnOptions(tc turnContext) types.ChatOptions {
 				"\nTopic files listed above load on demand via the Memory tool (action=get)."
 		}
 	}
-	// Spec stage: steer the model through Specify -> Plan -> Tasks and an
-	// explicit approval handoff before any changes. Ephemeral (not
-	// persisted to s.Persistence().System()) so it disappears once the
-	// stage advances to Implementing.
-	if stage := s.PermSvc().SpecStage(); stage != safety.SpecStageNone && stage != safety.SpecStageImplementing {
+	// Spec stage: steer the model through Interview -> Proposal -> Specify/Design ->
+	// Plan -> Tasks and an explicit approval handoff before any changes. Ephemeral
+	// (not persisted to s.Persistence().System()) so it disappears once reset.
+	specStage := s.PermSvc().SpecStage()
+	if specStage != safety.SpecStageNone && specStage != safety.SpecStageImplementing {
+		slug := s.PermSvc().SpecSlug()
 		opts.System += specStageSystemPrompt
 		// Inject project constitution as governing principles
-		if constitution := constitutionForPrompt(s.PermSvc().SpecSlug()); constitution != "" {
+		if constitution := constitutionForPrompt(slug); constitution != "" {
 			opts.System += constitution
+		}
+		if interview := specInterviewForPrompt(slug); interview != "" {
+			opts.System += interview
+		}
+		if learnings := specLearningsForPrompt(slug); learnings != "" {
+			opts.System += learnings
+		}
+		if mockups := specMockupsForPrompt(slug); mockups != "" {
+			opts.System += mockups
 		}
 		// Inject user's spec configuration (language, framework, etc.)
 		// as context so the model writes specs that match preferences.
 		if cfgPrompt := specConfigForPrompt(); cfgPrompt != "" {
 			opts.System += cfgPrompt
+		}
+	} else if specStage == safety.SpecStageImplementing {
+		slug := s.PermSvc().SpecSlug()
+		curPhase, totalPhases := s.PermSvc().SpecPhaseProgress()
+		if buildCtx := specImplementingContextPrompt(slug, curPhase, totalPhases); buildCtx != "" {
+			opts.System += buildCtx
+		}
+		if learnings := specLearningsForPrompt(slug); learnings != "" {
+			opts.System += learnings
+		}
+		if mockups := specMockupsForPrompt(slug); mockups != "" {
+			opts.System += mockups
 		}
 	}
 	// Work mode (plan/act/review) — ephemeral product control plane.
@@ -143,6 +165,13 @@ func (s *Session) buildTurnOptions(tc turnContext) types.ChatOptions {
 		opts.System += "\n\n" + addon
 	}
 	if !tc.noTools && s.Tools() != nil && s.Tools().Registry() != nil {
+		// Promote active spec-workflow tools when /spec is active so lazy
+		// visibility does not hide Proposal, Design, Specify, etc.
+		if specStage != safety.SpecStageNone {
+			for _, name := range specWorkflowModelTools {
+				s.Tools().Registry().PromoteModelTool(name)
+			}
+		}
 		// Promote only the small set of registered tools that match the
 		// current request. This keeps the default schema compact while
 		// making URL, verification, git, and code-intelligence requests
@@ -151,6 +180,9 @@ func (s *Session) buildTurnOptions(tc turnContext) types.ChatOptions {
 			s.Tools().Registry().PromoteForIntent(lastUserMsg)
 		}
 		opts.Tools = s.Tools().Registry().RelayTools()
+	}
+	if !tc.smallTalk && !tc.noTools && tc.lastUserMsg != "" {
+		s.applyAmbiguityAndCAPA(&opts, tc.lastUserMsg)
 	}
 	return opts
 }

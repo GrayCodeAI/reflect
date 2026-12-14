@@ -614,7 +614,11 @@ func renderConsentBox(summary string, width int, timeoutAt time.Time) string {
 func renderQuestionBox(question string, width int, timeoutAt time.Time) string {
 	title := lipgloss.NewStyle().Foreground(successTeal).Bold(true).Render(icons.HelpCircle() + " Input required")
 	body := renderPromptBody(question, width)
-	options := lipgloss.NewStyle().Foreground(reflectColor).Render("Type your answer · [Enter] submit · [Esc] deny")
+	optsLine := "Type your answer · [Enter] submit · [Esc] deny"
+	if strings.Contains(question, "▸ ") {
+		optsLine = "[↑/↓] move · [1-9] pick · [Space] toggle · [Enter] submit · [Esc] cancel"
+	}
+	options := lipgloss.NewStyle().Foreground(reflectColor).Render(optsLine)
 	hint := lipgloss.NewStyle().Foreground(textMuted).Render("No answer is sent if the prompt expires")
 	return renderPromptCard(title, body, options, hint, successTeal, width, timeoutAt)
 }

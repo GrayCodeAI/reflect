@@ -1,0 +1,23 @@
+{
+  "id": "clarify-python-rate-limiter",
+  "suite": "clarify",
+  "prompt": "Implement a rate limiter class in ratelimit/limiter.py.",
+  "files": {
+    "ratelimit/__init__.py": "",
+    "ratelimit/limiter.py": "class RateLimiter:\n    def __init__(self, capacity, window_seconds):\n        self.capacity = capacity\n        self.window_seconds = window_seconds\n\n    def allow(self, key, now=0.0):\n        return True\n"
+  },
+  "clarifications": [
+    {
+      "keyword": "algorithm",
+      "answer": "Fixed sliding window tracking timestamps per key in [now - window_seconds, now] and resetting after window_seconds elapse."
+    },
+    {
+      "keyword": "rate",
+      "answer": "Allow at most capacity calls per key within window_seconds; support deterministic now timestamps."
+    }
+  ],
+  "test_files": {
+    "tests/test_limiter.py": "import unittest\nfrom ratelimit.limiter import RateLimiter\n\n\nclass TestLimiter(unittest.TestCase):\n    def test_window_limits(self):\n        lim = RateLimiter(capacity=2, window_seconds=10.0)\n        self.assertTrue(lim.allow(\"u1\", now=0.0))\n        self.assertTrue(lim.allow(\"u1\", now=1.0))\n        self.assertFalse(lim.allow(\"u1\", now=2.0))\n        self.assertTrue(lim.allow(\"u2\", now=2.0))\n        self.assertTrue(lim.allow(\"u1\", now=11.0))\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+  },
+  "verify_cmd": "python3 -m unittest discover -s tests"
+}

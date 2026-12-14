@@ -496,29 +496,9 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.handleConsentResponse(msg)
 		}
 
-		// AskUser prompt active — Enter submits answer
+		// AskUser prompt active — option picker or free-text input.
 		if m.askReq != nil {
-			if msg.String() == "esc" || msg.String() == "escape" {
-				resolveAskUserResponse(m.askReq, "")
-				m.askReq = nil
-				m.askTimeoutAt = time.Time{}
-				m.messages = append(m.messages, displayMsg{role: "system", content: icons.CloseThick() + " Question denied."})
-				m.viewDirty = true
-				m.updateViewportContent()
-				return m.activateNextPrompt()
-			}
-			if msg.String() == "enter" {
-				answer := strings.TrimSpace(m.input.Value())
-				m.input.Reset()
-				m.messages = append(m.messages, displayMsg{role: "user", content: answer})
-				resolveAskUserResponse(m.askReq, answer)
-				m.askReq = nil
-				m.askTimeoutAt = time.Time{}
-				m.viewDirty = true
-				m.updateViewportContent()
-				return m.activateNextPrompt()
-			}
-			return m, m.updateInput(msg)
+			return m.handleAskUserResponse(msg)
 		}
 		if m.waiting {
 			if msg.String() == "ctrl+c" {
@@ -884,6 +864,17 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.updateViewportContent()
 			return result, cmd
 		}
+		return m, nil
+
+	case specLoopDoneMsg:
+		m.loopCancel = nil
+		role := "system"
+		if msg.err != nil || msg.res.FailedCount > 0 {
+			role = "error"
+		}
+		m.messages = append(m.messages, displayMsg{role: role, content: formatSpecLoopSummary(msg.res, msg.err)})
+		m.viewDirty = true
+		m.updateViewportContent()
 		return m, nil
 
 	case streamChunkMsg:

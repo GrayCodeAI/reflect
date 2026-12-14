@@ -42,6 +42,13 @@ func (s *ToolService) workModeRestriction(name string) string {
 		if canonical == "Bash" {
 			return ""
 		}
+		// In Plan mode, Agent/MultiAgent may spin off independent child
+		// sessions: read-only children run safely, and write-capable children
+		// are explicitly gated by user approval and default to worktree
+		// isolation in spawnSubAgent. Review mode stays strictly read-only.
+		if mode == WorkModePlan && (canonical == "Agent" || canonical == "MultiAgent") {
+			return ""
+		}
 		for _, capability := range policy.Capabilities {
 			switch capability {
 			case safety.CapabilityFilesystemWrite, safety.CapabilityFilesystemDelete, safety.CapabilityProcessExecute, safety.CapabilityConfigurationWrite, safety.CapabilityDestructive, safety.CapabilityUnknown:

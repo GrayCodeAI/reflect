@@ -273,11 +273,22 @@ never grants additional permissions. `/permission` manages tiers, rules, trust,
 and dry-run; `/autonomy` remains available for tier settings. Loading a local
 skill reads its instructions; subsequent tool calls follow their own permissions.
 
-For complex work, `/spec` opens an optional advanced workflow with proposal,
-specification, design, plan, tasks, and explicit implementation approval. It gates
-implementation at every permission tier, including Autonomous. `/spec status`
-reports progress; `/spec reset` leaves the workflow. Ordinary Plan mode does not
-start it or create its document set.
+For complex work, `/spec` opens an optional advanced workflow with discovery
+interviews (`AskUserQuestion` + `SpecInterview` + CAPA clarification memory),
+isolated loopback interactive HTML mockups (`SpecMockup`, `/spec mockup verify`,
+`/spec mockup open`), proposal/spec/design/plan/tasks phases, explicit
+implementation approval, fresh-context slice execution (`/spec run [--verify "<cmd>"] [--max N] [--parallel] [--sandbox auto|os]` /
+`reflect spec run`), and safe archive+rollback restarts (`/spec restart --stash`).
+It gates implementation at every permission tier, including Autonomous.
+`/spec status` reports progress; `/spec phases` lists `tasks.md` slices;
+`/spec reset` leaves the workflow. Ordinary Plan mode does not start it or
+create its document set.
+
+When splitting cleanly separable implementation work across parallel branches,
+use `/children`, `/children compare`, `/children diff <id>`,
+`/children merge <id> [merge|squash|ff]`, and `/children drop <id> [--force]`
+(also exposed via `reflect web` and daemon HTTP APIs), with optional OS-sandbox
+isolation (`sandbox="auto"` / `"os"`).
 
 ### MCP & LSP Support
 
@@ -604,8 +615,11 @@ Embed Reflect through its [Go, Python and TypeScript SDKs](./sdk/README.md). The
 ### Coding-agent evaluation
 
 Run `go run ./cmd/reflect eval loop --smoke` for a credential-free coding task.
-With a configured model, `reflect eval loop --task all` grades three Go repairs
-and saves the submitted code, transcript and verdict for each trial.
+With a configured model, `reflect eval loop --task all` grades single-file repairs,
+and `--suite spec|clarify|all` runs multi-file `Spec2Repo` and
+`ClarifyCodeBench` suites across Go and Python, prints aggregate scorecards
+with `--scorecard`, and saves the submitted code, transcript and verdict for
+each trial.
 [Run the harness and add a task](docs/architecture/reflect-harness.md#running-a-coding-agent-evaluation).
 
 ### Performance & Benchmarks
