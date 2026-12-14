@@ -15,9 +15,11 @@ import (
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/plugin"
 	"github.com/GrayCodeAI/reflect/internal/resilience/health"
+	"github.com/GrayCodeAI/reflect/internal/sandbox"
 	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/tool"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
 
@@ -112,6 +114,24 @@ func doctorReport(settings reflectconfig.Settings) string {
 
 	b.WriteString(fmt.Sprintf("Configured MCP servers: %d\n", len(configuredStartupMCPServers(settings))))
 	b.WriteString(fmt.Sprintf("Built-in tools: %d\n", len(allTools())))
+
+	// Launch environment & outbound proxy diagnostics (DSH util/launch-environment + http-proxy)
+	projEnv := filepath.Join(cwd, ".env")
+	userEnv := filepath.Join(storage.ConfigDir(), ".env")
+	launchEnv := toolsafety.CaptureLaunchEnv(projEnv, userEnv)
+	proxyRes := toolsafety.ResolveHTTPProxy(launchEnv)
+	b.WriteString(fmt.Sprintf("SSH session: %t\n", launchEnv.IsSSH()))
+	if proxyRes.HTTPProxy != "" || proxyRes.HTTPSProxy != "" {
+		b.WriteString(fmt.Sprintf("Outbound proxy: http=%q https=%q no_proxy=%q\n", proxyRes.HTTPProxy, proxyRes.HTTPSProxy, proxyRes.NoProxy))
+	} else {
+		b.WriteString("Outbound proxy: direct (no http_proxy/https_proxy)\n")
+	}
+	for _, diag := range proxyRes.Diagnostics {
+		b.WriteString(fmt.Sprintf("Proxy warning [%s]: %s\n", diag.Origin, diag.Message))
+	}
+	if lw, ok := sandbox.ResolveLinkedWorktree(cwd); ok {
+		b.WriteString(fmt.Sprintf("Linked git worktree common dir: %s (sandbox RW enabled)\n", lw.Common))
+	}
 
 	// Session recovery status
 	recoveryCandidates := session.ScanForRecovery()

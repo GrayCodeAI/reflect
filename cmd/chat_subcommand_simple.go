@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
+	"github.com/GrayCodeAI/reflect/internal/eventlog"
 	analytics "github.com/GrayCodeAI/reflect/internal/observability"
 	"github.com/GrayCodeAI/reflect/internal/plugin"
 	"github.com/GrayCodeAI/reflect/internal/storage"
@@ -955,8 +956,21 @@ func init() {
 			}
 			feedDir := filepath.Join(storage.StateDir(), "feedback")
 			_ = os.MkdirAll(feedDir, 0o750)
+			var modelName, providerName string
+			if m.session != nil {
+				modelName = m.session.Model()
+				providerName = m.session.Provider()
+				if m.session.Persistence() != nil {
+					if j := m.session.Persistence().Journal(); j != nil {
+						j.AppendFeedbackRecord(eventlog.FeedbackFact{
+							Category: "session-feedback",
+							Detail:   body,
+						})
+					}
+				}
+			}
 			report := fmt.Sprintf(`{"timestamp":%q,"version":%q,"model":%q,"provider":%q,"category":"session","body":%q,"session_id":%q}`,
-				time.Now().Format(time.RFC3339), version, m.session.Model(), m.session.Provider(), body, m.sessionID)
+				time.Now().Format(time.RFC3339), version, modelName, providerName, body, m.sessionID)
 			fname := fmt.Sprintf("feedback-%s.json", time.Now().Format("20060102-150405"))
 			fpath := filepath.Join(feedDir, fname)
 			if err := os.WriteFile(fpath, []byte(report), 0o600); err != nil {

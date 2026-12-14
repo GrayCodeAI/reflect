@@ -11,6 +11,7 @@ import (
 	"time"
 
 	agentcontracts "github.com/GrayCodeAI/reflect/internal/contracts/agent"
+	"github.com/GrayCodeAI/reflect/internal/forge"
 
 	"github.com/GrayCodeAI/reflect/internal/lint"
 	"github.com/GrayCodeAI/reflect/internal/sandbox"
@@ -355,6 +356,16 @@ type ToolContext struct {
 	// Sandbox overrides per-session Bash sandbox configuration (e.g. for
 	// isolated child sessions) without mutating shared registry tools.
 	Sandbox *sandbox.Config
+	// OnDeliverables notifies the host runtime when Present declares final deliverables.
+	OnDeliverables func(files []PresentedFileSpec)
+	// Timeline supplies the session-scoped hierarchical TimelineStore.
+	Timeline func() *TimelineStore
+	// RalphRoundFn is an optional fresh-round executor override for RalphTool.
+	RalphRoundFn func(ctx context.Context, objective string, prev *RalphRoundReport, round, maxRounds int) (RalphRoundReport, error)
+	// SessionSendFn delivers an attributed inter-session message for SessionControlTool.
+	SessionSendFn func(ctx context.Context, targetSessionID, message string) error
+	// Forge supplies the session-scoped PR/MR change-request tracker.
+	Forge func() *forge.SessionTracker
 }
 
 // notifyBeforeFileMutate / notifyAfterFileMutate invoke the ToolContext

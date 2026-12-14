@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GrayCodeAI/reflect/internal/engine/compact"
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
@@ -58,5 +59,33 @@ func TestManageContextBeforeTurn_CollapseOnly(t *testing.T) {
 	_, compacted := s.ManageContextBeforeTurn(context.Background())
 	if compacted {
 		t.Fatal("expected no compaction for tiny history")
+	}
+}
+
+func TestManageContextBeforeTurn_PrunesOnlyNearWindow(t *testing.T) {
+	// Under 70% of window: large tool results remain inline.
+	sUnder := NewSession("", "test-model", "sys", nil)
+	sUnder.SetContextWindowCached(128_000)
+	large := strings.Repeat("a", 20_000)
+	sUnder.Persistence().SetRawMessages([]types.RelayMessage{
+		{Role: "user", ToolResults: []types.ToolResult{{ToolUseID: "t1", Content: large}}},
+	})
+	sUnder.ManageContextBeforeTurn(context.Background())
+	gotUnder := sUnder.Persistence().RawMessagesView()[0].ToolResults[0].Content
+	if len(gotUnder) != len(large) {
+		t.Fatalf("under-budget large tool result was truncated: len=%d want=%d", len(gotUnder), len(large))
+	}
+
+	// Between 70% and 80% of window: Tier 1 prunes the middle deterministically.
+	sOver := NewSession("", "test-model", "sys", nil)
+	sOver.SetContextWindowCached(16_000)
+	huge := strings.Repeat("b", 46_000)
+	sOver.Persistence().SetRawMessages([]types.RelayMessage{
+		{Role: "user", ToolResults: []types.ToolResult{{ToolUseID: "t1", Content: huge}}},
+	})
+	sOver.ManageContextBeforeTurn(context.Background())
+	gotOver := sOver.Persistence().RawMessagesView()[0].ToolResults[0].Content
+	if !strings.Contains(gotOver, compact.DefaultPruneMarker) {
+		t.Fatalf("near-window oversized tool result was not pruned: len=%d", len(gotOver))
 	}
 }

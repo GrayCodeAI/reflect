@@ -111,6 +111,7 @@ type Server struct {
 	browserTerminals      *terminal.Store
 	browserJournals       sync.Map // session ID -> liveActivityJournal, only for the duration of a browser turn
 	gateways              *gatewayManager
+	dsh                   *dshDaemonState
 
 	// readyFn reports whether Relay's preflight/readiness dependencies are
 	// initialized and the server can serve real traffic. It is consulted by
@@ -595,6 +596,10 @@ func (s *Server) routes() {
 	s.handle("POST /v1/sessions/{id}/lease", s.auth(s.rate(s.handleAcquireLease, s.apiLimiter)))
 	s.handle("DELETE /v1/sessions/{id}/lease", s.auth(s.rate(s.handleReleaseLease, s.apiLimiter)))
 	s.handle("GET /v1/sessions/{id}/graph", s.auth(s.rate(s.handleGetSessionGraph, s.apiLimiter)))
+	s.handle("GET /v1/sessions/{id}/outline", s.auth(s.rate(s.handleGetSessionOutline, s.apiLimiter)))
+	s.handle("GET /v1/sessions/{id}/export", s.auth(s.rate(s.handleExportSession, s.apiLimiter)))
+	s.handle("POST /v1/webhooks/trigger", s.rate(s.handleWebhookTrigger, s.apiLimiter))
+	s.handle("GET /v1/superagent/attention", s.auth(s.rate(s.handleSuperagentAttention, s.apiLimiter)))
 	s.handle("POST /v1/graph/sync", s.auth(s.rate(s.handleGraphSync, s.apiLimiter)))
 	s.handle("GET /v1/projects/{projectId}/graph", s.auth(s.rate(s.handleGraphRead, s.apiLimiter)))
 	s.handle("DELETE /v1/sessions/{id}", s.auth(s.rate(s.handleDeleteSession, s.apiLimiter)))

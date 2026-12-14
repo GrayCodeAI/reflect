@@ -125,6 +125,24 @@ func (s *Session) WillCompactBeforeTurn() bool {
 	return budget.ShouldCompact(convTokens)
 }
 
+// PruneOverBudgetToolResults shrinks oversized tool result middles via
+// deterministic head/middle/tail pruning without dropping recent findings.
+func (s *Session) PruneOverBudgetToolResults(_ context.Context) int {
+	if s == nil || s.Persistence() == nil {
+		return 0
+	}
+	msgs := s.Persistence().RawMessages()
+	pruned, stats, err := compact.PruneToolResultMessages(msgs, compact.DefaultToolResultPruneConfig())
+	if err != nil || stats.PrunedResults == 0 {
+		return 0
+	}
+	s.Persistence().SetRawMessages(pruned)
+	if j := s.Persistence().Journal(); j != nil {
+		j.AppendContextInjected(fmt.Sprintf("pruned middle spans from %d over-budget tool result(s) (%d runes)", stats.PrunedResults, stats.RunesRemoved))
+	}
+	return stats.PrunedResults
+}
+
 // ManageContextBeforeTurn collapses noise, then compacts via the strategy registry when needed.
 // Returns the compaction strategy name (if any) and whether messages were reduced.
 func (s *Session) ManageContextBeforeTurn(ctx context.Context) (strategy string, compacted bool) {
@@ -132,6 +150,18 @@ func (s *Session) ManageContextBeforeTurn(ctx context.Context) (strategy string,
 		return "", false
 	}
 	s.Persistence().SetRawMessages(ctxmgr.CollapseRepeatedMessages(s.Persistence().RawMessages()))
+
+	// Tier 1 (70% context budget): gently prune oversized tool-result middles
+	// only once the conversation nears window limits so fresh large file reads
+	// remain inline while normal headway exists.
+	windowBeforeClear := s.ContextWindowSize()
+	if windowBeforeClear > 0 {
+		convTok := token.EstimateTokens(s.Persistence().RawMessagesView())
+		if convTok >= int(float64(windowBeforeClear)*0.70) {
+			s.PruneOverBudgetToolResults(ctx)
+		}
+	}
+	s.OffloadOldestImages(ctx, DefaultMaxInlineImages)
 
 	// Clear tier (0.8): replace old tool-result content with a placeholder before
 	// compacting, so short-term overflow is reclaimed gently without a full

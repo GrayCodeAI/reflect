@@ -691,7 +691,7 @@ func integrationEstimateTokens(messages []types.RelayMessage) int {
 // isFileEditTool returns true if the tool modifies files.
 func isFileEditTool(toolName string) bool {
 	switch toolName {
-	case "Edit", "Write", "MultiEdit":
+	case "Edit", "Write", "MultiEdit", "StrReplaceEditor":
 		return true
 	}
 	return false
@@ -700,7 +700,7 @@ func isFileEditTool(toolName string) bool {
 // isCodeModifyTool returns true if the tool can modify code.
 func isCodeModifyTool(toolName string) bool {
 	switch toolName {
-	case "Edit", "Write", "MultiEdit", "Bash":
+	case "Edit", "Write", "MultiEdit", "StrReplaceEditor", "Bash":
 		return true
 	}
 	return false

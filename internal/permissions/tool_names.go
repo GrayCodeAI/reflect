@@ -19,6 +19,20 @@ func CanonicalToolName(name string) string {
 		return "Write"
 	case "file_edit", "edit":
 		return "Edit"
+	case "str_replace_editor", "strreplaceeditor":
+		return "StrReplaceEditor"
+	case "present":
+		return "Present"
+	case "timeline", "timeline_tree", "timeline_tasks":
+		return "Timeline"
+	case "ralph":
+		return "Ralph"
+	case "session_list", "list_sessions":
+		return "SessionList"
+	case "session_control", "session_send_message":
+		return "SessionControl"
+	case "forge", "change_request", "pr_status":
+		return "Forge"
 	case "ls":
 		return "LS"
 	case "glob":

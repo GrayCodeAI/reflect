@@ -1307,6 +1307,144 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /v1/sessions/{id}/outline:
+    get:
+      operationId: getSessionOutline
+      tags: [sessions]
+      summary: Return per-turn outline previews and aggregate turn statistics
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Session turn outline and statistics
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Invalid session id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Session not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/sessions/{id}/export:
+    get:
+      operationId: exportSessionLog
+      tags: [sessions]
+      summary: Export redacted session log archive as ZIP or Markdown
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [zip, markdown]
+      responses:
+        "200":
+          description: Session log export payload
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+            text/markdown:
+              schema:
+                type: string
+        "400":
+          description: Invalid request or unsupported format
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Session not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/webhooks/trigger:
+    post:
+      operationId: triggerWebhook
+      tags: [webhooks]
+      summary: Verify signed webhook deliveries and route into superagent intake
+      parameters:
+        - name: X-GitHub-Delivery
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-GitHub-Event
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-Hub-Signature-256
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "202":
+          description: Webhook verified and processed
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Invalid headers or JSON body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Invalid HMAC-SHA256 signature
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: Webhook secret not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/superagent/attention:
+    get:
+      operationId: getSuperagentAttention
+      tags: [webhooks]
+      summary: Return active superagent tickets waiting on human decisions
+      responses:
+        "200":
+          description: Attention queue items
+          content:
+            application/json:
+              schema:
+                type: object
+
   /v1/graph/sync:
     post:
       operationId: syncGraph

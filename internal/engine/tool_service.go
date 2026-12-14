@@ -13,9 +13,11 @@ import (
 	"sync"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
+	"github.com/GrayCodeAI/reflect/internal/forge"
 	"github.com/GrayCodeAI/reflect/internal/guardrail"
 
 	"github.com/GrayCodeAI/reflect/internal/config"
+	"github.com/GrayCodeAI/reflect/internal/deliverables"
 	"github.com/GrayCodeAI/reflect/internal/engine/token"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/ambiguity"
@@ -58,13 +60,14 @@ type ToolService struct {
 	autoCommit        bool
 	// hunkTracker (P1-4) records the per-turn agent patch set and shadow
 	// snapshots; nil unless EnableHunkTracking was called at startup.
-	hunkMu         sync.RWMutex
-	hunkTracker    *hunkreview.Tracker
-	shipAutoCommit bool
-	bgManager      *tool.BackgroundAgentManager
-	deps           toolExecutionDeps
-	metrics        *metrics.Registry
-	auditLog       *securitylog.Log
+	hunkMu           sync.RWMutex
+	hunkTracker      *hunkreview.Tracker
+	workspaceChanges *deliverables.Tracker
+	shipAutoCommit   bool
+	bgManager        *tool.BackgroundAgentManager
+	deps             toolExecutionDeps
+	metrics          *metrics.Registry
+	auditLog         *securitylog.Log
 	// fileAuditDisabled suppresses file-audit recording entirely;
 	// evaluation sessions set it via isolateEvaluation so trial writes
 	// never touch the caller's state dir (mirrors the eval skips for
@@ -75,6 +78,7 @@ type ToolService struct {
 	// Materialized lazily from the environment; empty = pass-through.
 	guardrails            *guardrail.Chain
 	clarificationRecordFn func(question, answer, decision string)
+	onDeliverables        func([]tool.PresentedFileSpec)
 	unresolvedTopics      []string
 	sandboxCfg            *sandbox.Config
 
@@ -403,11 +407,27 @@ type toolExecutionDeps struct {
 	lifecycle          *LifecycleService
 	appendSystem       func(string)
 	taskExec           tool.TaskExecutorFunc
+	checkpoint         func(context.Context) error
+	timeline           func() *tool.TimelineStore
+	sessionSend        func(context.Context, string, string) error
+	forge              func() *forge.SessionTracker
 }
 
 // NewToolService constructs a ToolService with the given registry.
 func NewToolService(registry *tool.Registry) *ToolService {
-	return &ToolService{registry: registry, guardrails: newGuardrailChainFromEnv()}
+	return &ToolService{
+		registry:         registry,
+		guardrails:       newGuardrailChainFromEnv(),
+		workspaceChanges: deliverables.NewTracker(),
+	}
+}
+
+// WorkspaceChanges returns the session's per-turn workspace changes tracker.
+func (s *ToolService) WorkspaceChanges() *deliverables.Tracker {
+	if s == nil {
+		return nil
+	}
+	return s.workspaceChanges
 }
 
 // Pipeline returns the tool interception pipeline (waterfall over the pre/post stages).
@@ -924,6 +944,11 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 	if !approved {
 		return finishDenied("approval_denied", approvalDeny)
 	}
+	if s.deps.checkpoint != nil {
+		if cpErr := s.deps.checkpoint(ctx); cpErr != nil {
+			return finishDenied("checkpoint_failed", cpErr.Error())
+		}
+	}
 	hooks.ExecuteAsync(ctx, hooks.EventPreTool, map[string]interface{}{"tool": tc.Name, "args": tc.Arguments})
 	inputJSON, _ := json.Marshal(tc.Arguments)
 	var commitChat func(context.Context, string) (string, error)
@@ -975,15 +1000,25 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		AutoCommit:          s.AutoCommit(),
 		ClarificationRecord: s.ClarificationRecordFn(),
 		Sandbox:             s.SandboxConfig(),
-		// P1-4: tool-layer file-mutation hooks feeding the hunk tracker.
+		OnDeliverables:      s.onDeliverables,
+		Timeline:            s.deps.timeline,
+		SessionSendFn:       s.deps.sessionSend,
+		Forge:               s.deps.forge,
+		// P1-4: tool-layer file-mutation hooks feeding the hunk and workspace-changes trackers.
 		BeforeFileMutate: func(path string) {
 			if tr := s.HunkTracker(); tr != nil {
 				tr.BeforeMutate(path)
+			}
+			if wc := s.WorkspaceChanges(); wc != nil {
+				wc.BeforeMutate(path)
 			}
 		},
 		AfterFileMutate: func(path string) {
 			if tr := s.HunkTracker(); tr != nil {
 				tr.AfterMutate(path)
+			}
+			if wc := s.WorkspaceChanges(); wc != nil {
+				wc.AfterMutate(path)
 			}
 		},
 		PermissionCheck: func(pctx context.Context, name string, args map[string]interface{}) (bool, string) {

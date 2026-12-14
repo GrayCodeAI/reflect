@@ -36,7 +36,7 @@ func WorkspaceArguments(name string, args map[string]interface{}, workingDir str
 		workingDir = abs
 	}
 	switch name {
-	case "Read", "Write", "Edit", "StructuredEdit", "MultiEdit", "LS", "Glob", "Grep", "Download", "Outline", "Refactor", "SmartCreate":
+	case "Read", "Write", "Edit", "StructuredEdit", "MultiEdit", "StrReplaceEditor", "LS", "Glob", "Grep", "Download", "Outline", "Refactor", "SmartCreate":
 	default:
 		return args
 	}

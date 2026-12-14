@@ -65,6 +65,26 @@ func maybeSpillToolOutput(output, toolName, toolID string) string {
 	)
 }
 
+// spillPreviewHeadTail renders a UTF-8 safe head+tail spill preview with exact
+// DSH spill-policy notice wording for callers that want both ends retained.
+func spillPreviewHeadTail(output, locator string, headBytes, tailBytes int) string {
+	ret, err := toolsafety.NewTextRetainer(toolsafety.RetainHeadTail, headBytes, tailBytes)
+	if err != nil {
+		return truncateToolOutput(output, headBytes+tailBytes)
+	}
+	ret.PushString(output)
+	res := ret.Finish()
+	if !res.Truncated {
+		return res.Text
+	}
+	return res.Text + "\n\n" + toolsafety.FormatSpillNotice(
+		res.OmittedBytes,
+		locator,
+		"Use Read (offset/limit) or Grep on this path to inspect the rest",
+		0,
+	)
+}
+
 func truncateToolOutput(output string, max int) string {
 	if len(output) <= max {
 		return output

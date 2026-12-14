@@ -40,6 +40,7 @@ import (
 // gives the prompt-assembly logic a single home (H3).
 type turnContext struct {
 	ctx         context.Context
+	turn        int
 	activeModel string
 	maxTok      int
 	smallTalk   bool
@@ -163,6 +164,29 @@ func (s *Session) buildTurnOptions(tc turnContext) types.ChatOptions {
 	// Work mode (plan/act/review) — ephemeral product control plane.
 	if addon := s.workModeSystemAddon(); addon != "" {
 		opts.System += "\n\n" + addon
+	}
+	if s.timeCtx != nil {
+		if tNote := s.timeCtx.PrepareStep(max(1, tc.turn), 1, time.Now()); tNote != "" {
+			opts.System += "\n\n## Time Context\n" + tNote
+		}
+	}
+	if s.tmuxCtx != nil && tc.turn >= 1 {
+		if tmuxNote := s.tmuxCtx.PrepareTurn(tc.ctx, tc.turn, time.Now()); tmuxNote != "" {
+			opts.System += "\n\n## Tmux Context\n" + tmuxNote
+		}
+	}
+	if lastUserMsg != "" {
+		cwd := ""
+		if s.Tools() != nil {
+			cwd = s.Tools().WorkingDir()
+		}
+		if refNote := ResolveSessionReferences(lastUserMsg, SessionReferenceConfig{
+			AllowedCWD:      cwd,
+			SelfSessionID:   s.SessionID(),
+			RequireSameWork: cwd != "",
+		}); refNote != "" {
+			opts.System += "\n\n" + refNote
+		}
 	}
 	if !tc.noTools && s.Tools() != nil && s.Tools().Registry() != nil {
 		// Promote active spec-workflow tools when /spec is active so lazy
@@ -327,6 +351,9 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 	openBoundary := false
 	closeBoundary := func(reason string) {
 		if openBoundary {
+			if wc := s.WorkspaceChanges(); wc != nil {
+				_ = wc.EndTurn(ctx, journalTurn)
+			}
 			journal.AppendStepEnd(journalTurn, 1)
 			journal.AppendTurnEnd(journalTurn, reason)
 			openBoundary = false
@@ -362,6 +389,9 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			journal.AppendTurnStart(journalTurn)
 			journal.AppendStepStart(journalTurn, 1)
 			openBoundary = true
+			if wc := s.WorkspaceChanges(); wc != nil && s.Tools() != nil {
+				wc.BeginTurn(ctx, journalTurn, s.Tools().WorkingDir())
+			}
 		}
 
 		if s.LifecycleSvc().Limits() != nil {
@@ -552,6 +582,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		// stays focused on the LLM call + stream consumption that follow.
 		opts := s.buildTurnOptions(turnContext{
 			ctx:         ctx,
+			turn:        turnCount,
 			activeModel: activeModel,
 			maxTok:      maxTok,
 			smallTalk:   smallTalk,
@@ -596,6 +627,16 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		// Reflect records product-level latency; provider health and circuit
 		// breaking are owned by Relay's routed transport.
 		apiStart := time.Now()
+		if cpErr := checkpointPersistence(ctx, s.Persistence()); cpErr != nil {
+			if loopSpan != nil {
+				oteltrace.EndSpanWithError(loopSpan, cpErr)
+			}
+			s.Logger().Error("checkpoint before stream failed", map[string]interface{}{
+				"error": cpErr.Error(),
+			})
+			emit(StreamEvent{Type: "error", Content: cpErr.Error()})
+			return
+		}
 		managesResilience := clientManagesResilience(s.ChatLLM().Client())
 		result, err := s.ChatLLM().Stream(ctx, s.Persistence().RawMessages(), opts)
 		apiDuration := time.Since(apiStart)
