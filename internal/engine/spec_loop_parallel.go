@@ -249,10 +249,18 @@ func commitWorktreeSlice(ctx context.Context, wtPath, slug string, task spec.Tas
 		return false, fmt.Errorf("stage slice changes: %w", err)
 	}
 	msg := fmt.Sprintf("spec(%s): %s", slug, strings.TrimSpace(task.Description))
-	if _, err := gitCmdOutput(ctx, wtPath, "commit", "-m", msg); err != nil {
+	if _, err := gitCmdWithIdentity(ctx, wtPath, "commit", "-m", msg); err != nil {
 		return false, fmt.Errorf("commit slice changes: %w", err)
 	}
 	return true, nil
+}
+
+func gitCmdWithIdentity(ctx context.Context, dir string, args ...string) (string, error) {
+	if em, err := gitCmdOutput(ctx, dir, "config", "--get", "user.email"); err != nil || strings.TrimSpace(em) == "" {
+		prefixed := append([]string{"-c", "user.name=Reflect", "-c", "user.email=reflect@local"}, args...)
+		return gitCmdOutput(ctx, dir, prefixed...)
+	}
+	return gitCmdOutput(ctx, dir, args...)
 }
 
 func branchHasCommitsAhead(ctx context.Context, repoDir, branch string) bool {

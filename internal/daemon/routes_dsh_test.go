@@ -107,4 +107,14 @@ func TestDaemon_SessionOutlineAndZIPExport(t *testing.T) {
 	if attResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/superagent/attention status = %d, want 200", attResp.StatusCode)
 	}
+
+	// Verify embedded web UI wires the DSH outline, export, and attention controls.
+	htmlBytes, err := browserFiles.ReadFile("web/index.html")
+	if err != nil || !bytes.Contains(htmlBytes, []byte(`id="export-session"`)) {
+		t.Fatalf("web/index.html missing export-session button: err=%v", err)
+	}
+	jsBytes, err := browserFiles.ReadFile("web/chat.js")
+	if err != nil || !bytes.Contains(jsBytes, []byte("/outline")) || !bytes.Contains(jsBytes, []byte("/export")) || !bytes.Contains(jsBytes, []byte("/v1/superagent/attention")) {
+		t.Fatalf("web/chat.js missing DSH mission control bindings: err=%v", err)
+	}
 }

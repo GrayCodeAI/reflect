@@ -42,6 +42,9 @@ type SpecLoopConfig struct {
 	// Parallel fans out independent [P] / disjoint-file tasks from tasks.md
 	// into isolated git worktrees concurrently, then merges verified slices back.
 	Parallel bool
+	// BestOf competes multiple isolated candidate worktrees per slice (<=5) and
+	// merges the smallest verified passing patch when > 1 on clean git repos.
+	BestOf int
 	// Sandbox optionally configures OS/container sandbox isolation for slice
 	// sub-sessions ("", "off", "auto", "os", "docker", etc.).
 	Sandbox string
@@ -203,6 +206,12 @@ func runSingleSpecTaskInDir(
 	markComplete bool,
 	emit func(SpecLoopProgress),
 ) SpecLoopStep {
+	if cfg.BestOf > 1 && markComplete && canRunParallelGitWorktrees(ctx, workDir) {
+		step := runBestOfNSpecTask(ctx, base, cfg, workDir, specDir, tasksPath, slug, task, emit)
+		if step.Verified && step.Err == "" {
+			return step
+		}
+	}
 	step := SpecLoopStep{Task: task}
 	var lastFailure string
 
@@ -366,6 +375,67 @@ func executeFreshSpecSlice(ctx context.Context, sub *Session, prompt string) (st
 		return out.String(), fmt.Errorf("%s", errMsg)
 	}
 	return out.String(), nil
+}
+
+func runBestOfNSpecTask(
+	ctx context.Context,
+	base *Session,
+	cfg SpecLoopConfig,
+	workDir, specDir, tasksPath, slug string,
+	task spec.Task,
+	emit func(SpecLoopProgress),
+) SpecLoopStep {
+	step := SpecLoopStep{Task: task, Attempts: 1}
+	emit(SpecLoopProgress{
+		Task:        task,
+		Attempt:     1,
+		MaxAttempts: 1,
+		Phase:       "start",
+		Detail:      fmt.Sprintf("%s (best-of-%d)", task.Description, min(cfg.BestOf, maxBestOfN)),
+	})
+	prompt := buildSpecSlicePrompt(workDir, specDir, slug, task, 1, 1, "")
+	bonRes, err := RunBestOfN(ctx, base, BestOfNConfig{
+		RepoDir:     workDir,
+		Prompt:      prompt,
+		N:           cfg.BestOf,
+		VerifyCmd:   cfg.VerifyCmd,
+		Sandbox:     cfg.Sandbox,
+		ApplyWinner: true,
+		VerifyFn: func(vCtx context.Context, wt string) (bool, string, error) {
+			return runSpecSliceVerify(vCtx, cfg, task, wt)
+		},
+		CandidateRunner: func(cCtx context.Context, idx int, wt string) (string, error) {
+			sub, sErr := newFreshSpecSliceSession(base, wt, slug, cfg, task, idx+1)
+			if sErr != nil {
+				return "", sErr
+			}
+			cPrompt := buildSpecSlicePrompt(wt, specDir, slug, task, idx+1, cfg.BestOf, "")
+			return executeFreshSpecSlice(cCtx, sub, cPrompt)
+		},
+	})
+	if len(bonRes.Candidates) > 0 {
+		win := bonRes.Candidates[bonRes.WinnerIdx]
+		step.AgentOutput = win.Output
+		step.VerifyDetail = win.VerifyDetail
+	}
+	if err != nil || !bonRes.HasWinner {
+		if err != nil {
+			step.Err = err.Error()
+		} else {
+			step.Err = "no candidate passed verification"
+		}
+		emit(SpecLoopProgress{Task: task, Attempt: 1, MaxAttempts: 1, Phase: "verify_fail", Detail: step.Err})
+		return step
+	}
+	step.Verified = true
+	emit(SpecLoopProgress{Task: task, Attempt: 1, MaxAttempts: 1, Phase: "verify_pass", Detail: step.VerifyDetail})
+	if markErr := spec.MarkTaskCompleted(tasksPath, task); markErr != nil {
+		step.Err = markErr.Error()
+		step.Verified = false
+		return step
+	}
+	emit(SpecLoopProgress{Task: task, Attempt: 1, MaxAttempts: 1, Phase: "task_done", Detail: task.Description})
+	return step
 }
 
 func runSpecSliceVerify(ctx context.Context, cfg SpecLoopConfig, task spec.Task, repoDir string) (bool, string, error) {

@@ -14,7 +14,7 @@ import (
 )
 
 func TestParseSpecRunArgs(t *testing.T) {
-	tokens, err := splitQuotedArgs(`--verify "go test ./..." --max 3 --retries=1 --parallel --sandbox auto my-slug`)
+	tokens, err := splitQuotedArgs(`--verify "go test ./..." --max 3 --retries=1 --best-of 2 --parallel --sandbox auto my-slug`)
 	if err != nil {
 		t.Fatalf("splitQuotedArgs: %v", err)
 	}
@@ -22,7 +22,7 @@ func TestParseSpecRunArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseSpecRunArgs: %v", err)
 	}
-	if parsed.verifyCmd != "go test ./..." || parsed.maxTasks != 3 || parsed.retries != 1 || !parsed.parallel || parsed.sandbox != "auto" || parsed.slug != "my-slug" {
+	if parsed.verifyCmd != "go test ./..." || parsed.maxTasks != 3 || parsed.retries != 1 || parsed.bestOf != 2 || !parsed.parallel || parsed.sandbox != "auto" || parsed.slug != "my-slug" {
 		t.Fatalf("unexpected parsed args: %+v", parsed)
 	}
 

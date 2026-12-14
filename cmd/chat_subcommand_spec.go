@@ -515,6 +515,7 @@ type parsedSpecRunArgs struct {
 	sandbox   string
 	maxTasks  int
 	retries   int
+	bestOf    int
 	parallel  bool
 }
 
@@ -558,6 +559,17 @@ func parseSpecRunArgs(args []string) (parsedSpecRunArgs, error) {
 				return parsed, fmt.Errorf("invalid --retries value %q", val)
 			}
 			parsed.retries = n
+			i = next
+		case tok == "--best-of" || strings.HasPrefix(tok, "--best-of="):
+			val, next, ok := consumeSpecFlagValue(args, i, "--best-of")
+			if !ok {
+				return parsed, fmt.Errorf("--best-of requires an integer")
+			}
+			n, err := strconv.Atoi(val)
+			if err != nil || n < 1 {
+				return parsed, fmt.Errorf("invalid --best-of value %q (must be >= 1)", val)
+			}
+			parsed.bestOf = n
 			i = next
 		case tok == "--parallel":
 			parsed.parallel = true
@@ -706,6 +718,7 @@ func handleSpecRun(m *chatModel, arg string) (tea.Model, tea.Cmd) {
 		MaxTasks:          opts.maxTasks,
 		MaxRetriesPerTask: opts.retries,
 		VerifyCmd:         opts.verifyCmd,
+		BestOf:            opts.bestOf,
 		Parallel:          opts.parallel,
 		Sandbox:           opts.sandbox,
 	}

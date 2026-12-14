@@ -23,6 +23,7 @@ type specRunOptions struct {
 	sandbox   string
 	maxTasks  int
 	retries   int
+	bestOf    int
 	parallel  bool
 }
 
@@ -51,6 +52,7 @@ func newSpecRunCmd() *cobra.Command {
 	cmd.Flags().StringVar(&o.sandbox, "sandbox", "", "Sandbox mode for slice Bash commands: auto|os|docker|off")
 	cmd.Flags().IntVar(&o.maxTasks, "max", 0, "Maximum number of tasks to complete in this run (0 = all remaining)")
 	cmd.Flags().IntVar(&o.retries, "retries", 0, "Retries per task when verification fails (0 = default 2 retries; < 0 disables retries)")
+	cmd.Flags().IntVar(&o.bestOf, "best-of", 0, "Compete N candidate worktrees per slice and keep the smallest passing diff (<=5)")
 	cmd.Flags().BoolVar(&o.parallel, "parallel", false, "Run independent/disjoint task groups concurrently in isolated git worktrees")
 	return cmd
 }
@@ -88,6 +90,7 @@ func (o *specRunOptions) run(cmd *cobra.Command) error {
 		MaxTasks:          o.maxTasks,
 		MaxRetriesPerTask: o.retries,
 		VerifyCmd:         o.verifyCmd,
+		BestOf:            o.bestOf,
 		Parallel:          o.parallel,
 		Sandbox:           o.sandbox,
 		SessionFactory: func(_ spec.Task, _ int) (*engine.Session, error) {

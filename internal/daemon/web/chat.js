@@ -355,6 +355,22 @@ async function refreshActivity() {
       }
     });
     renderActivityGroup(target, "Workflow runs", data.workflows, (row, run) => renderWorkflow(row, run, expanded));
+    try {
+      const oResp = await request(`/v1/sessions/${encodeURIComponent(id)}/outline`);
+      const oData = await oResp.json();
+      renderActivityGroup(target, "Turn outline", oData.turns, (row, turn) => {
+        const preview = turn.user_preview || "(empty)";
+        row.textContent = `#${turn.turn} · ${turn.tool_calls || 0} calls` +
+          (turn.tool_errors ? ` (${turn.tool_errors} err)` : "") + ` · ${preview}`;
+      });
+    } catch { /* outline unavailable on standalone test doubles */ }
+    try {
+      const sResp = await request("/v1/superagent/attention");
+      const sData = await sResp.json();
+      renderActivityGroup(target, "Superagent attention", sData.items, (row, item) => {
+        row.textContent = [item.title || item.summary || item.id, item.status || item.priority].filter(Boolean).join(" · ");
+      });
+    } catch { /* superagent queue unavailable when disabled */ }
     if (!target.childElementCount) target.textContent = "No recorded activity for this session.";
     syncReminderControls();
   } catch (error) {
@@ -365,6 +381,30 @@ el("session-activity").addEventListener("toggle", () => {
   if (el("session-activity").open) refreshActivity();
 });
 el("refresh-activity").addEventListener("click", refreshActivity);
+if (el("export-session")) {
+  el("export-session").addEventListener("click", async () => {
+    if (!current || busy) return;
+    const btn = el("export-session");
+    btn.disabled = true;
+    try {
+      const resp = await request(`/v1/sessions/${encodeURIComponent(current)}/export`);
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `session-${current}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      el("status").textContent = "Exported session archive.";
+    } catch (err) {
+      el("status").textContent = err.message;
+    } finally {
+      btn.disabled = busy;
+    }
+  });
+}
 el("new-reminder").addEventListener("click", () => openReminder());
 el("cancel-reminder").addEventListener("click", closeReminder);
 el("reminder-form").addEventListener("submit", event => {
@@ -391,6 +431,7 @@ function setBusy(value) {
 
 function drawSessions() {
   setTerminalSession(current, request);
+  if (el("export-session")) el("export-session").hidden = !current;
   if (activitySession !== current) {
     activitySession = current;
     el("activity-list").replaceChildren();

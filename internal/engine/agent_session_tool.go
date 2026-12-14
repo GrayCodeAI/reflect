@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	ctxrepomap "github.com/GrayCodeAI/reflect/internal/context/repomap"
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 
 	agentcontracts "github.com/GrayCodeAI/reflect/internal/contracts/agent"
@@ -495,6 +496,9 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 	}
 
 	prompt := norm.Prompt
+	if repoMapSec := buildChildRepoMapSection(workDir, norm.ContextFiles); repoMapSec != "" {
+		prompt = repoMapSec + "\n" + prompt
+	}
 	if ctxSec := s.buildChildContextSection(norm.ContextFiles); ctxSec != "" {
 		prompt = ctxSec + "\n" + prompt
 	}
@@ -652,6 +656,21 @@ func (s *Session) resolveSubAgentTools(mode engagent.SubAgentMode) *tool.Registr
 	default:
 		return registry
 	}
+}
+
+func buildChildRepoMapSection(workDir string, contextFiles []string) string {
+	if strings.TrimSpace(workDir) == "" {
+		return ""
+	}
+	rendered, err := ctxrepomap.RepoMapRoots([]string{workDir}, contextFiles, 500)
+	if err != nil {
+		return ""
+	}
+	trimmed := strings.TrimSpace(rendered)
+	if trimmed == "" {
+		return ""
+	}
+	return "<repo-map>\n" + trimmed + "\n</repo-map>\n"
 }
 
 // (Former truncateSummary byte-cut helper migrated to
