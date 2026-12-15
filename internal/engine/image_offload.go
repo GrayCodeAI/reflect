@@ -43,21 +43,6 @@ func OffloadExcessImages(ctx context.Context, msgs []types.RelayMessage, store a
 	return offloadImageCount(ctx, msgs, store, len(slots)-maxRetained, slots)
 }
 
-// OffloadOldestImages offloads up to count oldest inline images across msgs.
-func OffloadOldestImages(ctx context.Context, msgs []types.RelayMessage, store attachment.Store, count int) ([]types.RelayMessage, ImageOffloadResult) {
-	if count <= 0 {
-		return msgs, ImageOffloadResult{}
-	}
-	slots := collectImageSlots(msgs)
-	if len(slots) == 0 {
-		return msgs, ImageOffloadResult{}
-	}
-	if count > len(slots) {
-		count = len(slots)
-	}
-	return offloadImageCount(ctx, msgs, store, count, slots)
-}
-
 func collectImageSlots(msgs []types.RelayMessage) []imageSlot {
 	var slots []imageSlot
 	for mi, m := range msgs {

@@ -135,11 +135,6 @@ func (s *Server) FileURL(rel string) string {
 	return s.URL() + rel
 }
 
-// Root returns the canonical filesystem directory served by this server.
-func (s *Server) Root() string {
-	return s.root
-}
-
 // NotifyChange broadcasts a live-reload event immediately to all connected
 // browser tabs viewing this preview server.
 func (s *Server) NotifyChange() {

@@ -2,12 +2,9 @@ package session
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
-	"github.com/GrayCodeAI/reflect/internal/storage"
 )
 
 // AutoResumePolicy matches DSH session-auto-resume startup policies.
@@ -48,30 +45,6 @@ type InterruptedSessionCandidate struct {
 	Action      AutoResumePolicy `json:"action"`
 	CWD         string           `json:"cwd,omitempty"`
 	Interactive bool             `json:"interactive,omitempty"`
-}
-
-type runMarkerFile struct {
-	StartedAt time.Time `json:"started_at"`
-	Settled   bool      `json:"settled"`
-}
-
-// RecordProcessStart writes the startup settle marker and reports whether the
-// previous process settled (survived >= settleDuration) before exiting.
-func RecordProcessStart(settleDuration time.Duration) (previousSettled bool) {
-	if settleDuration <= 0 {
-		settleDuration = 60 * time.Second
-	}
-	markerPath := filepath.Join(storage.StateDir(), "auto_resume_marker.json")
-	if raw, err := os.ReadFile(markerPath); err == nil {
-		var prev runMarkerFile
-		if json.Unmarshal(raw, &prev) == nil && !prev.StartedAt.IsZero() {
-			previousSettled = prev.Settled || time.Since(prev.StartedAt) >= settleDuration
-		}
-	}
-	cur, _ := json.Marshal(runMarkerFile{StartedAt: time.Now(), Settled: false})
-	_ = os.MkdirAll(filepath.Dir(markerPath), 0o700)
-	_ = os.WriteFile(markerPath, cur, 0o600)
-	return previousSettled
 }
 
 // HasInterruptedTurn reports whether a session's event spine ended mid-turn
