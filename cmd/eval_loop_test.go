@@ -221,3 +221,49 @@ func TestEvalLoopRunsSelectedHarness(t *testing.T) {
 		t.Fatalf("unexpected offline trial: %+v", offline)
 	}
 }
+
+func TestEvalLoopSuiteListAndFlagValidation(t *testing.T) {
+	for _, suite := range []string{"spec", "clarify", "all"} {
+		cmd := newEvalLoopCmd()
+		cmd.SetArgs([]string{"--suite", suite, "--list"})
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatalf("--suite %s --list failed: %v", suite, err)
+		}
+		text := out.String()
+		switch suite {
+		case "spec":
+			if !strings.Contains(text, "spec-multi-file-store") || strings.Contains(text, "clarify-auth-fork") {
+				t.Fatalf("unexpected spec suite list:\n%s", text)
+			}
+		case "clarify":
+			if !strings.Contains(text, "clarify-auth-fork") || strings.Contains(text, "spec-multi-file-store") {
+				t.Fatalf("unexpected clarify suite list:\n%s", text)
+			}
+		case "all":
+			if !strings.Contains(text, "normalize-label") || !strings.Contains(text, "spec-multi-file-store") ||
+				!strings.Contains(text, "clarify-auth-fork") || !strings.Contains(text, "spec-python-mini-kv") ||
+				!strings.Contains(text, "clarify-python-rate-limiter") {
+				t.Fatalf("unexpected all suite list:\n%s", text)
+			}
+		}
+	}
+
+	smokeScore := newEvalLoopCmd()
+	smokeScore.SetArgs([]string{"--smoke", "--scorecard", "--artifacts-dir", t.TempDir()})
+	var smokeOut bytes.Buffer
+	smokeScore.SetOut(&smokeOut)
+	if err := smokeScore.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("--smoke --scorecard failed: %v", err)
+	}
+	if !strings.Contains(smokeOut.String(), "## Scorecard Summary") || !strings.Contains(smokeOut.String(), "Pass@1:") {
+		t.Fatalf("expected scorecard output on --smoke --scorecard, got:\n%s", smokeOut.String())
+	}
+
+	bad := newEvalLoopCmd()
+	bad.SetArgs([]string{"--suite", "bogus", "--list"})
+	if err := bad.ExecuteContext(t.Context()); err == nil {
+		t.Fatal("expected error for unknown --suite")
+	}
+}

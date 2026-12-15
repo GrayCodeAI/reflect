@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/tool"
@@ -15,10 +16,16 @@ import (
 // eval trial. Each operation resolves paths beneath the trial directory with
 // os.Root, independently of the current directory or session settings.
 func NewWorkspaceRegistry(dir string) (*tool.Registry, error) {
-	return newWorkspaceRegistry(dir, nil)
+	return newWorkspaceRegistry(dir, nil, false)
 }
 
-func newWorkspaceRegistry(dir string, harness *TrialHarness) (*tool.Registry, error) {
+// NewSpecWorkspaceRegistry builds an isolated workspace registry for multi-file
+// Spec2Repo and ClarifyCodeBench evaluations, including AskUserQuestion.
+func NewSpecWorkspaceRegistry(dir string, harness *TrialHarness) (*tool.Registry, error) {
+	return newWorkspaceRegistry(dir, harness, true)
+}
+
+func newWorkspaceRegistry(dir string, harness *TrialHarness, includeAskUser bool) (*tool.Registry, error) {
 	if dir == "" {
 		return nil, fmt.Errorf("eval workspace directory is required")
 	}
@@ -40,14 +47,20 @@ func newWorkspaceRegistry(dir string, harness *TrialHarness) (*tool.Registry, er
 	if harness.fileToolEnabled("tool.Write") {
 		tools = append(tools, workspaceFileTool{dir: abs, write: true})
 	}
+	if includeAskUser {
+		tools = append(tools, tool.AskUserQuestionTool{})
+	}
 	return tool.NewRegistry(tools...), nil
 }
 
-// allowWorkspaceFileTools grants this trial's confined file operations in
-// headless sessions. Check the concrete implementation before granting it.
+// allowWorkspaceFileTools grants this trial's confined file and clarification
+// tools in headless sessions.
 func allowWorkspaceFileTools(sess *engine.Session, registry *tool.Registry) {
 	for _, candidate := range registry.PrimaryTools() {
-		if t, ok := candidate.(workspaceFileTool); ok {
+		switch t := candidate.(type) {
+		case workspaceFileTool:
+			sess.PermSvc().RememberSessionRule(t.Name(), true)
+		case tool.AskUserQuestionTool:
 			sess.PermSvc().RememberSessionRule(t.Name(), true)
 		}
 	}
@@ -110,15 +123,41 @@ func (t workspaceFileTool) Execute(ctx context.Context, input json.RawMessage) (
 		return "", err
 	}
 	defer func() { _ = root.Close() }()
+	cleanPath := filepath.Clean(args.Path)
 	if t.write {
 		if args.Content == nil {
 			return "", fmt.Errorf("content is required")
 		}
-		if err := root.WriteFile(args.Path, []byte(*args.Content), 0o600); err != nil {
+		if err := ensureRootParentDirs(root, cleanPath); err != nil {
 			return "", err
 		}
-		return "Wrote " + args.Path, nil
+		if err := root.WriteFile(cleanPath, []byte(*args.Content), 0o600); err != nil {
+			return "", err
+		}
+		return "Wrote " + cleanPath, nil
 	}
-	data, err := root.ReadFile(args.Path)
+	data, err := root.ReadFile(cleanPath)
 	return string(data), err
+}
+
+func ensureRootParentDirs(root *os.Root, cleanRel string) error {
+	dir := filepath.ToSlash(filepath.Dir(cleanRel))
+	if dir == "." || dir == "" {
+		return nil
+	}
+	cur := ""
+	for _, seg := range strings.Split(dir, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if cur == "" {
+			cur = seg
+		} else {
+			cur += "/" + seg
+		}
+		if err := root.Mkdir(cur, 0o750); err != nil && !os.IsExist(err) {
+			return err
+		}
+	}
+	return nil
 }

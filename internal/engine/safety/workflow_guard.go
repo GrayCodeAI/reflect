@@ -37,11 +37,26 @@ type SpecWorkflowGuard struct {
 // the normal permission flow.
 func (g SpecWorkflowGuard) Evaluate(ctx context.Context, tc ToolCallInfo, toolName string) (Decision, bool) {
 	toolName = canonicalToolName(toolName)
-	if g.Stage == SpecStageNone || g.Stage == SpecStageImplementing {
+	if g.Stage == SpecStageNone {
+		return Decision{}, false
+	}
+	// SpecRestart is available at any active spec stage (including
+	// Implementing) and always prompts the user explicitly for confirmation.
+	if toolName == "SpecRestart" {
+		if g.Prompt == nil {
+			return Decision{Outcome: DecisionDeny, Reason: ReasonPromptUnavailable, Message: "Permission prompt unavailable."}, true
+		}
+		summary := fmt.Sprintf("Restart spec %q (archive current attempt and carry learnings into a fresh Proposal)", g.Slug)
+		if reason, ok := tc.Args["reason"].(string); ok && strings.TrimSpace(reason) != "" {
+			summary += "\nReason: " + strings.TrimSpace(reason)
+		}
+		return g.Prompt(ctx, tc, summary), true
+	}
+	if g.Stage == SpecStageImplementing {
 		return Decision{}, false
 	}
 	switch toolName {
-	case "Proposal", "Specify", "Design", "Plan", "Tasks", "AskUserQuestion", "SpecStatus", "SpecEdit", "SpecList", "SpecReset", "SpecConfig", "Clarify", "Analyze", "Checklist", "Constitution", "Converge":
+	case "Proposal", "Specify", "Design", "Plan", "Tasks", "AskUserQuestion", "SpecInterview", "SpecMockup", "SpecAdvancePhase", "SpecStatus", "SpecEdit", "SpecList", "SpecReset", "SpecConfig", "Clarify", "Analyze", "Checklist", "Constitution", "Converge":
 		if !g.toolAllowed(toolName) {
 			return Decision{Outcome: DecisionDeny, Reason: ReasonSpecGate, Message: g.denialReason(toolName)}, true
 		}

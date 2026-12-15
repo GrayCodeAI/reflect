@@ -134,3 +134,26 @@ func sanitizeTitle(s string) string {
 	}
 	return s
 }
+
+// TriggerAutoTitleAsync fires a non-blocking once-per-session LLM title
+// generation pass on the first conversation turn, logging session.title on success.
+func (s *Session) TriggerAutoTitleAsync(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.titleStarted {
+		s.mu.Unlock()
+		return
+	}
+	s.titleStarted = true
+	s.mu.Unlock()
+
+	if j := s.Persistence().Journal(); j != nil && len(j.OfType("session.title")) > 0 {
+		return
+	}
+	bgCtx := context.WithoutCancel(ctx)
+	go func() {
+		_, _ = s.GenerateTitle(bgCtx)
+	}()
+}

@@ -14,6 +14,7 @@ import (
 	contracts "github.com/GrayCodeAI/reflect/internal/contracts/policy"
 	"github.com/GrayCodeAI/reflect/internal/governance"
 	"github.com/GrayCodeAI/reflect/internal/hooks"
+	"github.com/GrayCodeAI/reflect/internal/mockup"
 	"github.com/GrayCodeAI/reflect/internal/observability/metrics"
 	"github.com/GrayCodeAI/reflect/internal/permissions"
 	"github.com/GrayCodeAI/reflect/internal/permissions/stableid"
@@ -1024,7 +1025,7 @@ func specApprovalSummary(slug string) string {
 	dir := filepath.Join(cwd, ".reflect", "specs", slug)
 
 	var b strings.Builder
-	for _, f := range []string{"proposal.md", "spec.md", "design.md", "plan.md", "tasks.md"} {
+	for _, f := range []string{"learnings.md", "interview.md", "proposal.md", "spec.md", "design.md", "plan.md", "tasks.md"} {
 		content, err := os.ReadFile(filepath.Join(dir, f)) // #nosec G304 -- path provided by caller via tool/task parameters, inherent to this dev CLI's file operations
 		if err != nil {
 			continue
@@ -1035,6 +1036,19 @@ func specApprovalSummary(slug string) string {
 			preview = toolsafety.TruncateToUTF8Boundary(preview, maxPreview) + "..."
 		}
 		fmt.Fprintf(&b, "## %s\n%s\n\n", f, preview)
+	}
+	mockupsDir := filepath.Join(dir, "mockups")
+	if files, err := mockup.ListFiles(mockupsDir); err == nil && len(files) > 0 {
+		rec, approved, _ := mockup.LoadApproval(mockupsDir)
+		status := "draft"
+		if approved {
+			status = "approved"
+		}
+		fmt.Fprintf(&b, "## mockups (%s)\nFiles: %s\n", status, strings.Join(files, ", "))
+		if rec.Notes != "" {
+			fmt.Fprintf(&b, "Notes: %s\n", rec.Notes)
+		}
+		b.WriteByte('\n')
 	}
 	if phases > 0 {
 		fmt.Fprintf(&b, "Phases: %d\n", phases)

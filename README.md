@@ -44,7 +44,7 @@ is a separate, independently released model runtime used through its public API.
 
 ## Status
 
-**Reflect 1.1.0 is released.** Prebuilt archives are on the
+**Reflect 1.2.0 is released.** Prebuilt archives are on the
 [releases page](https://github.com/GrayCodeAI/reflect/releases), and the install
 script below fetches, verifies and installs them. The project keeps hardening in
 the open: 1.x releases preserve the documented CLI, JSON/JSONL and integration
@@ -55,20 +55,20 @@ at [graycodeai.com](https://graycodeai.com/changelog).
 
 ## Install
 
-Install v1.1.0 on linux, macOS or Windows (amd64/arm64; on Windows run `install.sh` from Git Bash, MSYS2 or Cygwin):
+Install v1.2.0 on linux, macOS or Windows (amd64/arm64; on Windows run `install.sh` from Git Bash, MSYS2 or Cygwin):
 
 ```bash
 # Script: installs ~/.reflect/bin/reflect-<version> and links it as ~/.reflect/bin/reflect.
 # Always checks the archive's SHA-256 against checksums.txt; also verifies the
 # cosign signature of checksums.txt when cosign is installed (it says so when
 # it is not). Set REFLECT_REQUIRE_COSIGN=1 to refuse installing without cosign.
-curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/v1.1.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/v1.2.0/install.sh | sh
 
 # Pin a version or choose the install prefix (see: sh install.sh --help)
-curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/v1.1.0/install.sh | sh -s -- --version 1.1.0 --prefix "$HOME/.reflect"
+curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/v1.2.0/install.sh | sh -s -- --version 1.2.0 --prefix "$HOME/.reflect"
 
 # Go toolchain (Go 1.27.2+): build the tagged module from source
-go install github.com/GrayCodeAI/reflect/cmd/reflect@v1.1.0
+go install github.com/GrayCodeAI/reflect/cmd/reflect@v1.2.0
 ```
 
 Each release carries `reflect_<version>_<os>_<arch>` archives for
@@ -143,7 +143,7 @@ ticket and repository. See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full
 local workflow and its current limits.
 
 Optional: install the current `main` with the Go toolchain. `@latest`
-resolves to the newest Reflect release (v1.1.0 today); pin an explicit version
+resolves to the newest Reflect release (v1.2.0 today); pin an explicit version
 for reproducible installs.
 ```bash
 go install github.com/GrayCodeAI/reflect/cmd/reflect@main
@@ -273,11 +273,22 @@ never grants additional permissions. `/permission` manages tiers, rules, trust,
 and dry-run; `/autonomy` remains available for tier settings. Loading a local
 skill reads its instructions; subsequent tool calls follow their own permissions.
 
-For complex work, `/spec` opens an optional advanced workflow with proposal,
-specification, design, plan, tasks, and explicit implementation approval. It gates
-implementation at every permission tier, including Autonomous. `/spec status`
-reports progress; `/spec reset` leaves the workflow. Ordinary Plan mode does not
-start it or create its document set.
+For complex work, `/spec` opens an optional advanced workflow with discovery
+interviews (`AskUserQuestion` + `SpecInterview` + CAPA clarification memory),
+isolated loopback interactive HTML mockups (`SpecMockup`, `/spec mockup verify`,
+`/spec mockup open`), proposal/spec/design/plan/tasks phases, explicit
+implementation approval, fresh-context slice execution (`/spec run [--verify "<cmd>"] [--max N] [--parallel] [--sandbox auto|os]` /
+`reflect spec run`), and safe archive+rollback restarts (`/spec restart --stash`).
+It gates implementation at every permission tier, including Autonomous.
+`/spec status` reports progress; `/spec phases` lists `tasks.md` slices;
+`/spec reset` leaves the workflow. Ordinary Plan mode does not start it or
+create its document set.
+
+When splitting cleanly separable implementation work across parallel branches,
+use `/children`, `/children compare`, `/children diff <id>`,
+`/children merge <id> [merge|squash|ff]`, and `/children drop <id> [--force]`
+(also exposed via `reflect web` and daemon HTTP APIs), with optional OS-sandbox
+isolation (`sandbox="auto"` / `"os"`).
 
 ### MCP & LSP Support
 
@@ -604,8 +615,11 @@ Embed Reflect through its [Go, Python and TypeScript SDKs](./sdk/README.md). The
 ### Coding-agent evaluation
 
 Run `go run ./cmd/reflect eval loop --smoke` for a credential-free coding task.
-With a configured model, `reflect eval loop --task all` grades three Go repairs
-and saves the submitted code, transcript and verdict for each trial.
+With a configured model, `reflect eval loop --task all` grades single-file repairs,
+and `--suite spec|clarify|all` runs multi-file `Spec2Repo` and
+`ClarifyCodeBench` suites across Go and Python, prints aggregate scorecards
+with `--scorecard`, and saves the submitted code, transcript and verdict for
+each trial.
 [Run the harness and add a task](docs/architecture/reflect-harness.md#running-a-coding-agent-evaluation).
 
 ### Performance & Benchmarks

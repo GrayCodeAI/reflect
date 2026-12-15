@@ -12,6 +12,7 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
 	"github.com/GrayCodeAI/reflect/internal/jobs"
+	"github.com/GrayCodeAI/reflect/internal/mockup"
 	"github.com/GrayCodeAI/reflect/internal/schedule"
 	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/tool"
@@ -88,14 +89,18 @@ func (s *Server) browserSessionActivity(w http.ResponseWriter, r *http.Request) 
 			activeJobs = append(activeJobs, sessionJob{ID: job.ID, Label: job.Label, Status: job.Status, StartedAt: job.StartedAt})
 		}
 	}
+	mockupPreviews := mockup.DefaultManager().List()
+	children, _ := collectSessionChildren(r.Context(), id, record.CWD)
 	writeJSON(w, http.StatusOK, struct {
 		Tasks            []taskSummary           `json:"tasks"`
 		Goals            []string                `json:"goals"`
 		Reminders        []schedule.Item         `json:"reminders"`
 		Jobs             []sessionJob            `json:"jobs"`
 		Workflows        []*activityWorkflow     `json:"workflows"`
+		MockupPreviews   []mockup.PreviewInfo    `json:"mockup_previews,omitempty"`
+		Children         []ChildSessionSummary   `json:"children,omitempty"`
 		ScheduleControls BrowserScheduleControls `json:"schedule_controls"`
-	}{tasks, goals, reminders, activeJobs, projectWorkflowHistory(events, live), s.scheduleControls()})
+	}{tasks, goals, reminders, activeJobs, projectWorkflowHistory(events, live), mockupPreviews, children, s.scheduleControls()})
 }
 
 // BrowserScheduleControls is resolved from the selected schedule tool bindings.

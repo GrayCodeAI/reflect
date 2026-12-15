@@ -1078,6 +1078,45 @@ func (s *PermissionService) SpecPhaseProgress() (current, total int) {
 	return s.perm.Phase, s.perm.Phases
 }
 
+// AdvanceSpecPhase increments the active implementation phase counter and
+// returns the updated (current, total) pair.
+func (s *PermissionService) AdvanceSpecPhase() (current, total int) {
+	if s == nil {
+		return 0, 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.perm == nil {
+		return 0, 0
+	}
+	s.perm.AdvancePhase()
+	s.perm.Revision++
+	return s.perm.Phase, s.perm.Phases
+}
+
+// RestartSpec archives-and-restarts the workflow state back to Proposal under
+// newSlug while clearing completed stage flags and phase counters.
+func (s *PermissionService) RestartSpec(newSlug string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.perm == nil {
+		s.mu.Unlock()
+		return
+	}
+	s.perm.ResetSpecWorkflow()
+	s.perm.Stage = safety.SpecStageProposal
+	s.perm.SpecSlug = newSlug
+	s.perm.Revision++
+	journal := s.journal
+	stage := spec.StringFromStageEnum(int(s.perm.Stage))
+	s.mu.Unlock()
+	if journal != nil {
+		journal.AppendSpec(stage, newSlug)
+	}
+}
+
 // AdvanceSpecStage records the next spec workflow transition through the
 // permission service instead of exposing the underlying engine to callers.
 func (s *PermissionService) AdvanceSpecStage(toolName string) {

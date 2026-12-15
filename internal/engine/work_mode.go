@@ -28,7 +28,7 @@ var EssentialModelTools = []string{
 	"Bash", "Read", "Write", "Edit", "StructuredEdit", "MultiEdit",
 	"LS", "Glob", "Grep",
 	"WebFetch", "WebSearch", "ToolSearch", "Skill",
-	"Agent", "AskUserQuestion", "TodoWrite",
+	"Agent", "MultiAgent", "AskUserQuestion", "TodoWrite",
 	"TaskOutput", "TaskStop", "WaitTasks", "KillTask", "Monitor",
 	"LSP", "Browser", "Screenshot",
 }
@@ -37,7 +37,7 @@ var EssentialModelTools = []string{
 var PlanModelTools = []string{
 	"Read", "LS", "Glob", "Grep", "Bash", "RemoteRead", "RemoteList",
 	"WebFetch", "WebSearch", "ToolSearch", "Skill",
-	"AskUserQuestion",
+	"Agent", "MultiAgent", "AskUserQuestion",
 	"CodeSearch", "CodeGraph", "Impact",
 }
 
@@ -52,12 +52,15 @@ var ReviewModelTools = []string{
 const workModePlanPrompt = `## Work mode: PLAN
 Research the request and produce one concise Markdown implementation plan.
 - Prefer Read, Grep, Glob, LS, and read-only Bash inspection.
-- Do not modify files or run mutating commands.
+- Do not modify files or run mutating commands directly in this thread.
+- Keep task decomposition, architecture, and interface design in this main thread — do NOT spawn sub-agents or swarms just to break down a coupled task.
+- Ask clarifying questions via AskUserQuestion when requirements or tradeoffs are ambiguous instead of silently guessing.
 - Include the goal, approach, files affected, ordered steps, and verification.
 - Keep everything in this one plan; do not create proposal, specification, design, or tasks files.
 - Do not invoke the advanced spec workflow unless the user explicitly starts /spec.
 - The interactive host saves your final answer as the session's single plan document.
-- End with a concrete step list the user can review before switching to Build mode.`
+- Once the plan and interfaces are clear, if the user asks to spin off parallel implementation threads for cleanly independent slices (for example, implementing separate characters, modules, or endpoints), you may call Agent or MultiAgent with subagent_type='general-purpose' and isolation='worktree' — each write-capable child requires explicit user approval and runs in its own preserved git worktree and resumable child session.
+- End with a concrete step list the user can review before switching to Build mode or spinning off child sessions.`
 
 const workModeReviewPrompt = `## Work mode: REVIEW
 You are in review mode. Inspect code and report findings with file:line evidence.

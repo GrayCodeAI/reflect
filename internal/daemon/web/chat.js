@@ -233,7 +233,144 @@ async function refreshActivity() {
     renderActivityGroup(target, "Background jobs", data.jobs, (row, item) => {
       row.textContent = (item.label || item.id) + " · " + item.status;
     });
+    renderActivityGroup(target, "Child sessions", data.children, (row, child) => {
+      const summary = document.createElement("span");
+      const parts = [child.name || child.id];
+      if (child.worktree) {
+        parts.push(child.worktree.branch + " (+" + child.worktree.commits_ahead + ", dirty:" + (child.worktree.dirty_files ? child.worktree.dirty_files.length : 0) + ")");
+        if (child.worktree.has_conflicts) parts.push("CONFLICTS");
+      }
+      summary.textContent = parts.join(" · ");
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.textContent = "Open";
+      openBtn.addEventListener("click", () => openSession(child));
+      row.append(summary, " ", openBtn);
+
+      if (child.worktree && child.worktree.branch) {
+        const diffPre = document.createElement("pre");
+        diffPre.className = "child-diff";
+        diffPre.hidden = true;
+
+        const diffBtn = document.createElement("button");
+        diffBtn.type = "button";
+        diffBtn.textContent = "Diff";
+        diffBtn.addEventListener("click", async () => {
+          if (!diffPre.hidden) { diffPre.hidden = true; return; }
+          try {
+            const resp = await request(`/v1/sessions/${encodeURIComponent(id)}/children/${encodeURIComponent(child.id)}/diff`);
+            const payload = await resp.json();
+            diffPre.textContent = payload.diff || "No changes.";
+            diffPre.hidden = false;
+          } catch (err) {
+            el("status").textContent = err.message;
+          }
+        });
+        row.append(" ", diffBtn);
+
+        for (const [label, strategy] of [["Merge", "merge"], ["Squash", "squash"], ["FF", "ff"]]) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = label;
+          btn.addEventListener("click", async () => {
+            try {
+              const resp = await request(`/v1/sessions/${encodeURIComponent(id)}/children/${encodeURIComponent(child.id)}/merge`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ strategy }),
+              });
+              const payload = await resp.json();
+              el("status").textContent = payload.summary || ("Merged " + child.worktree.branch);
+              await refreshActivity();
+            } catch (err) {
+              el("status").textContent = err.message;
+            }
+          });
+          row.append(" ", btn);
+        }
+
+        const dropBtn = document.createElement("button");
+        dropBtn.type = "button";
+        dropBtn.textContent = "Drop";
+        let forceDrop = false;
+        dropBtn.addEventListener("click", async () => {
+          try {
+            const q = forceDrop ? "?force=true" : "";
+            const resp = await request(`/v1/sessions/${encodeURIComponent(id)}/children/${encodeURIComponent(child.id)}${q}`, {
+              method: "DELETE",
+            });
+            const payload = await resp.json();
+            el("status").textContent = payload.summary || "Dropped worktree.";
+            await refreshActivity();
+          } catch (err) {
+            forceDrop = true;
+            dropBtn.textContent = "Force drop";
+            el("status").textContent = err.message + " (click Force drop to discard)";
+          }
+        });
+        row.append(" ", dropBtn, diffPre);
+      }
+    });
+    let mockupEntries = Array.isArray(data.mockup_previews) ? data.mockup_previews : [];
+    try {
+      const mResp = await request("/v1/specs/mockups");
+      const mData = await mResp.json();
+      if (Array.isArray(mData.specs) && mData.specs.length) mockupEntries = mData.specs;
+    } catch { /* fall back to running activity previews */ }
+    renderActivityGroup(target, "Interactive mockups", mockupEntries, (row, item) => {
+      const label = (item.slug || "spec") + (item.approved ? " (approved)" : " (draft)");
+      if (typeof item.url === "string" && item.url.startsWith("http://127.0.0.1:")) {
+        const link = document.createElement("a");
+        link.href = item.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = label + " — open preview";
+        row.append(link);
+      } else {
+        const span = document.createElement("span");
+        span.textContent = label;
+        const launch = document.createElement("button");
+        launch.type = "button";
+        launch.textContent = "Launch preview";
+        launch.addEventListener("click", async () => {
+          try {
+            const resp = await request("/v1/specs/mockups/preview", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ slug: item.slug }),
+            });
+            const opened = await resp.json();
+            if (typeof opened.url === "string" && opened.url.startsWith("http://127.0.0.1:")) {
+              window.open(opened.url, "_blank", "noopener,noreferrer");
+            }
+            await refreshActivity();
+          } catch (err) {
+            el("status").textContent = err.message;
+          }
+        });
+        row.append(span, " ", launch);
+      }
+      if (Array.isArray(item.files) && item.files.length) {
+        row.append(" · " + item.files.join(", "));
+      }
+    });
     renderActivityGroup(target, "Workflow runs", data.workflows, (row, run) => renderWorkflow(row, run, expanded));
+    try {
+      const oResp = await request(`/v1/sessions/${encodeURIComponent(id)}/outline`);
+      const oData = await oResp.json();
+      renderActivityGroup(target, "Turn outline", oData.turns, (row, turn) => {
+        const preview = turn.user_preview || "(empty)";
+        row.textContent = `#${turn.turn} · ${turn.tool_calls || 0} calls` +
+          (turn.tool_errors ? ` (${turn.tool_errors} err)` : "") + ` · ${preview}`;
+      });
+    } catch { /* outline unavailable on standalone test doubles */ }
+    try {
+      const sResp = await request("/v1/superagent/attention");
+      const sData = await sResp.json();
+      renderActivityGroup(target, "Superagent attention", sData.items, (row, item) => {
+        row.textContent = [item.title || item.summary || item.id, item.status || item.priority].filter(Boolean).join(" · ");
+      });
+    } catch { /* superagent queue unavailable when disabled */ }
     if (!target.childElementCount) target.textContent = "No recorded activity for this session.";
     syncReminderControls();
   } catch (error) {
@@ -244,6 +381,30 @@ el("session-activity").addEventListener("toggle", () => {
   if (el("session-activity").open) refreshActivity();
 });
 el("refresh-activity").addEventListener("click", refreshActivity);
+if (el("export-session")) {
+  el("export-session").addEventListener("click", async () => {
+    if (!current || busy) return;
+    const btn = el("export-session");
+    btn.disabled = true;
+    try {
+      const resp = await request(`/v1/sessions/${encodeURIComponent(current)}/export`);
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `session-${current}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      el("status").textContent = "Exported session archive.";
+    } catch (err) {
+      el("status").textContent = err.message;
+    } finally {
+      btn.disabled = busy;
+    }
+  });
+}
 el("new-reminder").addEventListener("click", () => openReminder());
 el("cancel-reminder").addEventListener("click", closeReminder);
 el("reminder-form").addEventListener("submit", event => {
@@ -270,6 +431,7 @@ function setBusy(value) {
 
 function drawSessions() {
   setTerminalSession(current, request);
+  if (el("export-session")) el("export-session").hidden = !current;
   if (activitySession !== current) {
     activitySession = current;
     el("activity-list").replaceChildren();
@@ -293,7 +455,11 @@ function drawSessions() {
     button.disabled = busy;
     button.setAttribute("aria-current", String(session.id === current));
     const name = document.createElement("span");
-    name.textContent = session.name || session.preview || session.id;
+    const label = session.name || session.preview || session.id;
+    name.textContent = session.parent_session_id ? "↳ " + label : label;
+    if (session.parent_session_id) {
+      button.title = "Child of " + session.parent_session_id;
+    }
     const time = document.createElement("small");
     time.textContent = new Date(session.updated_at).toLocaleDateString();
     button.append(name, time);
@@ -383,7 +549,14 @@ async function openSession(summary) {
     current = summary.id;
     offset = start;
     el("title").textContent = detail.name || summary.name || summary.preview || "Saved session";
-    el("metadata").textContent = [detail.provider, detail.model, detail.agent, detail.cwd].filter(Boolean).join(" · ");
+    el("metadata").textContent = [
+      detail.parent_session_id ? "child of " + detail.parent_session_id : "",
+      detail.branch_summary,
+      detail.provider,
+      detail.model,
+      detail.agent,
+      detail.cwd,
+    ].filter(Boolean).join(" · ");
     el("earlier").hidden = !offset;
     el("session-options").hidden = true;
     el("status").textContent = "";

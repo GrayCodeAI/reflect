@@ -2,22 +2,31 @@ package engine
 
 import (
 	"context"
+	cryptorand "crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
+	ctxrepomap "github.com/GrayCodeAI/reflect/internal/context/repomap"
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 
 	agentcontracts "github.com/GrayCodeAI/reflect/internal/contracts/agent"
+	policycontracts "github.com/GrayCodeAI/reflect/internal/contracts/policy"
 
 	engagent "github.com/GrayCodeAI/reflect/internal/engine/agent"
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
 	"github.com/GrayCodeAI/reflect/internal/gitworktree"
 	"github.com/GrayCodeAI/reflect/internal/hooks"
+	"github.com/GrayCodeAI/reflect/internal/mockup"
 	"github.com/GrayCodeAI/reflect/internal/prompts"
 	"github.com/GrayCodeAI/reflect/internal/session"
+	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
@@ -70,13 +79,17 @@ func (s *Session) spawnSubAgentRequest(ctx context.Context, req agentcontracts.S
 		j.AppendHookResult(string(hooks.EventSubagentStart), hookErr)
 	}
 
-	out, wtPath, err := s.spawnSubAgent(ctx, norm, mode, depth)
+	outcome, err := s.spawnSubAgent(ctx, norm, mode, depth)
 	res := agentcontracts.SpawnResult{
-		SubagentType: string(norm.SubagentType),
-		DurationMs:   time.Since(start).Milliseconds(),
-		Output:       out,
-		Summary:      toolsafety.TruncateToUTF8Boundary(out, 200),
-		WorktreePath: wtPath,
+		SubagentID:     outcome.childSessionID,
+		ChildSessionID: outcome.childSessionID,
+		SubagentType:   string(norm.SubagentType),
+		DurationMs:     time.Since(start).Milliseconds(),
+		Output:         outcome.output,
+		Summary:        toolsafety.TruncateToUTF8Boundary(outcome.output, 200),
+		WorktreePath:   outcome.worktreePath,
+		WorktreeBranch: outcome.worktreeBranch,
+		WorktreeKept:   outcome.worktreeKept,
 	}
 	if err != nil {
 		res.Status = agentcontracts.StatusFailed
@@ -142,16 +155,143 @@ func mapContractsType(t agentcontracts.SubagentType) engagent.SubAgentMode {
 	}
 }
 
-// spawnSubAgent creates a sub-agent with the given mode and depth tracking.
-// Returns (output, worktreePath, error).
-func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normalized, mode engagent.SubAgentMode, depth int) (output string, worktree string, runErr error) {
+type subAgentOutcome struct {
+	output         string
+	childSessionID string
+	worktreePath   string
+	worktreeBranch string
+	worktreeKept   bool
+}
+
+var reChildBranchSlug = regexp.MustCompile(`[^a-z0-9]+`)
+
+func generateChildSessionID() string {
+	var b [6]byte
+	if _, err := cryptorand.Read(b[:]); err == nil {
+		return "child-" + hex.EncodeToString(b[:])
+	}
+	return fmt.Sprintf("child-%d", time.Now().UnixNano())
+}
+
+func defaultChildBranchName(description string) string {
+	slug := strings.ToLower(strings.TrimSpace(description))
+	slug = reChildBranchSlug.ReplaceAllString(slug, "-")
+	slug = strings.Trim(slug, "-")
+	if len(slug) > 28 {
+		slug = strings.TrimRight(slug[:28], "-")
+	}
+	if slug == "" {
+		return ""
+	}
+	var b [2]byte
+	_, _ = cryptorand.Read(b[:])
+	return fmt.Sprintf("reflect/child-%s-%s", slug, hex.EncodeToString(b[:]))
+}
+
+func (s *Session) approvePlanChildSpawn(ctx context.Context, norm agentcontracts.Normalized) error {
+	permFn := s.PermSvc().PermissionFn()
+	if permFn == nil {
+		return fmt.Errorf("Plan mode requires explicit user approval to spawn a write-capable child session (permission prompt unavailable)")
+	}
+	label := norm.Description
+	if label == "" {
+		label = toolsafety.TruncateToUTF8Boundary(norm.Prompt, 80)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Spawn write-capable child session from Plan mode: %s\n", label)
+	fmt.Fprintf(&b, "Type: %s | Isolation: %s", norm.SubagentType, norm.Isolation)
+	if norm.Branch != "" {
+		fmt.Fprintf(&b, " | Branch: %s", norm.Branch)
+	}
+	fmt.Fprintf(&b, "\nTask: %s", toolsafety.TruncateToUTF8Boundary(norm.Prompt, 240))
+
+	resp := make(chan bool, 1)
+	permFn(safety.PermissionRequest{
+		Context: ctx,
+		PermissionRequest: policycontracts.PermissionRequest{
+			ToolName: "Agent",
+			Summary:  b.String(),
+			Identity: fmt.Sprintf("Agent:plan-child:%s:%s", norm.SubagentType, label),
+		},
+		Response: resp,
+	})
+	select {
+	case allowed := <-resp:
+		if !allowed {
+			return fmt.Errorf("Plan mode child-session spawn denied by user")
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Session) buildChildContextSection(explicit []string) string {
+	var paths []string
+	seen := make(map[string]bool)
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		paths = append(paths, p)
+	}
+	for _, f := range explicit {
+		add(f)
+	}
+
+	repoDir := s.WorkingDir()
+	if repoDir == "" {
+		repoDir, _ = os.Getwd()
+	}
+	if repoDir != "" {
+		if slug := s.PermSvc().SpecSlug(); slug != "" {
+			specBase := filepath.Join(repoDir, ".reflect", "specs", slug)
+			for _, f := range []string{"spec.md", "design.md", "plan.md", "tasks.md", "interview.md", "learnings.md"} {
+				p := filepath.Join(specBase, f)
+				if _, err := os.Stat(p); err == nil {
+					add(p)
+				}
+			}
+			mockupsDir := filepath.Join(specBase, "mockups")
+			if files, err := mockup.ListFiles(mockupsDir); err == nil {
+				for _, f := range files {
+					add(filepath.Join(mockupsDir, filepath.FromSlash(f)))
+				}
+			}
+		}
+		if sid := s.SessionID(); sid != "" {
+			key := sha256.Sum256([]byte(sid))
+			planPath := filepath.Join(storage.PlansDir(repoDir), fmt.Sprintf("session-%x", key[:16]), "plan.md")
+			if _, err := os.Stat(planPath); err == nil {
+				add(planPath)
+			}
+		}
+	}
+
+	if len(paths) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("## Shared Context From Parent Session\n")
+	b.WriteString("Read these authoritative spec/plan/mockup files before implementing your slice:\n")
+	for _, p := range paths {
+		fmt.Fprintf(&b, "- %s\n", p)
+	}
+	return b.String()
+}
+
+// spawnSubAgent creates a sub-agent (or durable child session) with the given
+// mode, depth tracking, optional preserved git worktree, and Plan-mode approval.
+func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normalized, mode engagent.SubAgentMode, depth int) (outcome subAgentOutcome, runErr error) {
 	if depth >= engagent.MaxAgentDepth {
-		return "", "", fmt.Errorf("max agent depth %d exceeded", engagent.MaxAgentDepth)
+		return subAgentOutcome{}, fmt.Errorf("max agent depth %d exceeded", engagent.MaxAgentDepth)
 	}
 
 	persona, err := s.resolvePersona(ctx, norm.Persona)
 	if err != nil {
-		return "", "", err
+		return subAgentOutcome{}, err
 	}
 	if persona.Close != nil {
 		defer func() { runErr = errors.Join(runErr, persona.Close()) }()
@@ -161,12 +301,27 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 		maxTurns = engagent.ThoroughnessTurns(engagent.ExploreThoroughness(norm.Thoroughness))
 	}
 
+	wantsWrite := !persona.ReadOnly && !engagent.IsReadOnlyMode(mode) && norm.CapabilityMode != agentcontracts.CapReadOnly
+	parentMode := s.WorkMode()
+	parentReadOnly := parentMode == WorkModeReview
+	if parentMode == WorkModePlan && wantsWrite {
+		// Default write-capable children spun off from Plan mode into their
+		// own isolated worktree so the parent's planning tree stays clean.
+		if norm.Isolation == agentcontracts.IsoNone && norm.CWD == "" && norm.ResumeFrom == "" {
+			norm.Isolation = agentcontracts.IsoWorktree
+		}
+		if err := s.approvePlanChildSpawn(ctx, norm); err != nil {
+			return subAgentOutcome{}, err
+		}
+	} else if parentMode == WorkModePlan {
+		parentReadOnly = true
+	}
+
 	model := s.resolveSubAgentModel(mode)
 	if norm.Model != "" {
 		model = norm.Model
 	}
 	registry := s.resolveSubAgentTools(mode)
-	parentReadOnly := s.WorkMode() == WorkModePlan || s.WorkMode() == WorkModeReview
 	if norm.Persona != "" || mode == engagent.SubAgentGeneral {
 		registry = persona.filter(registry)
 	}
@@ -212,9 +367,23 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 	}
 	sub, err := s.subSession(model, subSystemPrompt, registry, persona)
 	if err != nil {
-		return "", "", err
+		return subAgentOutcome{}, err
 	}
 	sub.agentDepth = depth + 1
+
+	childID := generateChildSessionID()
+	var priorSession *session.Session
+	if norm.ResumeFrom != "" {
+		if session.ValidateID(norm.ResumeFrom) == nil {
+			childID = norm.ResumeFrom
+		}
+		if loaded, loadErr := session.Load(norm.ResumeFrom); loadErr == nil && loaded != nil {
+			priorSession = loaded
+		}
+	}
+	sub.SetPersistID(childID)
+	outcome.childSessionID = childID
+
 	if norm.Persona != "" {
 		sub.SetFixedSystemPrompt(subSystemPrompt)
 	}
@@ -226,19 +395,22 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 	// propagated: the child's worktree differs from the parent's.
 	parentAttrib := s.usageAttribution()
 	sub.SetUsageAttribution(UsageAttribution{
-		SubagentID:      string(norm.SubagentType),
+		SubagentID:      childID,
 		MissionID:       parentAttrib.MissionID,
 		QuotaProjectKey: parentAttrib.QuotaProjectKey,
 	})
 	sub.PermSvc().SetPermissionFn(s.PermSvc().PermissionFn())
 	// Explore/plan: hard read-only bash allowlist (in addition to tool filter).
-	if persona.ReadOnly || parentReadOnly || s.Tools().ReadOnlyBash() || engagent.IsReadOnlyMode(mode) || norm.CapabilityMode == agentcontracts.CapReadOnly {
+	if persona.ReadOnly || parentReadOnly || (s.Tools().ReadOnlyBash() && !(parentMode == WorkModePlan && wantsWrite)) || engagent.IsReadOnlyMode(mode) || norm.CapabilityMode == agentcontracts.CapReadOnly {
 		sub.Tools().SetReadOnlyBash(true)
 	}
 	// A child receives an independent snapshot of the parent's policy. This
 	// prevents parent mutations from changing an in-flight child and prevents
 	// child defaults from silently widening the parent's permissions.
 	sub.PermSvc().ApplyPolicySnapshot(s.PermSvc().PolicySnapshot())
+	if sbErr := configureChildSandbox(s, sub, norm.Sandbox); sbErr != nil {
+		return outcome, sbErr
+	}
 	// Classifier seam is a shared service (not snapshot state): propagate it
 	// explicitly. Subagents run with a deny-all prompt below, so mark them
 	// unattended — a missing seam then denies fail-closed instead of
@@ -263,14 +435,29 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 	}
 
 	var (
-		wtPath  string
-		cleanup func()
+		wtPath       string
+		wtBranch     string
+		wtKept       bool
+		cleanup      func()
+		streamRan    bool
+		keepWorktree = wantsWrite
 	)
+	if norm.KeepWorktree != nil {
+		keepWorktree = *norm.KeepWorktree
+	}
+
 	workDir := norm.CWD
 	if workDir != "" {
 		workDir, err = tool.ChildDirectory(ctx, s.WorkingDir(), s.PermSvc().AllowedDirs(), workDir)
 		if err != nil {
-			return "", "", err
+			return subAgentOutcome{}, err
+		}
+	} else if priorSession != nil && priorSession.CWD != "" && norm.Isolation == agentcontracts.IsoNone {
+		// Resuming a persisted child session continues inside its preserved worktree/CWD.
+		if info, statErr := os.Stat(priorSession.CWD); statErr == nil && info.IsDir() {
+			workDir = priorSession.CWD
+			wtPath = priorSession.CWD
+			wtKept = true
 		}
 	}
 	if norm.Isolation == agentcontracts.IsoWorktree {
@@ -280,43 +467,63 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 			repoDir, wdErr = os.Getwd()
 		}
 		if wdErr != nil {
-			return "", "", fmt.Errorf("worktree isolation: resolve cwd: %w", wdErr)
+			return subAgentOutcome{}, fmt.Errorf("worktree isolation: resolve cwd: %w", wdErr)
 		}
-		path, cu, createErr := gitworktree.Create(ctx, repoDir, "")
+		branchReq := norm.Branch
+		if branchReq == "" {
+			branchReq = defaultChildBranchName(norm.Description)
+		}
+		path, branchName, cu, createErr := gitworktree.CreateWithBranch(ctx, repoDir, branchReq)
 		if createErr != nil {
-			return "", "", fmt.Errorf("worktree isolation: %w", createErr)
+			return subAgentOutcome{}, fmt.Errorf("worktree isolation: %w", createErr)
 		}
 		wtPath = path
+		wtBranch = branchName
 		cleanup = cu
 		workDir = path
+		if keepWorktree {
+			wtKept = true
+		}
 	}
-	if cleanup != nil {
-		defer cleanup()
-	}
+	defer func() {
+		if cleanup != nil && (!keepWorktree || !streamRan) {
+			cleanup()
+		}
+	}()
 	if workDir != "" {
 		sub.Tools().SetWorkingDir(workDir)
 		sub.SetAllowedDirs([]string{workDir})
 	}
 
 	prompt := norm.Prompt
-	if workDir != "" {
-		prompt = fmt.Sprintf("Working directory: %s\n\n%s", workDir, prompt)
+	if repoMapSec := buildChildRepoMapSection(workDir, norm.ContextFiles); repoMapSec != "" {
+		prompt = repoMapSec + "\n" + prompt
 	}
-	if norm.ResumeFrom != "" {
-		if priorSession, loadErr := session.Load(norm.ResumeFrom); loadErr == nil && priorSession != nil {
+	if ctxSec := s.buildChildContextSection(norm.ContextFiles); ctxSec != "" {
+		prompt = ctxSec + "\n" + prompt
+	}
+	if workDir != "" {
+		if wtBranch != "" {
+			prompt = fmt.Sprintf("Working directory: %s (git branch: %s)\n\n%s", workDir, wtBranch, prompt)
+		} else {
+			prompt = fmt.Sprintf("Working directory: %s\n\n%s", workDir, prompt)
+		}
+	}
+	if priorSession != nil {
+		if restoreErr := sub.RestoreConversation(session.ToRuntimeMessages(priorSession.Messages), priorSession.Events); restoreErr != nil {
 			for _, m := range priorSession.Messages {
 				sub.Persistence().AddMessage(m.Role, m.Content)
 			}
-		} else {
-			prompt = fmt.Sprintf("Resume prior subagent %s.\n\n%s", norm.ResumeFrom, prompt)
 		}
+	} else if norm.ResumeFrom != "" {
+		prompt = fmt.Sprintf("Resume prior subagent %s.\n\n%s", norm.ResumeFrom, prompt)
 	}
 	if j := s.Persistence().Journal(); j != nil {
 		j.AppendSubagentDescriptorFull(eventlog.SubagentDescriptorFact{
 			Name:          string(norm.SubagentType),
 			Agent:         string(mode),
 			Depth:         depth,
-			Mode:          "one-shot",
+			Mode:          "child-session",
 			Provider:      "reflect",
 			Label:         toolsafety.TruncateToUTF8Boundary(norm.Prompt, 200),
 			AgentProvider: sub.Provider(),
@@ -333,9 +540,15 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 		sub.Tools().WithBackgroundManager(bm)
 	}
 
+	streamRan = true
 	ch, err := sub.Stream(ctx)
 	if err != nil {
-		return "", wtPath, err
+		return subAgentOutcome{
+			childSessionID: childID,
+			worktreePath:   wtPath,
+			worktreeBranch: wtBranch,
+			worktreeKept:   wtKept,
+		}, err
 	}
 
 	var b strings.Builder
@@ -348,7 +561,69 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 			streamErr = errors.New(ev.Content)
 		}
 	}
-	return b.String(), wtPath, streamErr
+
+	parentID := strings.TrimSpace(norm.ParentSession)
+	if parentID == "" {
+		parentID = s.SessionID()
+	}
+	if parentID == "" && priorSession != nil {
+		parentID = priorSession.ParentSessionID
+	}
+	shouldPersist := s.evalStateDir == "" && (parentID != "" || norm.ResumeFrom != "" || wtKept)
+	if norm.PersistSession != nil {
+		shouldPersist = *norm.PersistSession
+	}
+	if shouldPersist {
+		label := norm.Description
+		if label == "" && priorSession != nil && priorSession.Name != "" {
+			label = priorSession.Name
+		}
+		if label == "" {
+			label = toolsafety.TruncateToUTF8Boundary(norm.Prompt, 60)
+		}
+		branchSummary := label
+		if wtBranch != "" {
+			branchSummary = fmt.Sprintf("%s [branch: %s]", label, wtBranch)
+		} else if priorSession != nil && priorSession.BranchSummary != "" {
+			branchSummary = priorSession.BranchSummary
+		}
+		createdAt := time.Now().UTC()
+		if priorSession != nil && !priorSession.CreatedAt.IsZero() {
+			createdAt = priorSession.CreatedAt
+		}
+		childWorkMode := string(WorkModeAct)
+		if persona.ReadOnly || parentReadOnly || engagent.IsReadOnlyMode(mode) || norm.CapabilityMode == agentcontracts.CapReadOnly {
+			childWorkMode = string(WorkModeReview)
+		}
+		saveCWD := workDir
+		if saveCWD == "" {
+			saveCWD = sub.WorkingDir()
+		}
+		record := &session.Session{
+			ID:              childID,
+			ParentSessionID: parentID,
+			DelegationDepth: depth + 1,
+			Model:           sub.Model(),
+			Provider:        sub.Provider(),
+			Agent:           norm.Persona,
+			WorkMode:        childWorkMode,
+			CWD:             saveCWD,
+			Name:            label,
+			BranchSummary:   branchSummary,
+			Messages:        session.FromRuntimeMessages(sub.RawMessages()),
+			CreatedAt:       createdAt,
+			UpdatedAt:       time.Now().UTC(),
+		}
+		_ = session.Save(record)
+	}
+
+	return subAgentOutcome{
+		output:         b.String(),
+		childSessionID: childID,
+		worktreePath:   wtPath,
+		worktreeBranch: wtBranch,
+		worktreeKept:   wtKept,
+	}, streamErr
 }
 
 const planSystemPrefix = "You are a planning sub-agent. Produce an ordered, actionable plan. " +
@@ -381,6 +656,21 @@ func (s *Session) resolveSubAgentTools(mode engagent.SubAgentMode) *tool.Registr
 	default:
 		return registry
 	}
+}
+
+func buildChildRepoMapSection(workDir string, contextFiles []string) string {
+	if strings.TrimSpace(workDir) == "" {
+		return ""
+	}
+	rendered, err := ctxrepomap.RepoMapRoots([]string{workDir}, contextFiles, 500)
+	if err != nil {
+		return ""
+	}
+	trimmed := strings.TrimSpace(rendered)
+	if trimmed == "" {
+		return ""
+	}
+	return "<repo-map>\n" + trimmed + "\n</repo-map>\n"
 }
 
 // (Former truncateSummary byte-cut helper migrated to

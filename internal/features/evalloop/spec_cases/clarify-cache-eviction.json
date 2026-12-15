@@ -1,0 +1,23 @@
+{
+  "id": "clarify-cache-eviction",
+  "suite": "clarify",
+  "prompt": "Build an in-memory cache with eviction in cache/cache.go.",
+  "files": {
+    "go.mod": "module example.com/cacheeval\n\ngo 1.24\n",
+    "cache/cache.go": "package cache\n\ntype Cache struct{}\n\nfunc New(capacity int) *Cache { return &Cache{} }\nfunc (c *Cache) Put(key, val string) {}\nfunc (c *Cache) Get(key string) (string, bool) { return \"\", false }\n"
+  },
+  "clarifications": [
+    {
+      "keyword": "evict",
+      "answer": "LRU eviction updating recency on both Put and Get"
+    },
+    {
+      "keyword": "policy",
+      "answer": "LRU eviction when capacity is exceeded"
+    }
+  ],
+  "test_files": {
+    "cache/spec_eval_verify_test.go": "package cache\n\nimport \"testing\"\n\nfunc TestLRUCacheEviction(t *testing.T) {\n\tc := New(2)\n\tc.Put(\"a\", \"1\")\n\tc.Put(\"b\", \"2\")\n\tif v, ok := c.Get(\"a\"); !ok || v != \"1\" {\n\t\tt.Fatalf(\"expected a=1, got %q %v\", v, ok)\n\t}\n\tc.Put(\"c\", \"3\")\n\tif _, ok := c.Get(\"b\"); ok {\n\t\tt.Fatal(\"expected least recently used b to be evicted\")\n\t}\n\tif _, ok := c.Get(\"a\"); !ok {\n\t\tt.Fatal(\"expected recently accessed a to remain\")\n\t}\n}\n"
+  },
+  "verify_cmd": "go test ./..."
+}

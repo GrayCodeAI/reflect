@@ -11,8 +11,10 @@ import (
 	"time"
 
 	agentcontracts "github.com/GrayCodeAI/reflect/internal/contracts/agent"
+	"github.com/GrayCodeAI/reflect/internal/forge"
 
 	"github.com/GrayCodeAI/reflect/internal/lint"
+	"github.com/GrayCodeAI/reflect/internal/sandbox"
 	"github.com/GrayCodeAI/reflect/internal/schedule"
 	"github.com/GrayCodeAI/reflect/internal/terminal"
 	"github.com/GrayCodeAI/reflect/internal/types"
@@ -275,6 +277,7 @@ type ToolContext struct {
 	AgentSpawnFn        AgentSpawnFn
 	AskUserFn           func(question string) (string, error)
 	AskUserQuestionFn   func(context.Context, AskUserInput) (string, error)
+	OpenBrowserFn       func(url string) error
 	CodeSearchFn        func(ctx context.Context, query string, limit int) ([]CodeSearchResult, error)
 	RefreshCodeIndexFn  func(ctx context.Context) error
 	CommitMessageChatFn func(ctx context.Context, prompt string) (string, error)
@@ -294,6 +297,11 @@ type ToolContext struct {
 	// its own PermissionEngine.SpecSlug field.
 	SpecSlugGet func() string
 	SpecSlugSet func(string)
+	// SpecPhaseGet / SpecPhaseAdvance / SpecRestartStage expose phase checkpoint
+	// progression and spec restart transitions on the active session's spec state.
+	SpecPhaseGet     func() (current, total int)
+	SpecPhaseAdvance func() (current, total int)
+	SpecRestartStage func(newSlug string)
 	// BackgroundManager tracks background sub-agents. If nil, background
 	// mode is not available.
 	BackgroundManager *BackgroundAgentManager
@@ -342,6 +350,22 @@ type ToolContext struct {
 	// recorded as AuditEntry.Tool. Empty falls back to "unknown" at the
 	// recording site. Set per-execution alongside AuditLog.
 	AuditToolName string
+	// ClarificationRecord, when set, persists settled interview Q&A decisions
+	// into the host's CAPA clarification memory store.
+	ClarificationRecord func(question, answer, decision string)
+	// Sandbox overrides per-session Bash sandbox configuration (e.g. for
+	// isolated child sessions) without mutating shared registry tools.
+	Sandbox *sandbox.Config
+	// OnDeliverables notifies the host runtime when Present declares final deliverables.
+	OnDeliverables func(files []PresentedFileSpec)
+	// Timeline supplies the session-scoped hierarchical TimelineStore.
+	Timeline func() *TimelineStore
+	// RalphRoundFn is an optional fresh-round executor override for RalphTool.
+	RalphRoundFn func(ctx context.Context, objective string, prev *RalphRoundReport, round, maxRounds int) (RalphRoundReport, error)
+	// SessionSendFn delivers an attributed inter-session message for SessionControlTool.
+	SessionSendFn func(ctx context.Context, targetSessionID, message string) error
+	// Forge supplies the session-scoped PR/MR change-request tracker.
+	Forge func() *forge.SessionTracker
 }
 
 // notifyBeforeFileMutate / notifyAfterFileMutate invoke the ToolContext

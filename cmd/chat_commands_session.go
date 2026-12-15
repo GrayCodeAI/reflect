@@ -3,15 +3,67 @@ package cmd
 import (
 	"fmt"
 	"math/rand"
+	"os"
+	"slices"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/GrayCodeAI/reflect/internal/engine"
 	sessionfeature "github.com/GrayCodeAI/reflect/internal/features/session"
 	workspacefeature "github.com/GrayCodeAI/reflect/internal/features/workspace"
 	"github.com/GrayCodeAI/reflect/internal/session"
 )
+
+func (m *chatModel) applyResumedSessionContext(saved *session.Session) string {
+	if m == nil || saved == nil {
+		return ""
+	}
+	m.sessionID = saved.ID
+	if m.session == nil {
+		return ""
+	}
+	m.session.SetPersistID(saved.ID)
+	if saved.WorkMode != "" {
+		_ = m.session.SetWorkMode(engine.WorkMode(saved.WorkMode))
+	}
+	if saved.CWD == "" {
+		return ""
+	}
+	info, err := os.Stat(saved.CWD)
+	if err != nil || !info.IsDir() {
+		return ""
+	}
+	m.session.SetWorkingDir(saved.CWD)
+	if perm := m.session.PermSvc(); perm != nil {
+		dirs := append([]string(nil), perm.AllowedDirs()...)
+		if !slices.Contains(dirs, saved.CWD) {
+			dirs = append(dirs, saved.CWD)
+		}
+		m.session.SetAllowedDirs(dirs)
+	}
+	m.statusLeftKey = saved.CWD
+	m.statusLeftVal = shortenHomePath(saved.CWD)
+	return saved.CWD
+}
+
+func formatResumedSessionBanner(saved *session.Session, resumedDir string) string {
+	if saved == nil {
+		return ""
+	}
+	note := fmt.Sprintf("Resumed session %s", saved.ID)
+	if saved.ParentSessionID != "" {
+		note = fmt.Sprintf("Resumed child session %s (parent: %s)", saved.ID, saved.ParentSessionID)
+	}
+	if saved.BranchSummary != "" {
+		note += "\n" + saved.BranchSummary
+	}
+	if resumedDir != "" {
+		note += "\nWorking directory: " + resumedDir
+	}
+	return note
+}
 
 type sessionSaveResultMsg struct {
 	id  string
@@ -299,14 +351,18 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 				m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 				return m, nil
 			}
-			m.sessionID = s.ID
+			resumedDir := m.applyResumedSessionContext(s)
 			m.invalidateViewportCache()
 			m.messages = []displayMsg{{role: "welcome", content: m.welcomeCache}}
 			m.toolResultExpanded = nil
 			for _, message := range hydrated.Display {
 				m.messages = append(m.messages, displayFromHydrated(message))
 			}
-			m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Recovered: %s\nSession %s ready (%d msgs)", note, s.ID, len(s.Messages))})
+			msgText := fmt.Sprintf("Recovered: %s\nSession %s ready (%d msgs)", note, s.ID, len(s.Messages))
+			if resumedDir != "" && s.ParentSessionID != "" {
+				msgText += "\nWorking directory: " + resumedDir
+			}
+			m.messages = append(m.messages, displayMsg{role: "system", content: msgText})
 			m.viewDirty = true
 			m.autoScroll = false
 			return m, nil
@@ -332,14 +388,14 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 			return m, nil
 		}
-		m.sessionID = saved.ID
+		resumedDir := m.applyResumedSessionContext(saved)
 		m.invalidateViewportCache()
 		m.messages = []displayMsg{{role: "welcome", content: m.welcomeCache}}
 		m.toolResultExpanded = nil
 		for _, message := range hydrated.Display {
 			m.messages = append(m.messages, displayFromHydrated(message))
 		}
-		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Resumed session %s", saved.ID)})
+		m.messages = append(m.messages, displayMsg{role: "system", content: formatResumedSessionBanner(saved, resumedDir)})
 		m.viewDirty = true
 		m.autoScroll = false
 		return m, nil
@@ -619,6 +675,7 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 		}
 		sid := genID()
 		m.sessionID = sid
+		m.session.SetPersistID(sid)
 		if wal, err := session.NewWAL(sid); err == nil {
 			m.wal = wal
 		}

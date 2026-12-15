@@ -73,13 +73,17 @@ type Trial struct {
 	// trajectory.json is the ATIF-v1.8 export, artifacts/ holds recorded
 	// outputs, verifier-result.json is the scorer verdict. Legacy paths
 	// above (transcript/events/source/result) are kept for compatibility.
-	ConfigPath     string       `json:"config_path,omitempty"`
-	TrajectoryPath string       `json:"trajectory_path,omitempty"`
-	ArtifactsDir   string       `json:"artifacts_dir,omitempty"`
-	VerifierPath   string       `json:"verifier_path,omitempty"`
-	ArtifactSHA256 string       `json:"artifact_sha256,omitempty"`
-	Score          float64      `json:"score,omitempty"`
-	Gates          []GateResult `json:"gates,omitempty"`
+	ConfigPath         string       `json:"config_path,omitempty"`
+	TrajectoryPath     string       `json:"trajectory_path,omitempty"`
+	ArtifactsDir       string       `json:"artifacts_dir,omitempty"`
+	VerifierPath       string       `json:"verifier_path,omitempty"`
+	ArtifactSHA256     string       `json:"artifact_sha256,omitempty"`
+	Score              float64      `json:"score,omitempty"`
+	Gates              []GateResult `json:"gates,omitempty"`
+	Suite              string       `json:"suite,omitempty"`
+	Clarified          *bool        `json:"clarified,omitempty"`
+	EarlyQuestionScore float64      `json:"early_question_score,omitempty"`
+	Verified           *bool        `json:"verified,omitempty"`
 }
 
 // TrialConfig is the pinned configuration recorded for one trial
@@ -139,7 +143,7 @@ func RunTrial(ctx context.Context, client engine.ChatClient, provider, model, pr
 			return t, err
 		}
 	}
-	registry, err := newWorkspaceRegistry(work, harness)
+	registry, err := newWorkspaceRegistry(work, harness, false)
 	if err != nil {
 		return t, err
 	}
@@ -148,50 +152,8 @@ func RunTrial(ctx context.Context, client engine.ChatClient, provider, model, pr
 	rt := NewSessionRuntime(client, provider, model, registry, cfg)
 	rt.Harness = harness
 	result, runErr := rt.Run(ctx, work, prompt)
-	if result.Provider != "" || result.Model != "" {
-		t.Provider, t.Model = result.Provider, result.Model
-	}
-	t.Output, t.Events = result.Output, len(result.Events)
-	t.Duration, t.ReproHash = result.Duration.String(), result.ReproHash
-	t.TokensEstimated = result.TokensEstimated
-	t.CostUSD, t.TokensUsed = result.CostUSD, result.TokensUsed
-	t.PromptTokens, t.CompletionTokens = result.PromptTokens, result.CompletionTokens
-	t.CachedTokens, t.CacheWriteTokens = result.CachedTokens, result.CacheWriteTokens
-	if len(result.Transcript) > 0 {
-		t.TranscriptPath = filepath.Join(dir, "transcript.json")
-		if err := os.WriteFile(t.TranscriptPath, result.Transcript, 0o600); err != nil {
-			return t, err
-		}
-	}
-	t.EventsPath = filepath.Join(dir, "events.json")
-	if err := SaveJSON(t.EventsPath, result.Events); err != nil {
-		return t, err
-	}
-	if runErr != nil {
-		t.Status, t.Detail = "error", runErr.Error()
-	}
-
-	// Harbor-style evidence: ATIF trajectory + pinned config. The ATIF
-	// export is derived from the recorded transcript; a transcript that
-	// cannot be exported is an evidence-persistence failure.
-	traj, err := trialTrajectory(result.Transcript, prompt, t, result.TokensUsed, result.CostUSD)
+	traj, err := persistTrialEvidence(dir, prompt, &t, result, runErr, cfg.MaxTurns)
 	if err != nil {
-		return t, err
-	}
-	t.TrajectoryPath = filepath.Join(dir, "trajectory.json")
-	trajData, err := atif.Marshal(traj)
-	if err != nil {
-		return t, fmt.Errorf("export ATIF trajectory: %w", err)
-	}
-	if err := os.WriteFile(t.TrajectoryPath, trajData, 0o600); err != nil {
-		return t, err
-	}
-	t.ConfigPath = filepath.Join(dir, "config.json")
-	if err := SaveJSON(t.ConfigPath, TrialConfig{
-		Task: t.Task, TaskHash: t.TaskHash, Model: t.Model, Provider: t.Provider,
-		Prompt: prompt, MaxTurns: cfg.MaxTurns, ReproHash: t.ReproHash,
-		ATIFVersion: atif.PinnedVersion, ReflectVersion: reflectmod.Version,
-	}); err != nil {
 		return t, err
 	}
 

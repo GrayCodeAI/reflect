@@ -13,6 +13,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/attachment"
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/daemon"
+	"github.com/GrayCodeAI/reflect/internal/mockup"
 	"github.com/GrayCodeAI/reflect/internal/netutil"
 	"github.com/GrayCodeAI/reflect/internal/observability/logger"
 	"github.com/GrayCodeAI/reflect/internal/securitylog"
@@ -66,7 +67,10 @@ func runWeb(cmd *cobra.Command, _ []string) (runErr error) {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = os.Remove(keyFile.Name()) }()
+	defer func() {
+		_ = os.Remove(keyFile.Name())
+		mockup.DefaultManager().StopAll()
+	}()
 	_, writeErr := io.WriteString(keyFile, apiKey+"\n")
 	closeErr := keyFile.Close()
 	if writeErr != nil {

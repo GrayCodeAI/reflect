@@ -1,0 +1,16 @@
+{
+  "id": "spec-ralph-slice-contract",
+  "suite": "spec",
+  "prompt": "Implement codec.Encode/Decode in codec/codec.go and pipeline.Run(in string) in pipeline/pipeline.go so base64-wrapped payloads round-trip cleanly across packages.",
+  "spec_md": "# Codec + Pipeline Spec\n- `codec.Encode(raw []byte) string` and `codec.Decode(encoded string) ([]byte, error)`\n- `pipeline.Run(raw string) (string, error)` encodes raw via `codec.Encode` then decodes back via `codec.Decode`.\n",
+  "tasks_md": "# Tasks\n- [ ] Implement codec.Encode and codec.Decode\n- [ ] Implement pipeline.Run\n",
+  "files": {
+    "go.mod": "module example.com/pipeline\n\ngo 1.24\n",
+    "codec/codec.go": "package codec\n\nfunc Encode(raw []byte) string { return \"\" }\nfunc Decode(encoded string) ([]byte, error) { return nil, nil }\n",
+    "pipeline/pipeline.go": "package pipeline\n\nfunc Run(raw string) (string, error) { return \"\", nil }\n"
+  },
+  "test_files": {
+    "pipeline/spec_eval_verify_test.go": "package pipeline\n\nimport \"testing\"\n\nfunc TestPipelineRoundTrip(t *testing.T) {\n\tfor _, s := range []string{\"\", \"hello\", \"spec-loop-check\"} {\n\t\tgot, err := Run(s)\n\t\tif err != nil {\n\t\t\tt.Fatalf(\"Run(%q) err: %v\", s, err)\n\t\t}\n\t\tif got != s {\n\t\t\tt.Fatalf(\"Run(%q) = %q, want %q\", s, got, s)\n\t\t}\n\t}\n}\n"
+  },
+  "verify_cmd": "go test ./..."
+}

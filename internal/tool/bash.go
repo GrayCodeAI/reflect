@@ -394,7 +394,7 @@ func (b BashTool) Execute(ctx context.Context, input json.RawMessage) (string, e
 	// with the working directory bind-mounted. Resolution is fail-closed:
 	// an unknown mode/preset from env, settings, or the profile returns
 	// SANDBOX_UNAVAILABLE here instead of degrading to host execution.
-	sbCfg, err := resolveBashSandboxConfig(b.Sandbox)
+	sbCfg, err := resolveBashSandboxConfigCtx(ctx, b.Sandbox)
 	if err != nil {
 		return "", err
 	}
@@ -530,6 +530,33 @@ func resolveBashSandboxConfig(profileCfg sandbox.Config) (sandbox.Config, error)
 		cfg.Image = sandbox.DefaultImage
 	}
 	return cfg, nil
+}
+
+// resolveBashSandboxConfigCtx layers per-session ToolContext.Sandbox onto
+// resolveBashSandboxConfig when host env/settings did not already enable a sandbox.
+func resolveBashSandboxConfigCtx(ctx context.Context, profileCfg sandbox.Config) (sandbox.Config, error) {
+	cfg, err := resolveBashSandboxConfig(profileCfg)
+	if err != nil {
+		return sandbox.Config{}, err
+	}
+	tc := GetToolContext(ctx)
+	if tc == nil || tc.Sandbox == nil || !sandbox.Enabled(*tc.Sandbox) {
+		return cfg, nil
+	}
+	if sandbox.Enabled(cfg) {
+		return cfg, nil
+	}
+	resolved, err := sandbox.ResolveConfig(*tc.Sandbox)
+	if err != nil {
+		return sandbox.Config{}, err
+	}
+	if resolved.Image == "" {
+		resolved.Image = cfg.Image
+	}
+	if resolved.Image == "" {
+		resolved.Image = sandbox.DefaultImage
+	}
+	return resolved, nil
 }
 
 // bashEscalationApprover adapts the session permission check to the sandbox

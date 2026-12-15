@@ -18,6 +18,17 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ## [Unreleased]
 
+## [1.2.0] — 2026-12-15
+
+### Added
+
+- **Iterative `/spec`, child worktree, & Beast Mode Waves 1–3**: interactive `/spec` interviews with CAPA clarification memory, ephemeral live-reloading HTML mockup server (`internal/mockup/`) with Playwright visual self-check, slice-by-slice build + `--parallel` DAG worktrees + `--best-of N` candidate patch competition (`internal/engine/best_of_n.go`), `/spec restart --stash` archive & learnings carry-forward, `/children compare|diff|merge|drop`, token-budgeted `<repo-map>` child seeding, multi-language `Spec2Repo` & `ClarifyCodeBench` eval suites (`--suite` / `--scorecard`), and `reflect web` mission control (Turn Outline, Superagent Attention Queue, and session ZIP export).
+- **DeepSeek Harness & Superagent parity**: `StrReplaceEditor`, `RepeatToolGuard`, `FSObservationTracker`, head/middle/tail tool-result pruning at >=70% context budget + image offloading, fail-closed `WriteBehind` checkpoints, `TimeContext`/`TmuxContext`/`@session:` references, `Present` deliverables + private-index per-turn `git write-tree` workspace diffs, `Timeline`, bounded `Ralph`, `GoalRoundDriver`, `SessionList`/`SessionControl`, `action-card` parsing, Claude/Codex `hooks.json` bridges, GitHub/GitLab `Forge` tool, `ExportSessionZIP` & daemon `/outline`/`/export` routes, interrupted-run recovery, `superagent.Engine` + HMAC-SHA256 webhook intake (`/v1/webhooks/trigger`, `/v1/superagent/attention`), linked-worktree `.git` sandbox rules, launch-env/proxy `reflect doctor` checks, and `/goal` + `/sidechat` slash commands.
+
+### Changed
+
+- Pinned `github.com/GrayCodeAI/relay` to `v1.1.0` with updated compatibility matrix (`reflect 1.2.0` + `relay 1.1.0`).
+
 ## [1.1.0] — 2026-12-08
 
 ### Added

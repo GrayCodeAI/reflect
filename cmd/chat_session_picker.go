@@ -320,14 +320,14 @@ func (m *chatModel) resumeSessionByID(id string) (tea.Model, tea.Cmd) {
 		m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 		return m, nil
 	}
-	m.sessionID = saved.ID
+	resumedDir := m.applyResumedSessionContext(saved)
 	m.invalidateViewportCache()
 	m.messages = []displayMsg{{role: "welcome", content: m.welcomeCache}}
 	m.toolResultExpanded = nil
 	for _, message := range hydrated.Display {
 		m.messages = append(m.messages, displayFromHydrated(message))
 	}
-	m.messages = append(m.messages, displayMsg{role: "system", content: "Resumed session " + saved.ID})
+	m.messages = append(m.messages, displayMsg{role: "system", content: formatResumedSessionBanner(saved, resumedDir)})
 	m.viewDirty = true
 	m.autoScroll = false
 	return m, nil

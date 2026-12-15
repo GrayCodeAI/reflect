@@ -273,6 +273,9 @@ func bwrapArgs(cfg Config, workdir, command string) ([]string, error) {
 		args = append(args, "--ro-bind", workdir, workdir)
 	case PresetWorkspaceWrite:
 		args = append(args, "--bind", workdir, workdir)
+		if lw, ok := ResolveLinkedWorktree(workdir); ok {
+			args = append(args, "--bind", lw.Common, lw.Common)
+		}
 		for _, name := range existingProtectedPaths(workdir) {
 			args = append(args, "--ro-bind", filepath.Join(workdir, name), filepath.Join(workdir, name))
 		}
@@ -333,6 +336,9 @@ func seatbeltProfile(cfg Config, workdir string) (string, error) {
 	b.WriteString(`(allow file-write* (literal "/dev/null"))`)
 	if preset == PresetWorkspaceWrite {
 		fmt.Fprintf(&b, `(allow file-write* (subpath "%s"))`, quoted)
+		if lw, ok := ResolveLinkedWorktree(workdir); ok && !strings.ContainsAny(lw.Common, "\x00\n\r") {
+			fmt.Fprintf(&b, `(allow file-write* (subpath "%s"))`, seatbeltEscape(lw.Common))
+		}
 		for _, name := range ProtectedWorkspacePaths {
 			fmt.Fprintf(&b, `(deny file-write* (subpath "%s"))`, seatbeltEscape(filepath.Join(abs, name)))
 		}

@@ -32,11 +32,13 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/codegraph"
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/engine/ambiguity"
 	chatfeature "github.com/GrayCodeAI/reflect/internal/features/chat"
 	sessionfeature "github.com/GrayCodeAI/reflect/internal/features/session"
 	"github.com/GrayCodeAI/reflect/internal/features/shellmode"
 	"github.com/GrayCodeAI/reflect/internal/features/taste"
 	"github.com/GrayCodeAI/reflect/internal/intelligence/repomap"
+	"github.com/GrayCodeAI/reflect/internal/mockup"
 	"github.com/GrayCodeAI/reflect/internal/plugin"
 	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/startup"
@@ -227,6 +229,9 @@ func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflec
 	// Create a cancel function for background goroutines that gets called on quit.
 	_, bgCancel := context.WithCancel(context.Background())
 	m := chatModel{input: ta, configInput: ci, spinner: sp, viewport: vp, session: sess, registry: registry, settings: settings, ref: ref, sessionID: sid, partial: &strings.Builder{}, spinnerVerb: spinnerVerbs[rand.Intn(len(spinnerVerbs))], width: initWidth, height: initHeight, history: chatfeature.NewHistory(nil, chatfeature.DefaultHistoryLimit), autoScroll: true, streamFollow: true, uiFocus: focusPrompt, startedAt: now, sessionStartedAt: now, activeSkills: make(map[string]plugin.SmartSkill), toolResultExpanded: make(map[int]bool), bgCancel: bgCancel, mascotEnabled: reflectMascotEnabled()} // #nosec G404 -- non-cryptographic use: non-cryptographic spinner selection
+	if sid != "" {
+		sess.SetPersistID(sid)
+	}
 	effectiveModel, effectiveProvider := sess.Model(), sess.Provider()
 	applyLiveModelMetadata(sess, effectiveProvider, effectiveModel)
 
@@ -240,6 +245,9 @@ func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflec
 		m.statusLeftKey = cwd
 		m.statusLeftVal = shortenHomePath(cwd)
 		m.statusLeftAt = time.Now()
+	}
+	if saved != nil {
+		(&m).applyResumedSessionContext(saved)
 	}
 	m.invalidateInputLayoutCache()
 	(&m).refreshInputLayoutIfNeeded()
@@ -296,6 +304,9 @@ func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflec
 		projectID := filepath.Base(cwd)
 		if hooks, err := taste.NewHooks(projectID, store); err == nil {
 			m.tasteHooks = hooks
+		}
+		if sess != nil {
+			wireCAPAClarifications(sess, store, projectID)
 		}
 	}
 	startup.EndPhase("newChatModel:taste-staleness")
@@ -379,11 +390,46 @@ func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflec
 		ref.Send(askUserMsg{question: question, response: resp})
 		select {
 		case answer := <-resp:
+			if strings.TrimSpace(answer) != "" && sess != nil {
+				sess.RecordClarification(question, answer, "")
+			}
 			return answer, nil
-		case <-time.After(5 * time.Minute):
+		case <-time.After(interactivePromptTimeout):
 			return "", fmt.Errorf("question timed out")
 		}
 	})
+	sess.Tools().SetOpenBrowserFn(openBrowser)
+	sess.Tools().SetAskUserQuestionFn(func(ctx context.Context, input tool.AskUserInput) (string, error) {
+		allowOther := true
+		if input.Other != nil {
+			allowOther = *input.Other
+		}
+		resp := make(chan string, 1)
+		errResp := make(chan error, 1)
+		ref.Send(askUserMsg{
+			question:      input.Question,
+			options:       append([]string(nil), input.Options...),
+			multiSelect:   input.MultiSelect,
+			allowOther:    allowOther,
+			cancelMessage: input.CancelMessage,
+			response:      resp,
+			errResp:       errResp,
+		})
+		select {
+		case answer := <-resp:
+			if strings.TrimSpace(answer) != "" && sess != nil {
+				sess.RecordClarification(input.Question, answer, "")
+			}
+			return answer, nil
+		case err := <-errResp:
+			return "", err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(interactivePromptTimeout):
+			return "", fmt.Errorf("question timed out")
+		}
+	})
+	sess.Tools().SetOpenBrowserFn(openBrowser)
 
 	// Wire credential gate: the tool calls this to prompt the user for access
 	// to a host credential.
@@ -635,7 +681,10 @@ func runChat() error {
 			active.saveSession()
 		}
 	}
-	defer func() { panicSaveFn = nil }()
+	defer func() {
+		panicSaveFn = nil
+		mockup.DefaultManager().StopAll()
+	}()
 
 	// Auto-index codegraph in background if .codegraph exists
 	go autoIndexCodegraph()
@@ -855,4 +904,35 @@ func finalChatModel(model tea.Model) (chatModel, error) {
 		}
 	}
 	return chatModel{}, fmt.Errorf("unexpected final model type: %T", model)
+}
+
+func wireCAPAClarifications(sess *engine.Session, store *taste.Store, projectID string) {
+	if sess == nil || store == nil {
+		return
+	}
+	sess.SetClarificationProvider(func() []ambiguity.ResolvedPreference {
+		entries, err := store.LoadClarifications(projectID)
+		if err != nil || len(entries) == 0 {
+			return nil
+		}
+		out := make([]ambiguity.ResolvedPreference, len(entries))
+		for i, e := range entries {
+			out[i] = ambiguity.ResolvedPreference{
+				Question: e.Question,
+				Answer:   e.Answer,
+				Decision: e.Decision,
+				Topic:    e.Topic,
+				Keywords: append([]string(nil), e.Keywords...),
+			}
+		}
+		return out
+	})
+	sess.SetClarificationRecorder(func(question, answer, decision string) {
+		_ = store.RecordClarification(projectID, taste.ClarificationEntry{
+			Question: question,
+			Answer:   answer,
+			Decision: decision,
+			Topic:    decision,
+		})
+	})
 }

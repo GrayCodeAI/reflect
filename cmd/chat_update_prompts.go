@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -51,6 +52,238 @@ func resolveAskUserResponse(req *askUserMsg, answer string) bool {
 	default:
 		return false
 	}
+}
+
+func resolveAskUserCancel(req *askUserMsg, reason string) bool {
+	if req == nil {
+		return false
+	}
+	if req.errResp != nil {
+		msg := strings.TrimSpace(req.cancelMessage)
+		if msg == "" {
+			msg = reason
+		}
+		if msg == "" {
+			msg = "user dismissed the question"
+		}
+		select {
+		case req.errResp <- errors.New(msg):
+			return true
+		default:
+			return false
+		}
+	}
+	return resolveAskUserResponse(req, "")
+}
+
+func formatAskUserPrompt(req *askUserMsg) string {
+	if req == nil {
+		return ""
+	}
+	if len(req.options) == 0 {
+		return req.question
+	}
+	var b strings.Builder
+	b.WriteString(req.question)
+	b.WriteString("\n")
+	for i, opt := range req.options {
+		cursor := "  "
+		if !req.enteringOther && req.selectedIdx == i {
+			cursor = "▸ "
+		}
+		if req.multiSelect {
+			box := "[ ]"
+			if req.checked[i] {
+				box = "[x]"
+			}
+			fmt.Fprintf(&b, "\n%s%d. %s %s", cursor, i+1, box, opt)
+		} else {
+			fmt.Fprintf(&b, "\n%s%d. %s", cursor, i+1, opt)
+		}
+	}
+	if req.allowOther {
+		otherIdx := len(req.options)
+		cursor := "  "
+		if req.enteringOther || req.selectedIdx == otherIdx {
+			cursor = "▸ "
+		}
+		fmt.Fprintf(&b, "\n%s%d. Other (type custom answer)", cursor, otherIdx+1)
+	}
+	if req.enteringOther {
+		b.WriteString("\n\nType your custom answer below · [Enter] submit · [Esc] back to options")
+	}
+	return b.String()
+}
+
+func (m *chatModel) refreshActiveAskUserCard() {
+	if m == nil || m.askReq == nil {
+		return
+	}
+	idx := m.askReq.msgIdx
+	if idx >= 0 && idx < len(m.messages) && m.messages[idx].role == "question" {
+		m.messages[idx].content = formatAskUserPrompt(m.askReq)
+	}
+}
+
+func (m chatModel) handleAskUserResponse(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	req := m.askReq
+	if req == nil {
+		return m, nil
+	}
+	key := msg.String()
+
+	// Free-text mode (plain question or typing custom "Other" answer).
+	if len(req.options) == 0 || req.enteringOther {
+		if key == "esc" || key == "escape" {
+			if req.enteringOther && len(req.options) > 0 {
+				req.enteringOther = false
+				m.input.Reset()
+				m.refreshActiveAskUserCard()
+				m.viewDirty = true
+				m.updateViewportContent()
+				return m, nil
+			}
+			return m.cancelAskUserPrompt("user dismissed the question")
+		}
+		if key == "enter" {
+			custom := strings.TrimSpace(m.input.Value())
+			m.input.Reset()
+			answer := custom
+			if req.enteringOther && req.multiSelect {
+				var selected []string
+				for i, opt := range req.options {
+					if req.checked[i] {
+						selected = append(selected, opt)
+					}
+				}
+				if custom != "" {
+					selected = append(selected, custom)
+				}
+				answer = strings.Join(selected, ", ")
+			}
+			return m.submitAskUserAnswer(answer)
+		}
+		return m, m.updateInput(msg)
+	}
+
+	// Structured option-picker mode.
+	total := len(req.options)
+	if req.allowOther {
+		total++
+	}
+	otherIdx := len(req.options)
+
+	switch key {
+	case "esc", "escape":
+		return m.cancelAskUserPrompt("user dismissed the question")
+	case "up", "k":
+		req.selectedIdx = (req.selectedIdx - 1 + total) % total
+		m.refreshActiveAskUserCard()
+		m.viewDirty = true
+		m.updateViewportContent()
+		return m, nil
+	case "down", "j":
+		req.selectedIdx = (req.selectedIdx + 1) % total
+		m.refreshActiveAskUserCard()
+		m.viewDirty = true
+		m.updateViewportContent()
+		return m, nil
+	case " ", "space":
+		if req.allowOther && req.selectedIdx == otherIdx {
+			req.enteringOther = true
+			m.input.Focus()
+			m.refreshActiveAskUserCard()
+			m.viewDirty = true
+			m.updateViewportContent()
+			return m, nil
+		}
+		if req.multiSelect {
+			if req.checked == nil {
+				req.checked = make(map[int]bool)
+			}
+			req.checked[req.selectedIdx] = !req.checked[req.selectedIdx]
+			m.refreshActiveAskUserCard()
+			m.viewDirty = true
+			m.updateViewportContent()
+			return m, nil
+		}
+		return m.submitAskUserAnswer(req.options[req.selectedIdx])
+	case "enter":
+		if req.allowOther && req.selectedIdx == otherIdx {
+			req.enteringOther = true
+			m.input.Focus()
+			m.refreshActiveAskUserCard()
+			m.viewDirty = true
+			m.updateViewportContent()
+			return m, nil
+		}
+		if req.multiSelect {
+			var selected []string
+			for i, opt := range req.options {
+				if req.checked[i] {
+					selected = append(selected, opt)
+				}
+			}
+			if len(selected) == 0 && req.selectedIdx >= 0 && req.selectedIdx < len(req.options) {
+				selected = append(selected, req.options[req.selectedIdx])
+			}
+			return m.submitAskUserAnswer(strings.Join(selected, ", "))
+		}
+		return m.submitAskUserAnswer(req.options[req.selectedIdx])
+	default:
+		if len(key) == 1 && key[0] >= '1' && key[0] <= '9' {
+			idx := int(key[0] - '1')
+			if idx < total {
+				req.selectedIdx = idx
+				if req.allowOther && idx == otherIdx {
+					req.enteringOther = true
+					m.input.Focus()
+					m.refreshActiveAskUserCard()
+					m.viewDirty = true
+					m.updateViewportContent()
+					return m, nil
+				}
+				if req.multiSelect {
+					if req.checked == nil {
+						req.checked = make(map[int]bool)
+					}
+					req.checked[idx] = !req.checked[idx]
+					m.refreshActiveAskUserCard()
+					m.viewDirty = true
+					m.updateViewportContent()
+					return m, nil
+				}
+				return m.submitAskUserAnswer(req.options[idx])
+			}
+		}
+	}
+	return m, nil
+}
+
+func (m chatModel) submitAskUserAnswer(answer string) (tea.Model, tea.Cmd) {
+	req := m.askReq
+	m.messages = append(m.messages, displayMsg{role: "user", content: answer})
+	resolveAskUserResponse(req, answer)
+	m.askReq = nil
+	m.askTimeoutAt = time.Time{}
+	m.viewDirty = true
+	m.updateViewportContent()
+	return m.activateNextPrompt()
+}
+
+func (m chatModel) cancelAskUserPrompt(reason string) (tea.Model, tea.Cmd) {
+	req := m.askReq
+	label := icons.CloseThick() + " Question denied."
+	if req != nil && strings.TrimSpace(req.cancelMessage) != "" {
+		label = icons.CloseThick() + " " + strings.TrimSpace(req.cancelMessage)
+	}
+	resolveAskUserCancel(req, reason)
+	m.askReq = nil
+	m.askTimeoutAt = time.Time{}
+	m.messages = append(m.messages, displayMsg{role: "system", content: label})
+	m.viewDirty = true
+	m.updateViewportContent()
+	return m.activateNextPrompt()
 }
 
 func resolveApprovalResponse(req *approvalAskMsg, response engine.ApprovalResponse) bool {
@@ -395,12 +628,16 @@ func (m chatModel) handleAskUser(msg askUserMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m chatModel) activateAskUserRequest(msg askUserMsg) (tea.Model, tea.Cmd) {
+	if msg.multiSelect && msg.checked == nil {
+		msg.checked = make(map[int]bool)
+	}
+	msg.msgIdx = len(m.messages)
 	m.askReq = &msg
 	m.focusInteractiveRequest()
 	m.askReqSeq++
 	m.promptGeneration++
 	m.askTimeoutAt = time.Now().Add(interactivePromptTimeout)
-	m.messages = append(m.messages, displayMsg{role: "question", content: msg.question, timeoutAt: m.askTimeoutAt})
+	m.messages = append(m.messages, displayMsg{role: "question", content: formatAskUserPrompt(&msg), timeoutAt: m.askTimeoutAt})
 	m.viewDirty = true
 	m.input.Focus()
 	m.input.SetValue("")
@@ -513,7 +750,7 @@ func (m *chatModel) clearDeferredPrompts() {
 		return
 	}
 	for i := range m.askQueue {
-		resolveAskUserResponse(&m.askQueue[i], "")
+		resolveAskUserCancel(&m.askQueue[i], "stream ended")
 	}
 	for i := range m.credentialQueue {
 		resolveCredentialResponse(&m.credentialQueue[i], tool.CredentialResponse{Approved: false, Reason: "stream ended"})
@@ -534,7 +771,7 @@ func (m *chatModel) clearInteractivePrompts(reason string) {
 	m.clearConsentRequests()
 	m.clearDeferredPrompts()
 	if m.askReq != nil {
-		resolveAskUserResponse(m.askReq, "")
+		resolveAskUserCancel(m.askReq, reason)
 		m.askReq = nil
 	}
 	if m.credentialReq != nil {
@@ -620,7 +857,7 @@ func (m chatModel) handleApprovalResponse(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m chatModel) handleAskUserTimeout(msg askUserPromptTimeoutMsg) (tea.Model, tea.Cmd) {
 	if m.askReq != nil && m.askReqSeq == msg.seq {
-		resolveAskUserResponse(m.askReq, "")
+		resolveAskUserCancel(m.askReq, "question timed out")
 		m.askReq = nil
 		m.askTimeoutAt = time.Time{}
 		m.messages = append(m.messages, displayMsg{role: "system", content: icons.Timer() + " Question timed out."})

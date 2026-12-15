@@ -1,0 +1,16 @@
+{
+  "id": "spec-python-mini-kv",
+  "suite": "spec",
+  "prompt": "Implement a JSON-persisted key/value store in kv/store.py (classes/functions put, get, delete) and CLI helpers in kv/cli.py (run_command supporting SET key val, GET key, DEL key).",
+  "spec_md": "# Python Mini KV Store Spec\n- `kv/store.py`: `KVStore(path)` with `put(key, value)`, `get(key, default=None)`, `delete(key) -> bool` persisting to JSON file cleanly.\n- `kv/cli.py`: `run_command(store, line)` returning 'OK', stored value or 'NOT_FOUND', and 'DELETED'/'MISSING'.\n",
+  "tasks_md": "# Tasks\n- [ ] Implement kv/store.py JSON store\n- [ ] Implement kv/cli.py command handler\n",
+  "files": {
+    "kv/__init__.py": "",
+    "kv/store.py": "class KVStore:\n    def __init__(self, path):\n        self.path = path\n\n    def put(self, key, value):\n        pass\n\n    def get(self, key, default=None):\n        return default\n\n    def delete(self, key):\n        return False\n",
+    "kv/cli.py": "def run_command(store, line):\n    return \"\"\n"
+  },
+  "test_files": {
+    "tests/test_kv.py": "import tempfile\nimport unittest\nfrom pathlib import Path\nfrom kv.store import KVStore\nfrom kv.cli import run_command\n\n\nclass TestKV(unittest.TestCase):\n    def test_persist_and_cli(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            db = Path(tmp) / \"db.json\"\n            s1 = KVStore(str(db))\n            self.assertEqual(run_command(s1, \"SET alpha 123\"), \"OK\")\n            self.assertEqual(run_command(s1, \"GET alpha\"), \"123\")\n            s2 = KVStore(str(db))\n            self.assertEqual(s2.get(\"alpha\"), \"123\")\n            self.assertEqual(run_command(s2, \"DEL alpha\"), \"DELETED\")\n            self.assertEqual(run_command(s2, \"GET alpha\"), \"NOT_FOUND\")\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+  },
+  "verify_cmd": "python3 -m unittest discover -s tests"
+}

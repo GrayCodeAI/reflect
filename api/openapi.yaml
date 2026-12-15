@@ -8,7 +8,7 @@ info:
 
     This spec is kept in lockstep with the registered routes in
     internal/daemon; the daemon test suite fails if they drift.
-  version: "1.1.0"
+  version: "1.2.0"
   license:
     name: MIT
     url: https://github.com/GrayCodeAI/reflect/blob/main/LICENSE
@@ -834,6 +834,136 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /v1/sessions/{id}/children:
+    get:
+      operationId: listSessionChildren
+      tags: [sessions]
+      summary: List durable child sessions and their git worktree status
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Child session list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+        "404":
+          description: Parent session not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/sessions/{id}/children/{childId}:
+    delete:
+      operationId: dropChildWorktree
+      tags: [sessions]
+      summary: Remove a child session's preserved git worktree and branch
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: childId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: force
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Worktree and branch removed
+          content:
+            application/json:
+              schema:
+                type: object
+        "409":
+          description: Worktree has uncommitted or unmerged changes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/sessions/{id}/children/{childId}/diff:
+    get:
+      operationId: getChildWorktreeDiff
+      tags: [sessions]
+      summary: Return git diff and status for a child session worktree
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: childId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Child diff report
+          content:
+            application/json:
+              schema:
+                type: object
+        "404":
+          description: Session or child worktree not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/sessions/{id}/children/{childId}/merge:
+    post:
+      operationId: mergeChildWorktree
+      tags: [sessions]
+      summary: Merge a child session branch back into the repository branch
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: childId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                strategy:
+                  type: string
+      responses:
+        "200":
+          description: Child branch merged
+          content:
+            application/json:
+              schema:
+                type: object
+        "409":
+          description: Dirty working tree or merge conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /v1/sessions/{id}/messages:
     get:
       operationId: listSessionMessages
@@ -1177,6 +1307,144 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /v1/sessions/{id}/outline:
+    get:
+      operationId: getSessionOutline
+      tags: [sessions]
+      summary: Return per-turn outline previews and aggregate turn statistics
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Session turn outline and statistics
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Invalid session id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Session not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/sessions/{id}/export:
+    get:
+      operationId: exportSessionLog
+      tags: [sessions]
+      summary: Export redacted session log archive as ZIP or Markdown
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [zip, markdown]
+      responses:
+        "200":
+          description: Session log export payload
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+            text/markdown:
+              schema:
+                type: string
+        "400":
+          description: Invalid request or unsupported format
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Session not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/webhooks/trigger:
+    post:
+      operationId: triggerWebhook
+      tags: [webhooks]
+      summary: Verify signed webhook deliveries and route into superagent intake
+      parameters:
+        - name: X-GitHub-Delivery
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-GitHub-Event
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-Hub-Signature-256
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "202":
+          description: Webhook verified and processed
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Invalid headers or JSON body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Invalid HMAC-SHA256 signature
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: Webhook secret not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/superagent/attention:
+    get:
+      operationId: getSuperagentAttention
+      tags: [webhooks]
+      summary: Return active superagent tickets waiting on human decisions
+      responses:
+        "200":
+          description: Attention queue items
+          content:
+            application/json:
+              schema:
+                type: object
+
   /v1/graph/sync:
     post:
       operationId: syncGraph
@@ -1290,6 +1558,48 @@ paths:
                 $ref: "#/components/schemas/Stats"
         "401":
           description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/specs/mockups:
+    get:
+      operationId: listSpecMockups
+      tags: [stats]
+      summary: List running loopback mockup servers and disk spec mockups
+      responses:
+        "200":
+          description: Spec mockup inventory
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /v1/specs/mockups/preview:
+    post:
+      operationId: startSpecMockupPreview
+      tags: [stats]
+      summary: Ensure the isolated loopback preview server for a spec's mockups
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slug]
+              properties:
+                slug:
+                  type: string
+      responses:
+        "200":
+          description: Preview server info
+          content:
+            application/json:
+              schema:
+                type: object
+        "404":
+          description: No mockups found for spec
           content:
             application/json:
               schema:

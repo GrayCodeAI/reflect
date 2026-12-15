@@ -182,8 +182,17 @@ type (
 	thinkingMsg              string
 	blastRadiusMsg           struct{ message string }
 	askUserMsg               struct {
-		question string
-		response chan string
+		question      string
+		options       []string
+		multiSelect   bool
+		allowOther    bool
+		cancelMessage string
+		selectedIdx   int
+		checked       map[int]bool
+		enteringOther bool
+		msgIdx        int
+		response      chan string
+		errResp       chan error
 	}
 	askUserPromptTimeoutMsg struct{ seq int }
 	credentialAskMsg        struct {

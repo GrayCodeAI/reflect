@@ -23,8 +23,11 @@ import (
 
 	agentcontracts "github.com/GrayCodeAI/reflect/internal/contracts/agent"
 	"github.com/GrayCodeAI/reflect/internal/conversationarc"
+	"github.com/GrayCodeAI/reflect/internal/deliverables"
+	"github.com/GrayCodeAI/reflect/internal/engine/ambiguity"
 	"github.com/GrayCodeAI/reflect/internal/engine/planning"
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
+	"github.com/GrayCodeAI/reflect/internal/forge"
 	"github.com/GrayCodeAI/reflect/internal/hooks"
 	"github.com/GrayCodeAI/reflect/internal/hunkreview"
 	"github.com/GrayCodeAI/reflect/internal/observability/logger"
@@ -38,6 +41,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/snapshot"
 	"github.com/GrayCodeAI/reflect/internal/tool"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 	"github.com/GrayCodeAI/reflect/internal/types"
 	"github.com/GrayCodeAI/reflect/internal/verifyloop"
 )
@@ -116,6 +120,9 @@ type Session struct {
 	// cross-session store (e.g. the chat client's SelfImprover). It is a
 	// callback so the engine stays decoupled from storage; nil disables it.
 	learnFn func(what, why, lesson, category string)
+	// CAPA clarification memory provider and recorder callbacks.
+	clarificationProvider func() []ambiguity.ResolvedPreference
+	clarificationRecorder func(question, answer, decision string)
 	// usageAttrib carries optional per-helper attribution (subagent/mission
 	// identity) stamped onto this session's usage-ledger records; the zero
 	// value means the main interactive session. See usage_attribution.go.
@@ -198,8 +205,19 @@ type Session struct {
 	// verifyCfg is the bounded post-edit lint/test verification config
 	// (settings auto_lint/auto_test + caps). Zero value = disabled.
 	// verifyExec is a test seam; nil means verifyloop.DefaultExec.
-	verifyCfg  verifyloop.Config
-	verifyExec verifyloop.ExecFunc
+	verifyCfg    verifyloop.Config
+	verifyExec   verifyloop.ExecFunc
+	repeatGuard  *RepeatToolGuard
+	fsObserver   *FSObservationTracker
+	timeCtx      *TimeContextProvider
+	tmuxCtx      *TmuxContextProvider
+	timeline     *tool.TimelineStore
+	goalDriver   *planning.GoalRoundDriver
+	actionCards  *toolsafety.ActionCardStore
+	hookBridge   *HookBridgeCoordinator
+	forgeTracker *forge.SessionTracker
+	titleStarted bool
+	presented    []tool.PresentedFileSpec
 }
 
 // NewSession creates a conversation session through Relay's engine facade.
@@ -317,6 +335,21 @@ func newSessionWithServices(host ModelBinding, systemPrompt string, registry *to
 	s.persist.SetSystem(systemPrompt)
 	s.tools = NewToolService(registry).WithMetrics(s.llm.Metrics()).WithTracer(oteltrace.NewTracer())
 	s.tools.SetPipeline(DefaultToolPipeline())
+	s.tools.onDeliverables = s.recordDeliverables
+	s.fsObserver = NewFSObservationTracker(false)
+	s.repeatGuard = MustNewRepeatToolGuard(DefaultRepeatToolReminderConfig())
+	s.timeCtx, _ = NewTimeContextProvider(DefaultTimeContextConfig())
+	s.tmuxCtx = NewTmuxContextProvider(TmuxContextConfig{Enabled: strings.TrimSpace(os.Getenv("TMUX_PANE")) != ""})
+	s.timeline = tool.NewTimelineStore()
+	s.goalDriver = planning.NewGoalRoundDriver()
+	s.actionCards = toolsafety.NewActionCardStore(false)
+	s.hookBridge = newHookBridgeCoordinator(s, cwd)
+	s.forgeTracker = forge.NewSessionTracker(nil)
+	s.tools.Pipeline().Register(tool.StagePreExecute, s.fsObserver.PreInterceptor())
+	s.tools.Pipeline().Register(tool.StagePreExecute, s.hookBridge.PreInterceptor())
+	s.tools.Pipeline().Register(tool.StagePostExecute, s.fsObserver.PostInterceptor())
+	s.tools.Pipeline().Register(tool.StagePostExecute, s.hookBridge.PostInterceptor())
+	s.tools.Pipeline().Register(tool.StagePostExecute, s.repeatGuard.Interceptor())
 	privateTerminalOwner := sync.OnceValue(func() string { return "runtime-" + cryptorand.Text() })
 	s.tools.WithExecutionDeps(toolExecutionDeps{
 		terminalOwner: func() string {
@@ -350,6 +383,10 @@ func newSessionWithServices(host ModelBinding, systemPrompt string, registry *to
 		taskExec:           s.taskExecFromAgentSpawn(),
 		schedule:           s.Schedule,
 		tasks:              s.SessionTasks,
+		checkpoint:         func(ctx context.Context) error { return checkpointPersistence(ctx, s.Persistence()) },
+		timeline:           s.TimelineStore,
+		sessionSend:        s.sendToOtherSession,
+		forge:              s.ForgeTracker,
 	})
 	s.refreshContextWindowCache()
 	s.life.SetAgentsAccumulator(agentsAccum)
@@ -540,6 +577,8 @@ func (s *Session) subSession(model, systemPrompt string, registry *tool.Registry
 	// cross-session lessons.
 	s.mu.RLock()
 	sub.learnFn = s.learnFn
+	sub.clarificationProvider = s.clarificationProvider
+	sub.clarificationRecorder = s.clarificationRecorder
 	sub.fixedPrompt = s.fixedPrompt
 	sub.childPersona = s.childPersona
 	sub.taskOwner = s.taskOwner
@@ -813,7 +852,154 @@ func (s *Session) SetProvider(provider string) {
 	}
 }
 
+// FSObserver returns the session's per-file observation and staleness tracker.
+func (s *Session) FSObserver() *FSObservationTracker {
+	if s == nil {
+		return nil
+	}
+	return s.fsObserver
+}
+
+// SetStrictFSObservation toggles whether Edit/MultiEdit/StructuredEdit/Patch
+// reject mutations on files that were never read in the session.
+func (s *Session) SetStrictFSObservation(strict bool) {
+	if s != nil && s.fsObserver != nil {
+		s.fsObserver.SetStrictReadBeforeEdit(strict)
+	}
+}
+
+// SetRepeatToolGuardConfig updates the session's repeat-tool-reminder config.
+func (s *Session) SetRepeatToolGuardConfig(cfg RepeatToolReminderConfig) error {
+	if s == nil || s.repeatGuard == nil {
+		return nil
+	}
+	return s.repeatGuard.Configure(cfg)
+}
+
+// ConfigureTimeContext updates per-step clock/timezone injection settings.
+func (s *Session) ConfigureTimeContext(cfg TimeContextConfig) error {
+	if s == nil || s.timeCtx == nil {
+		return nil
+	}
+	return s.timeCtx.Configure(cfg)
+}
+
+// ConfigureTmuxContext updates per-turn tmux location reporting settings.
+func (s *Session) ConfigureTmuxContext(cfg TmuxContextConfig) {
+	if s != nil && s.tmuxCtx != nil {
+		s.tmuxCtx.Configure(cfg)
+	}
+}
+
+// WorkspaceChanges returns the session's per-turn git/file change summary tracker.
+func (s *Session) WorkspaceChanges() *deliverables.Tracker {
+	if s == nil || s.tools == nil {
+		return nil
+	}
+	return s.tools.WorkspaceChanges()
+}
+
+// recordDeliverables captures validated files declared by PresentTool.
+func (s *Session) recordDeliverables(files []tool.PresentedFileSpec) {
+	if s == nil || len(files) == 0 {
+		return
+	}
+	s.mu.Lock()
+	s.presented = append(s.presented, files...)
+	s.mu.Unlock()
+	if s.announcements != nil {
+		names := make([]string, len(files))
+		for i, f := range files {
+			names[i] = f.Path
+		}
+		s.announcements.Post(AnnouncementInfo, "Presented: "+strings.Join(names, ", "), 0)
+	}
+}
+
+// Deliverables returns a copy of files declared via Present during this session.
+func (s *Session) Deliverables() []tool.PresentedFileSpec {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]tool.PresentedFileSpec, len(s.presented))
+	copy(out, s.presented)
+	return out
+}
+
+// TimelineStore returns the session's hierarchical task-tree store.
+func (s *Session) TimelineStore() *tool.TimelineStore {
+	if s == nil {
+		return nil
+	}
+	return s.timeline
+}
+
+// GoalDriver returns the session's GoalRoundDriver coordinator.
+func (s *Session) GoalDriver() *planning.GoalRoundDriver {
+	if s == nil {
+		return nil
+	}
+	return s.goalDriver
+}
+
+// ActionCards returns the session's post-answer ActionCardStore.
+func (s *Session) ActionCards() *toolsafety.ActionCardStore {
+	if s == nil {
+		return nil
+	}
+	return s.actionCards
+}
+
+// HookBridge returns the session's Claude Code / Codex hooks.json bridge coordinator.
+func (s *Session) HookBridge() *HookBridgeCoordinator {
+	if s == nil {
+		return nil
+	}
+	return s.hookBridge
+}
+
+// ForgeTracker returns the session's bound PR/MR change-request tracker.
+func (s *Session) ForgeTracker() *forge.SessionTracker {
+	if s == nil {
+		return nil
+	}
+	return s.forgeTracker
+}
+
+// sendToOtherSession delivers a session-control message to a persisted session,
+// rejecting self-targeting cleanly per DSH tool-session-control.
+func (s *Session) sendToOtherSession(_ context.Context, targetID, message string) error {
+	targetID = strings.TrimSpace(targetID)
+	if s != nil && s.SessionID() != "" && targetID == s.SessionID() {
+		return fmt.Errorf("SESSION_MESSAGE_SELF: cannot send message to current session %q", targetID)
+	}
+	target, err := session.Load(targetID)
+	if err != nil {
+		return err
+	}
+	sender := "session"
+	if s != nil && s.SessionID() != "" {
+		sender = "session:" + s.SessionID()
+	}
+	target.Messages = append(target.Messages, session.Message{
+		Role:    "user",
+		Content: fmt.Sprintf("[Message from %s]\n%s", sender, message),
+	})
+	return session.Save(target)
+}
+
 func (s *Session) AddUser(content string) {
+	if s.repeatGuard != nil {
+		s.repeatGuard.Reset()
+	}
+	if s.goalDriver != nil {
+		s.goalDriver.NotifyUserInterjection()
+	}
+	if s.timeCtx != nil {
+		s.timeCtx.NoteMessage(time.Now())
+	}
 	if p := s.Persistence(); p != nil {
 		p.AddUser(content)
 		if graph := p.Graph(); graph != nil {
