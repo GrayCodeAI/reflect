@@ -131,6 +131,9 @@ func TestDockerArgsPresetMatrix(t *testing.T) {
 	if !argsContain(ro, "--network") || !argsContain(ro, "none") {
 		t.Fatalf("read-only must disable networking: %v", ro)
 	}
+	if !argsContain(ro, "--read-only") || !argsContain(ro, "--cap-drop") || !argsContain(ro, "ALL") || !argsContain(ro, "no-new-privileges:true") {
+		t.Fatalf("read-only must apply zero-trust container hardening: %v", ro)
+	}
 	if !argsContain(ro, wd+":/work:ro") {
 		t.Fatalf("read-only must bind workspace ro: %v", ro)
 	}

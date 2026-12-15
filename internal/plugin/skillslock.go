@@ -21,11 +21,15 @@ const skillsLockVersion = 1
 
 // SkillsLockEntry pins one installed skill.
 type SkillsLockEntry struct {
-	Source       string `json:"source"`               // e.g. "owner/repo"
-	SourceType   string `json:"source_type"`          // "github"
-	SkillPath    string `json:"skill_path,omitempty"` // path inside the repo
-	Commit       string `json:"commit,omitempty"`     // HEAD sha at clone time
-	ComputedHash string `json:"computed_hash"`        // sha256 of the installed SKILL.md
+	Source       string `json:"source"`                  // e.g. "owner/repo"
+	SourceType   string `json:"source_type"`             // "github" or "bundle"
+	SkillPath    string `json:"skill_path,omitempty"`    // path inside the repo
+	Version      string `json:"version,omitempty"`       // pinned semver version
+	Ref          string `json:"ref,omitempty"`           // immutable tag ref (e.g. skill/<name>/v<version>)
+	Commit       string `json:"commit,omitempty"`        // HEAD sha at install time
+	BundleSHA256 string `json:"bundle_sha256,omitempty"` // sha256 of verified .tar.gz bundle
+	TreeSHA256   string `json:"tree_sha256,omitempty"`   // canonical tree digest of installed bundle
+	ComputedHash string `json:"computed_hash"`           // sha256 of the installed SKILL.md
 }
 
 // SkillsLock is the lockfile document.

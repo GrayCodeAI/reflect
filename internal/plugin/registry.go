@@ -123,24 +123,62 @@ func NewInvocationPolicy(modelInvocable, userInvocable bool) SkillInvocationPoli
 	}
 }
 
+// SkillBundleRef describes a deterministic, verifiable .tar.gz bundle published
+// by graycode-skills alongside its Sigstore Cosign bundle URL.
+type SkillBundleRef struct {
+	Filename          string `json:"filename,omitempty"`
+	URL               string `json:"url,omitempty"`
+	SHA256            string `json:"sha256,omitempty"`
+	Size              int64  `json:"size,omitempty"`
+	SigstoreBundleURL string `json:"sigstore_bundle_url,omitempty"`
+}
+
+// SkillVersionPin records immutable pin metadata for one released version of a skill.
+type SkillVersionPin struct {
+	Ref           string          `json:"ref,omitempty"`
+	Commit        string          `json:"commit,omitempty"`
+	TreeSHA256    string          `json:"tree_sha256,omitempty"`
+	SkillMDSHA256 string          `json:"skill_md_sha256,omitempty"`
+	Bundle        *SkillBundleRef `json:"bundle,omitempty"`
+}
+
+// SkillBenchmarkSummary records declarative benchmark verification metadata for a skill.
+type SkillBenchmarkSummary struct {
+	SuitePath        string  `json:"suite_path,omitempty"`
+	SuiteSHA256      string  `json:"suite_sha256,omitempty"`
+	CaseCount        int     `json:"case_count,omitempty"`
+	MinPassRate      float64 `json:"min_pass_rate,omitempty"`
+	Verified         bool    `json:"verified,omitempty"`
+	PassRate         float64 `json:"pass_rate,omitempty"`
+	EvaluatedVersion string  `json:"evaluated_version,omitempty"`
+}
+
 // SkillEntry is a single skill in the registry index.
 type SkillEntry struct {
-	Name         string                `json:"name"`
-	Description  string                `json:"description"`
-	Author       string                `json:"author,omitempty"`
-	Repo         string                `json:"repo,omitempty"`
-	Path         string                `json:"path,omitempty"`
-	Category     string                `json:"category,omitempty"`
-	Tags         []string              `json:"tags,omitempty"`
-	Version      string                `json:"version,omitempty"`
-	License      string                `json:"license,omitempty"`
-	Agents       []string              `json:"agents,omitempty"`
-	Installs     int                   `json:"installs,omitempty"`
-	UpdatedAt    string                `json:"updated_at,omitempty"`
-	Invocation   SkillInvocationPolicy `json:"invocation"`
-	Provider     string                `json:"provider,omitempty"`
-	Content      string                `json:"content,omitempty"`
-	ResourceBase string                `json:"resource_base,omitempty"`
+	Name          string                     `json:"name"`
+	Description   string                     `json:"description"`
+	Author        string                     `json:"author,omitempty"`
+	Repo          string                     `json:"repo,omitempty"`
+	Path          string                     `json:"path,omitempty"`
+	Category      string                     `json:"category,omitempty"`
+	Tags          []string                   `json:"tags,omitempty"`
+	Version       string                     `json:"version,omitempty"`
+	License       string                     `json:"license,omitempty"`
+	Agents        []string                   `json:"agents,omitempty"`
+	Installs      int                        `json:"installs,omitempty"`
+	UpdatedAt     string                     `json:"updated_at,omitempty"`
+	Invocation    SkillInvocationPolicy      `json:"invocation"`
+	Provider      string                     `json:"provider,omitempty"`
+	Content       string                     `json:"content,omitempty"`
+	ResourceBase  string                     `json:"resource_base,omitempty"`
+	SHA256        string                     `json:"sha256,omitempty"`
+	SkillMDSHA256 string                     `json:"skill_md_sha256,omitempty"`
+	TreeSHA256    string                     `json:"tree_sha256,omitempty"`
+	Ref           string                     `json:"ref,omitempty"`
+	Commit        string                     `json:"commit,omitempty"`
+	Bundle        *SkillBundleRef            `json:"bundle,omitempty"`
+	Versions      map[string]SkillVersionPin `json:"versions,omitempty"`
+	Benchmark     *SkillBenchmarkSummary     `json:"benchmark,omitempty"`
 }
 
 // SkillIndex is the full registry index.
@@ -472,10 +510,11 @@ func (rc *RegistryClient) Install(repo, skillName, scope string) (string, error)
 	return msg, nil
 }
 
-// Remove uninstalls a skill by name from Reflect user state.
+// Remove uninstalls a skill by name from Reflect user and project state.
 func Remove(name string) error {
 	dirs := []string{
 		filepath.Join(storage.StateDir(), "skills", name),
+		filepath.Join(storage.ProjectStateDir("."), "skills", name),
 	}
 	removed := false
 	for _, d := range dirs {
@@ -497,9 +536,11 @@ func Remove(name string) error {
 	return nil
 }
 
-// InstalledSkillInfo returns source metadata for an installed skill.
+// InstalledSkillInfo returns source metadata for an installed skill across
+// project and user scopes (project scope checked first).
 func InstalledSkillInfo(name string) (SmartSkill, string, bool) {
 	dirs := []string{
+		filepath.Join(storage.ProjectStateDir("."), "skills"),
 		filepath.Join(storage.StateDir(), "skills"),
 	}
 	for _, dir := range dirs {

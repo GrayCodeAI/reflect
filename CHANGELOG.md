@@ -18,6 +18,19 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ## [Unreleased]
 
+## [1.3.0] — 2026-12-15
+
+### Added
+
+- **Visual Mockup Diffing & Cloud Mockup Review Links:** added pixel-level PNG diffing, annotated diff overlay generation, structural HTML diffing, baseline snapshots (`SpecMockup` actions `baseline` and `diff` plus auto-diff on `verify`), and read-only review bundle publishing (`reflect cloud mockup publish <slug> [file]`) in `internal/mockup/diff.go`, `internal/tool/spec_mockup.go`, and `internal/platform/cloud/mission.go`.
+- **Zero-Trust Isolated Container / MicroVM Sandboxes per Child Worktree:** hardened Docker sandbox presets (`--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`, `--pids-limit 256`, `--memory 2g`, `--cpus 2`, `--tmpfs /tmp:rw,noexec,nosuid,size=256m`) with linked-worktree gitdir mounts (`ResolveLinkedWorktree`), added `workspace.ContainerWorkspace` wired into `profileWorkspace` (`shell.sandbox`), expanded `AgentTool` sandbox schema (`auto|os|bwrap|seatbelt|docker|microsandbox|off`), and wired `workspace.RunWorktreeSetupHook` into `spawnSubAgent` and `RunBestOfN`.
+- **Unified Multimodal / Voice Input Pipeline:** added `internal/stt/whisper.go` (`WhisperCLITranscriber`, cross-platform `AudioCaptureCommand` for `sox`/`arecord`/`ffmpeg`, `TranscribeWithFallback`, `RecordAndTranscribe`), refactored `/voice` onto `internal/stt`, and added `POST /v1/sessions/{id}/voice` in the daemon API.
+- **Cross-Repo Coordinated Multi-Session Workspaces:** added `internal/multiworkspace/` (`.reflect/workspace.json` manifest discovery/validation, atomic transactional multi-repo worktree creation with automatic rollback on failure, cross-repo status) exposed via `reflect workspace init|status|branch` and `/workspace`.
+- **Adaptive Routing & Live Prompt-Cache Hit-Rate Telemetry (`relay v1.2.0`):** upgraded `github.com/GrayCodeAI/relay` to `v1.2.0`, wired opt-in `REFLECT_ADAPTIVE_ROUTING=1`, exposed `(*Gateway).CacheTelemetry()` and `RouteTelemetry()` in `reflect doctor`, and propagated `cachedInputTokens`, `cacheCreationInputTokens`, and `ttftMs` on Cloud usage uploads (`cmd/exec.go`).
+- **Cloud-Synced Mission Control & Persistent Superagent Attention Queue:** added atomic `superagent.FileStore`, `NewPersistentEngine`, `ResolveTicket`, daemon `POST /v1/superagent/attention/{id}/resolve`, and GrayCode Cloud sync commands (`reflect cloud mission heartbeat|attention|poll`).
+- **Signed & Pinned Skill Bundles:** added `plugin.InstallPinned` (`reflect skills install <name>@<version>`) verifying bundle SHA-256, canonical tree SHA-256, `SKILL.md` SHA-256, and security scans before atomic lockfile pinning; added `reflect skills verify [--scope user|project|all]` and project-scope parity in `Remove`/`InstalledSkillInfo`.
+- **Distribution Packaging & IDE Extensions:** added reproducible `flake.nix`, Homebrew formula generator (`packaging/homebrew/generate-formula.py`), npm platform package pack verification (`packaging/test_npm_packages.mjs`), and ACP-powered IDE extensions for VS Code (`editors/vscode/`), Zed (`editors/zed/extension.toml`), and JetBrains (`editors/jetbrains/acp-server.json`).
+
 ### Security
 
 - Bounded patch/entry batch sizes and removed unchecked capacity arithmetic in `TimelineStore.PatchTasks` and `SpecInterviewTool.Execute` (clearing CodeQL `go/allocation-size-overflow` alerts #228 and #229).

@@ -14,6 +14,7 @@ import (
 
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/plugin"
+	"github.com/GrayCodeAI/reflect/internal/provider/gateway"
 	"github.com/GrayCodeAI/reflect/internal/resilience/health"
 	"github.com/GrayCodeAI/reflect/internal/sandbox"
 	"github.com/GrayCodeAI/reflect/internal/session"
@@ -77,6 +78,14 @@ func doctorReport(settings reflectconfig.Settings) string {
 	b.WriteString("\n" + reflectconfig.CredentialStorageStatus(context.Background()).Formatted + "\n")
 	if deployReport, err := reflectconfig.DeploymentStatusReportWithSettings(context.Background(), settings, modelName); err == nil {
 		b.WriteString("\n" + deployReport + "\n")
+	}
+	if gw, gwErr := gateway.New(context.Background(), nil); gwErr == nil && gw != nil {
+		cacheSnap := gw.CacheTelemetry()
+		routes := gw.RouteTelemetry()
+		b.WriteString(fmt.Sprintf("Adaptive routing: enabled=%v (%d observed route(s)) | Prompt cache hit rate: %.1f%%\n",
+			strings.EqualFold(strings.TrimSpace(os.Getenv("REFLECT_ADAPTIVE_ROUTING")), "1") || strings.EqualFold(strings.TrimSpace(os.Getenv("REFLECT_ADAPTIVE_ROUTING")), "true"),
+			len(routes),
+			cacheSnap.TokenHitRate*100))
 	}
 	b.WriteString("\n" + envSummaryWithSelection(providerName, modelName, false) + "\n")
 	b.WriteString("\nGit:\n")

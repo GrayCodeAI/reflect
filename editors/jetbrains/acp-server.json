@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "com.graycodeai.reflect.acp",
+  "name": "Reflect Coding Agent",
+  "version": "1.3.0",
+  "protocol": "acp",
+  "protocol_version": 1,
+  "transport": "stdio",
+  "command": "reflect",
+  "args": ["acp"],
+  "env": {
+    "REFLECT_ADAPTIVE_ROUTING": "0"
+  },
+  "capabilities": [
+    "spec-interview",
+    "html-mockups",
+    "worktree-children",
+    "zero-trust-sandbox",
+    "skills-verify"
+  ]
+}

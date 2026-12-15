@@ -59,9 +59,10 @@ func (e UsageEvent) normalized(now time.Time) UsageEvent {
 		e.Capability = CapabilityReflect
 	}
 	e.DurationMS = clamp(e.DurationMS, 0, MaxUsageDurationMS)
+	e.TTFTms = clamp(e.TTFTms, 0, 3_600_000)
 	for _, counter := range []*int{
 		&e.InputTokens, &e.OutputTokens, &e.CachedInputTokens,
-		&e.ReasoningTokens, &e.TokensUsed, &e.TokensSaved,
+		&e.CacheCreationInputTokens, &e.ReasoningTokens, &e.TokensUsed, &e.TokensSaved,
 	} {
 		*counter = clamp(*counter, 0, maxUsageTokens)
 	}

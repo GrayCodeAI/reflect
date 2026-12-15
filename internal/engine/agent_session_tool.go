@@ -29,6 +29,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/toolsafety"
+	"github.com/GrayCodeAI/reflect/internal/workspace"
 )
 
 // WireAgentTool sets up typed sub-agent spawning via SpawnController.
@@ -484,6 +485,7 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 		if keepWorktree {
 			wtKept = true
 		}
+		_, _ = workspace.RunWorktreeSetupHook(ctx, repoDir, wtPath, workspace.SetupOptions{})
 	}
 	defer func() {
 		if cleanup != nil && (!keepWorktree || !streamRan) {

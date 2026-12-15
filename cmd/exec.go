@@ -381,12 +381,16 @@ func runExec(command *cobra.Command, args []string) error {
 		ndEmitter.start()
 	}
 
+	var firstTokenMs int
 	for ev := range events {
 		if ndEmitter != nil {
 			ndEmitter.emitStreamEvent(ev)
 		}
 		switch ev.Type {
 		case "content":
+			if firstTokenMs == 0 && ev.Content != "" {
+				firstTokenMs = int(time.Since(start).Milliseconds())
+			}
 			response.WriteString(ev.Content)
 			if execOutputFormat == "text" {
 				fmt.Print(ev.Content)
@@ -420,6 +424,9 @@ func runExec(command *cobra.Command, args []string) error {
 				})
 			}
 		case "tool_use":
+			if firstTokenMs == 0 {
+				firstTokenMs = int(time.Since(start).Milliseconds())
+			}
 			if execOutputFormat == "text" && !IsQuiet() {
 				_, _ = fmt.Fprintf(os.Stderr, "\n%s\n", auditTint("["+ev.ToolName+"]", infoSky))
 			}
@@ -479,18 +486,22 @@ func runExec(command *cobra.Command, args []string) error {
 	// unreachable endpoint cannot hold the process open for long.
 	waitCloudUsage := startCloudUsage(os.Stderr, func(cfg cloud.DeviceConfig) cloud.UsageEvent {
 		return cloud.UsageEvent{
-			EventID:      fmt.Sprintf("exec-%d-%s", start.UnixMilli(), randomHex(8)),
-			DeviceID:     cfg.DeviceID,
-			ProjectID:    cfg.ProjectID,
-			SessionID:    sessionID,
-			Capability:   cloud.CapabilityReflect,
-			Model:        effectiveModel,
-			InputTokens:  totalIn,
-			OutputTokens: totalOut,
-			TokensUsed:   totalIn + totalOut,
-			DurationMS:   int(time.Since(start).Milliseconds()),
-			Status:       map[bool]string{true: "failed", false: "completed"}[exitCode != 0],
-			OccurredAt:   time.Now().UTC().Format(time.RFC3339),
+			EventID:                  fmt.Sprintf("exec-%d-%s", start.UnixMilli(), randomHex(8)),
+			DeviceID:                 cfg.DeviceID,
+			ProjectID:                cfg.ProjectID,
+			SessionID:                sessionID,
+			Capability:               cloud.CapabilityReflect,
+			Model:                    effectiveModel,
+			InputTokens:              totalIn,
+			OutputTokens:             totalOut,
+			CachedInputTokens:        cacheRead,
+			CacheCreationInputTokens: cacheWrite,
+			TokensUsed:               totalIn + totalOut,
+			TokensSaved:              cacheRead,
+			DurationMS:               int(time.Since(start).Milliseconds()),
+			TTFTms:                   firstTokenMs,
+			Status:                   map[bool]string{true: "failed", false: "completed"}[exitCode != 0],
+			OccurredAt:               time.Now().UTC().Format(time.RFC3339),
 		}
 	})
 	defer waitCloudUsage()
