@@ -116,10 +116,12 @@ var workspaceBranchCmd = &cobra.Command{
 
 type workspaceSlashSubcommand struct{}
 
-func (w *workspaceSlashSubcommand) Name() string        { return "workspace" }
-func (w *workspaceSlashSubcommand) Aliases() []string   { return []string{"ws"} }
-func (w *workspaceSlashSubcommand) Description() string { return "inspect or initialize coordinated multi-repo workspace" }
-func (w *workspaceSlashSubcommand) Usage() string       { return "[init [name] | status]" }
+func (w *workspaceSlashSubcommand) Name() string      { return "workspace" }
+func (w *workspaceSlashSubcommand) Aliases() []string { return []string{"ws"} }
+func (w *workspaceSlashSubcommand) Description() string {
+	return "inspect or initialize coordinated multi-repo workspace"
+}
+func (w *workspaceSlashSubcommand) Usage() string { return "[init [name] | status]" }
 
 func (w *workspaceSlashSubcommand) Handle(m *chatModel, args []string, _ string) (tea.Model, tea.Cmd) {
 	cwd, err := os.Getwd()
