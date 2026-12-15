@@ -4,9 +4,11 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -197,5 +199,116 @@ func TestUnpackAndVerifyBundleRejectsPathTraversalAndSymlinks(t *testing.T) {
 	}
 	if info.Mode().Perm()&0o100 == 0 {
 		t.Fatalf("expected script executable bit set, got %o", info.Mode().Perm())
+	}
+}
+
+func TestInstallPinnedCosignVerificationAndTreeDrift(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("REFLECT_STATE_DIR", filepath.Join(tmpHome, "state"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmpHome, "state"))
+	t.Setenv("REFLECT_REQUIRE_SKILL_COSIGN", "1")
+
+	skillMD := "---\nname: sec-check\ndescription: Audits scripts.\nversion: 1.0.0\nauthor: GrayCodeAI\nlicense: MIT\ncategory: security\ntags: [security]\n---\n\n# Security check\n\nInspect staged files.\n"
+	raw, bundleSHA, treeSHA, skillMDSHA := buildTestSkillBundle(t, map[string]string{
+		"SKILL.md":        skillMD,
+		"scripts/lint.sh": "#!/bin/sh\necho ok\n",
+	})
+	bundleFile := filepath.Join(tmpHome, "sec-check-1.0.0.tar.gz")
+	sigFile := filepath.Join(tmpHome, "sec-check-1.0.0.tar.gz.sigstore.json")
+	if err := os.WriteFile(bundleFile, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sigFile, []byte(`{"mediaType":"application/vnd.dev.sigstore.bundle+json;version=0.3"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	writeIndex := func(sigURL string) string {
+		idx := SkillIndex{
+			Version: 1,
+			Skills: []SkillEntry{{
+				Name:          "sec-check",
+				Description:   "Audits scripts.",
+				Repo:          "GrayCodeAI/graycode-skills",
+				Path:          "categories/security/sec-check",
+				Version:       "1.0.0",
+				SHA256:        skillMDSHA,
+				SkillMDSHA256: skillMDSHA,
+				TreeSHA256:    treeSHA,
+				Ref:           "skill/sec-check/v1.0.0",
+				Versions: map[string]SkillVersionPin{
+					"1.0.0": {
+						Ref:           "skill/sec-check/v1.0.0",
+						TreeSHA256:    treeSHA,
+						SkillMDSHA256: skillMDSHA,
+						Bundle: &SkillBundleRef{
+							Filename:          "sec-check-1.0.0.tar.gz",
+							URL:               "file://" + bundleFile,
+							SigstoreBundleURL: sigURL,
+							SHA256:            bundleSHA,
+						},
+					},
+				},
+			}},
+		}
+		idxPath := filepath.Join(tmpHome, "registry.json")
+		b, _ := json.Marshal(idx)
+		if err := os.WriteFile(idxPath, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return idxPath
+	}
+
+	origLook := lookPathCosign
+	origRun := runCosignVerify
+	t.Cleanup(func() {
+		lookPathCosign = origLook
+		runCosignVerify = origRun
+	})
+
+	// Missing sigstore_bundle_url fails closed when REFLECT_REQUIRE_SKILL_COSIGN=1.
+	rc := &RegistryClient{IndexURL: writeIndex(""), CacheDir: tmpHome}
+	if _, err := rc.InstallPinned("sec-check@1.0.0", "user"); err == nil || !strings.Contains(err.Error(), "sigstore_bundle_url") {
+		t.Fatalf("expected missing sigstore_bundle_url error, got %v", err)
+	}
+
+	// Failing cosign verification blocks installation.
+	rc = &RegistryClient{IndexURL: writeIndex("file://" + sigFile), CacheDir: tmpHome}
+	lookPathCosign = func() (string, error) { return "/usr/bin/cosign", nil }
+	runCosignVerify = func(_ context.Context, _, _, _, _, _ string) error {
+		return errors.New("bad signature")
+	}
+	if _, err := rc.InstallPinned("sec-check@1.0.0", "user"); err == nil || !strings.Contains(err.Error(), "bad signature") {
+		t.Fatalf("expected cosign failure to block install, got %v", err)
+	}
+
+	// Passing cosign verification succeeds and annotates message.
+	var verified bool
+	runCosignVerify = func(_ context.Context, _, artifactPath, sigstorePath, identityRegexp, oidcIssuer string) error {
+		if artifactPath == "" || sigstorePath == "" || identityRegexp == "" || oidcIssuer == "" {
+			return errors.New("missing cosign args")
+		}
+		verified = true
+		return nil
+	}
+	msg, err := rc.InstallPinned("sec-check@1.0.0", "user")
+	if err != nil {
+		t.Fatalf("InstallPinned with cosign: %v", err)
+	}
+	if !verified || !strings.Contains(msg, "cosign verified") {
+		t.Fatalf("expected cosign verified message, got %q (verified=%v)", msg, verified)
+	}
+	if drift := VerifyInstalledSkills("user"); len(drift) != 0 {
+		t.Fatalf("expected zero drift after install, got %v", drift)
+	}
+
+	// Tampering with a script file (not SKILL.md) must trigger tree drift!
+	scriptPath := filepath.Join(tmpHome, "state", "skills", "sec-check", "scripts", "lint.sh")
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\necho tampered\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	drift := VerifyInstalledSkills("user")
+	if len(drift) == 0 || !strings.Contains(drift[0], "tree drift") {
+		t.Fatalf("expected tree drift after tampering script, got %v", drift)
 	}
 }

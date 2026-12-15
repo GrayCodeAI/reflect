@@ -12,16 +12,29 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/installtxn"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 )
 
-const maxSkillBundleBytes = 10 << 20 // 10 MiB cap per skill archive
+const (
+	maxSkillBundleBytes              = 10 << 20 // 10 MiB cap per skill archive
+	maxSigstoreBundleBytes           = 1 << 20  // 1 MiB cap per Sigstore Cosign bundle
+	defaultSkillCosignIdentityRegexp = `^https://github\.com/GrayCodeAI/graycode-skills/\.github/workflows/publish-registry\.yml@refs/heads/main$`
+	defaultSkillCosignOIDCIssuer     = "https://token.actions.githubusercontent.com"
+)
+
+// runCosignVerify is a package-private test seam around `cosign verify-blob`.
+var runCosignVerify = defaultRunCosignVerify
+
+// lookPathCosign is a package-private test seam around exec.LookPath("cosign").
+var lookPathCosign = func() (string, error) { return exec.LookPath("cosign") }
 
 // ParseSkillPin splits a `<name>@<version>` pin specifier. Returns pinned=false
 // for plain repo slugs (`owner/repo`) or unpinned names.
@@ -79,6 +92,10 @@ func (rc *RegistryClient) InstallPinned(spec, scope string) (string, error) {
 		return "", fmt.Errorf("skill %s@%s bundle digest mismatch: got %s, want %s",
 			name, version, actualBundleSHA, pin.Bundle.SHA256)
 	}
+	cosignVerified, err := rc.verifyBundleCosign(raw, pin.Bundle.SigstoreBundleURL)
+	if err != nil {
+		return "", fmt.Errorf("skill %s@%s signature verification failed: %w", name, version, err)
+	}
 
 	files, treeSHA, skillMDSHA, err := unpackAndVerifyBundle(raw)
 	if err != nil {
@@ -127,6 +144,10 @@ func (rc *RegistryClient) InstallPinned(spec, scope string) (string, error) {
 	if err := writeStagedBundle(staged, files, skillMDContent); err != nil {
 		return "", err
 	}
+	installedTreeSHA, err := computeSkillTreeSHA256(staged)
+	if err != nil {
+		return "", fmt.Errorf("hash staged skill tree: %w", err)
+	}
 
 	destDir := filepath.Join(destBase, sanitizeName(name))
 	if err := installtxn.CommitDir(destDir, staged, func() error {
@@ -142,7 +163,7 @@ func (rc *RegistryClient) InstallPinned(spec, scope string) (string, error) {
 			Ref:          pin.Ref,
 			Commit:       pin.Commit,
 			BundleSHA256: actualBundleSHA,
-			TreeSHA256:   treeSHA,
+			TreeSHA256:   installedTreeSHA,
 			ComputedHash: HashSkillContent([]byte(skillMDContent)),
 		})
 		return lock.Save(scope)
@@ -150,7 +171,11 @@ func (rc *RegistryClient) InstallPinned(spec, scope string) (string, error) {
 		return "", fmt.Errorf("commit pinned skill %s@%s: %w", name, version, err)
 	}
 
-	return fmt.Sprintf("Installed verified pinned skill %s@%s (sha256: %s)", name, version, actualBundleSHA[:12]), nil
+	sigNote := ""
+	if cosignVerified {
+		sigNote = ", cosign verified"
+	}
+	return fmt.Sprintf("Installed verified pinned skill %s@%s (sha256: %s%s)", name, version, actualBundleSHA[:12], sigNote), nil
 }
 
 func writeStagedBundle(staged string, files map[string][]byte, skillMDContent string) error {
@@ -196,10 +221,19 @@ func writeStagedBundle(staged string, files map[string][]byte, skillMDContent st
 }
 
 func (rc *RegistryClient) fetchBundleBytes(bundleURL string) ([]byte, error) {
-	if localPath, ok := localIndexPath(bundleURL); ok {
-		return os.ReadFile(localPath) // #nosec G304 -- local file:// bundle path selected by local test/index config
+	return rc.fetchBoundedBytes(bundleURL, maxSkillBundleBytes)
+}
+
+func (rc *RegistryClient) fetchBoundedBytes(rawURL string, limit int64) ([]byte, error) {
+	if localPath, ok := localIndexPath(rawURL); ok {
+		f, err := os.Open(localPath) // #nosec G304 -- local file:// path selected by local test/index config
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = f.Close() }()
+		return io.ReadAll(io.LimitReader(f, limit))
 	}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, bundleURL, nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build bundle request: %w", err)
 	}
@@ -211,7 +245,71 @@ func (rc *RegistryClient) fetchBundleBytes(bundleURL string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("download skill bundle: HTTP %s", resp.Status)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, maxSkillBundleBytes))
+	return io.ReadAll(io.LimitReader(resp.Body, limit))
+}
+
+func (rc *RegistryClient) verifyBundleCosign(raw []byte, sigstoreURL string) (bool, error) {
+	requireCosign := os.Getenv("REFLECT_REQUIRE_SKILL_COSIGN") == "1"
+	if !requireCosign && os.Getenv("REFLECT_SKIP_SKILL_COSIGN") == "1" {
+		return false, nil
+	}
+	if strings.TrimSpace(sigstoreURL) == "" {
+		if requireCosign {
+			return false, errors.New("REFLECT_REQUIRE_SKILL_COSIGN=1 requires a sigstore_bundle_url")
+		}
+		return false, nil
+	}
+	cosignBin, lookErr := lookPathCosign()
+	if lookErr != nil {
+		if requireCosign {
+			return false, errors.New("REFLECT_REQUIRE_SKILL_COSIGN=1 requires cosign on PATH")
+		}
+		return false, nil
+	}
+	sigstoreRaw, err := rc.fetchBoundedBytes(sigstoreURL, maxSigstoreBundleBytes)
+	if err != nil {
+		return false, fmt.Errorf("fetch sigstore bundle: %w", err)
+	}
+	tmpDir, err := os.MkdirTemp("", "reflect-skill-cosign-*")
+	if err != nil {
+		return false, fmt.Errorf("create cosign temp dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	artifactPath := filepath.Join(tmpDir, "bundle.tar.gz")
+	sigstorePath := filepath.Join(tmpDir, "bundle.sigstore.json")
+	if err := os.WriteFile(artifactPath, raw, 0o600); err != nil {
+		return false, fmt.Errorf("write cosign artifact: %w", err)
+	}
+	if err := os.WriteFile(sigstorePath, sigstoreRaw, 0o600); err != nil {
+		return false, fmt.Errorf("write sigstore bundle: %w", err)
+	}
+
+	identityRegexp := strings.TrimSpace(os.Getenv("REFLECT_SKILL_COSIGN_IDENTITY_REGEXP"))
+	if identityRegexp == "" {
+		identityRegexp = defaultSkillCosignIdentityRegexp
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := runCosignVerify(ctx, cosignBin, artifactPath, sigstorePath, identityRegexp, defaultSkillCosignOIDCIssuer); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func defaultRunCosignVerify(ctx context.Context, cosignBin, artifactPath, sigstorePath, identityRegexp, oidcIssuer string) error {
+	cmd := exec.CommandContext(
+		ctx, cosignBin, "verify-blob", // #nosec G204 -- cosignBin comes from exec.LookPath("cosign") with fixed flags
+		"--bundle", sigstorePath,
+		"--certificate-identity-regexp", identityRegexp,
+		"--certificate-oidc-issuer", oidcIssuer,
+		artifactPath,
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("cosign verify-blob failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 func unpackAndVerifyBundle(raw []byte) (files map[string][]byte, treeSHA, skillMDSHA string, err error) {

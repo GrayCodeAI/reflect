@@ -8,7 +8,7 @@ builds, signs and publishes the GitHub release. There is no release-please or
 other bot: nothing bumps `VERSION` or writes `CHANGELOG.md` automatically.
 
 The next release version comes from [`VERSION`](../VERSION). `@latest`
-currently resolves to `v1.2.1`; pin an explicit tag for reproducible Go
+currently resolves to `v1.3.1`; pin an explicit tag for reproducible Go
 installs.
 
 ## Tag protection
@@ -110,14 +110,14 @@ plainly when it is not, and refuses to install without cosign when
 
 | Channel | Status |
 |---|---|
-| GitHub release archives | Published for v1.2.1: six `reflect_<version>_<os>_<arch>` archives (linux/darwin/windows × amd64/arm64), `reflect_<version>_source.tar.gz`, one SPDX SBOM per archive, `checksums.txt` and `checksums.txt.sigstore.json`. |
+| GitHub release archives | Published for v1.3.1: six `reflect_<version>_<os>_<arch>` archives (linux/darwin/windows × amd64/arm64), `reflect_<version>_source.tar.gz`, one SPDX SBOM per archive, `checksums.txt` and `checksums.txt.sigstore.json`. |
 | `install.sh` | Available: downloads and verifies the published archives; refuses known hawk-era tags. |
-| `go install github.com/GrayCodeAI/reflect/cmd/reflect@latest` | Available; `@latest` resolves to v1.2.1. Pin an explicit version for reproducible installs. |
+| `go install github.com/GrayCodeAI/reflect/cmd/reflect@latest` | Available; `@latest` resolves to v1.3.1. Pin an explicit version for reproducible installs. |
 | GitHub Action (`.github/actions/reflect`) | Requires Reflect release archives; installs through `install.sh` with cosign required. |
 | systemd unit (`packaging/systemd/reflect-daemon.service`) | Template for running `reflect daemon`; see the troubleshooting guide. |
-| Homebrew | **Not available.** Needs a `GrayCodeAI/homebrew-tap` repository, a fine-grained token with write access to it stored as a secret, and a `homebrew_casks` stanza in `.goreleaser.yml`. |
-| npm | **Not available.** The scaffolding in `npm/` is marked private; see [`npm/README.md`](../npm/README.md). |
-| Nix | **Not available.** The old flake could not evaluate and was removed; a new one needs a computed `vendorHash`, a committed `flake.lock` and `nix flake check` in CI. |
+| Homebrew | Available via `brew install GrayCodeAI/tap/reflect` (`GrayCodeAI/homebrew-tap`, updated from Cosign-verified `checksums.txt` via `packaging/homebrew/generate-formula.py`). |
+| Nix | Available via `nix run github:GrayCodeAI/reflect` (`flake.nix` fetches verified GitHub release archives pinned by SRI SHA-256 via `packaging/nix/update-flake-hashes.py`). |
+| npm | **Not yet published.** Tested platform wrapper packages live under `npm/` (`packaging/test_npm_packages.mjs`); publishing requires an npm org token under `@graycodeai`. |
 
 Add a channel to the README only after it has worked end to end for a real
 release.
@@ -133,5 +133,5 @@ release.
   from the `CHANGELOG.md` section and the "Full changelog" compare link is
   omitted.
 - The historical hawk releases must not be confused with the reset Reflect
-  series. `@latest` now resolves to `v1.2.1`; pin an explicit tag for
+  series. `@latest` now resolves to `v1.3.1`; pin an explicit tag for
   reproducible installs, and never rewrite existing tags.

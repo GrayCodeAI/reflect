@@ -18,6 +18,18 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ## [Unreleased]
 
+## [1.3.1] — 2026-12-15
+
+### Security
+
+- **Cosign Sigstore verification for pinned skill bundles:** `plugin.InstallPinned` now verifies `sigstore_bundle_url` signatures with `cosign verify-blob` against the `GrayCodeAI/graycode-skills` OIDC identity whenever `cosign` is installed, and fails closed when `REFLECT_REQUIRE_SKILL_COSIGN=1` is set without `cosign` or a Sigstore bundle URL.
+- **Full directory tree drift verification:** `reflect skills verify` now recomputes the canonical SHA-256 tree digest across every file in a pinned skill directory (catching tampered scripts or added/removed files, not only `SKILL.md`).
+
+### Fixed
+
+- **Nix `flake.nix` packaging:** replaced the broken `vendorHash = null` build definition and wrong `ldflags` symbol with a reproducible prebuilt binary flake fetching verified GitHub release archives (`x86_64-linux`, `aarch64-linux`, `x86_64-darwin`, `aarch64-darwin`) via real SRI SHA-256 hashes, plus `packaging/nix/update-flake-hashes.py` and unit tests.
+- **Release docs & compatibility matrix:** updated `README.md`, `docs/RELEASING.md`, `packaging/homebrew/README.md`, and `testdata/compatibility-matrix.json` for Reflect `v1.3.1`, Relay `v1.2.0`, Homebrew tap (`GrayCodeAI/homebrew-tap`), and Nix flake installation.
+
 ## [1.3.0] — 2026-12-15
 
 ### Added

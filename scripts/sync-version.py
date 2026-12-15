@@ -28,6 +28,19 @@ def stamp_json(path):
 
 for path in sorted((root / "npm").glob("*/package.json")):
     stamp_json(path)
+if project == "reflect":
+    for rel in ("editors/vscode/package.json", "editors/jetbrains/acp-server.json"):
+        p = root / rel
+        if p.exists():
+            data = json.loads(p.read_text())
+            data["version"] = version
+            outputs[p] = json.dumps(data, indent=2) + "\n"
+    zed = root / "editors/zed/extension.toml"
+    if zed.exists():
+        text = zed.read_text()
+        text = re.sub(r'^version = ".*"$', 'version = "' + version + '"', text, count=1, flags=re.M)
+        text = re.sub(r'/v[0-9]+\.[0-9]+\.[0-9]+/reflect_[0-9]+\.[0-9]+\.[0-9]+_', f'/v{version}/reflect_{version}_', text)
+        outputs[zed] = text
 if project == "relay":
     stamp_json(root / "internal/sdk/typescript/package.json")
     path = root / "internal/sdk/python/pyproject.toml"

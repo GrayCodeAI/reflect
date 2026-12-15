@@ -44,38 +44,46 @@ is a separate, independently released model runtime used through its public API.
 
 ## Status
 
-**Reflect 1.2.1 is released.** Prebuilt archives are on the
+**Reflect 1.3.1 is released.** Prebuilt archives are on the
 [releases page](https://github.com/GrayCodeAI/reflect/releases), and the install
-script below fetches, verifies and installs them. The project keeps hardening in
-the open: 1.x releases preserve the documented CLI, JSON/JSONL and integration
-contracts, and breaking changes bump the major version.
+script, Homebrew tap, Nix flake, and Go toolchain commands below fetch, verify,
+and install them. The project keeps hardening in the open: 1.x releases preserve
+the documented CLI, JSON/JSONL and integration contracts, and breaking changes
+bump the major version.
 
 Follow [GrayCode](https://github.com/GrayCodeAI) for progress and release notes
 at [graycodeai.com](https://graycodeai.com/changelog).
 
 ## Install
 
-Install v1.2.1 on linux, macOS or Windows (amd64/arm64; on Windows run `install.sh` from Git Bash, MSYS2 or Cygwin):
+Install v1.3.1 on linux, macOS or Windows (amd64/arm64; on Windows run `install.sh` from Git Bash, MSYS2 or Cygwin):
 
 ```bash
 # Script: installs ~/.reflect/bin/reflect-<version> and links it as ~/.reflect/bin/reflect.
 # Always checks the archive's SHA-256 against checksums.txt; also verifies the
 # cosign signature of checksums.txt when cosign is installed (it says so when
 # it is not). Set REFLECT_REQUIRE_COSIGN=1 to refuse installing without cosign.
-curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/v1.2.1/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/v1.3.1/install.sh | sh
 
 # Pin a version or choose the install prefix (see: sh install.sh --help)
-curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/v1.2.1/install.sh | sh -s -- --version 1.2.1 --prefix "$HOME/.reflect"
+curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/v1.3.1/install.sh | sh -s -- --version 1.3.1 --prefix "$HOME/.reflect"
+
+# Homebrew (macOS & Linux via GrayCodeAI/homebrew-tap)
+brew install GrayCodeAI/tap/reflect
+
+# Nix flake (Linux & macOS)
+nix run github:GrayCodeAI/reflect
 
 # Go toolchain (Go 1.27.2+): build the tagged module from source
-go install github.com/GrayCodeAI/reflect/cmd/reflect@v1.2.1
+go install github.com/GrayCodeAI/reflect/cmd/reflect@v1.3.1
 ```
 
 Each release carries `reflect_<version>_<os>_<arch>` archives for
 linux/darwin/windows on amd64/arm64, `checksums.txt`, its cosign signature
 bundle `checksums.txt.sigstore.json`, and SPDX SBOMs; the release notes show how
-to verify them by hand. Homebrew and npm packages are **not available**: there
-is no `graycodeai/tap` tap and nothing is published under `@graycodeai` on npm.
+to verify them by hand. Tested npm platform wrapper packages live under `npm/`
+and ACP IDE extensions for VS Code, Zed, and JetBrains live under `editors/`
+(nothing is published yet under `@graycodeai` on npmjs or VS Code Marketplace).
 
 If `~/.reflect/bin` is not on your `PATH`, add it to your shell profile.
 
@@ -143,7 +151,7 @@ ticket and repository. See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full
 local workflow and its current limits.
 
 Optional: install the current `main` with the Go toolchain. `@latest`
-resolves to the newest Reflect release (v1.2.1 today); pin an explicit version
+resolves to the newest Reflect release (v1.3.1 today); pin an explicit version
 for reproducible installs.
 ```bash
 go install github.com/GrayCodeAI/reflect/cmd/reflect@main
@@ -275,9 +283,10 @@ skill reads its instructions; subsequent tool calls follow their own permissions
 
 For complex work, `/spec` opens an optional advanced workflow with discovery
 interviews (`AskUserQuestion` + `SpecInterview` + CAPA clarification memory),
-isolated loopback interactive HTML mockups (`SpecMockup`, `/spec mockup verify`,
-`/spec mockup open`), proposal/spec/design/plan/tasks phases, explicit
-implementation approval, fresh-context slice execution (`/spec run [--verify "<cmd>"] [--max N] [--parallel] [--sandbox auto|os]` /
+isolated loopback interactive HTML mockups (`SpecMockup` with `baseline` and
+pixel/structural `diff`, `/spec mockup verify`, `/spec mockup open`, and
+`reflect cloud mockup publish`), proposal/spec/design/plan/tasks phases, explicit
+implementation approval, fresh-context slice execution (`/spec run [--verify "<cmd>"] [--max N] [--parallel] [--sandbox auto|os|docker|microsandbox]` /
 `reflect spec run`), and safe archive+rollback restarts (`/spec restart --stash`).
 It gates implementation at every permission tier, including Autonomous.
 `/spec status` reports progress; `/spec phases` lists `tasks.md` slices;
@@ -287,8 +296,14 @@ create its document set.
 When splitting cleanly separable implementation work across parallel branches,
 use `/children`, `/children compare`, `/children diff <id>`,
 `/children merge <id> [merge|squash|ff]`, and `/children drop <id> [--force]`
-(also exposed via `reflect web` and daemon HTTP APIs), with optional OS-sandbox
-isolation (`sandbox="auto"` / `"os"`).
+(also exposed via `reflect web` and daemon HTTP APIs), with optional OS or
+hardened container/microVM sandbox isolation (`sandbox="auto|os|docker|microsandbox"`)
+and automatic `.reflect/worktree-setup.sh` hooks. For coordinated multi-repo
+changes, use `reflect workspace init|status|branch` (and `/workspace`). For
+pinned Cosign-verified skills, use `reflect skills install <name>@<version>`
+(`REFLECT_REQUIRE_SKILL_COSIGN=1` to require Cosign) and `reflect skills verify`.
+For cloud-synced mission tracking and adaptive Relay routing, use
+`reflect cloud mission heartbeat|attention|poll` and `REFLECT_ADAPTIVE_ROUTING=1`.
 
 ### MCP & LSP Support
 
