@@ -18,6 +18,10 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ## [Unreleased]
 
+### Security
+
+- Bounded patch/entry batch sizes and removed unchecked capacity arithmetic in `TimelineStore.PatchTasks` and `SpecInterviewTool.Execute` (clearing CodeQL `go/allocation-size-overflow` alerts #228 and #229).
+
 ## [1.2.1] — 2026-12-15
 
 ### Changed

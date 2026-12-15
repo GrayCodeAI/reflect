@@ -63,4 +63,10 @@ func TestTimelineStore_HierarchyProgressAndCycleValidation(t *testing.T) {
 	if _, err := ed.Execute(ctx, cycleIn); err == nil || !strings.Contains(err.Error(), "cycle") {
 		t.Fatalf("expected cycle error, got %v", err)
 	}
+
+	// Reject oversized patch batches to prevent allocation overflow.
+	huge := make([]TimelineTaskPatch, maxTimelinePatchBatch+1)
+	if _, err := store.PatchTasks("", huge); err == nil || !strings.Contains(err.Error(), "too many patches") {
+		t.Fatalf("expected oversized batch rejection, got %v", err)
+	}
 }

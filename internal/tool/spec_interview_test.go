@@ -87,4 +87,14 @@ func TestSpecInterviewTool_RecordReadAndReuseByProposal(t *testing.T) {
 			t.Errorf("expected %s to exist in shared spec dir: %v", f, err)
 		}
 	}
+
+	// Reject oversized batches to prevent allocation overflow.
+	huge := make([]SpecInterviewEntry, 257)
+	for i := range huge {
+		huge[i] = SpecInterviewEntry{Question: "q", Answer: "a"}
+	}
+	hugeRaw, _ := json.Marshal(SpecInterviewInput{Entries: huge})
+	if _, err := (SpecInterviewTool{}).Execute(ctx, hugeRaw); err == nil || !strings.Contains(err.Error(), "too many entries") {
+		t.Fatalf("expected oversized entries error, got %v", err)
+	}
 }
