@@ -33,9 +33,11 @@ test('VS Code package.json is valid and aligned with VERSION', () => {
   assert.ok(Array.isArray(pkg.contributes.commands) && pkg.contributes.commands.length >= 6)
 })
 
-test('flake.nix references ./VERSION and cmd/reflect', () => {
+test('flake.nix fetches verified release archives with real SRI hashes', () => {
   const flake = readFileSync(join(root, 'flake.nix'), 'utf8')
-  assert.ok(flake.includes('./VERSION'))
-  assert.ok(flake.includes('"cmd/reflect"'))
-  assert.ok(flake.includes('CGO_ENABLED = "0"'))
+  assert.ok(flake.includes('pkgs.stdenvNoCC.mkDerivation'))
+  assert.ok(flake.includes('pkgs.fetchurl'))
+  assert.ok(!flake.includes('vendorHash = null'))
+  const hashes = flake.match(/hash = "sha256-[A-Za-z0-9+/=]{43,44}";/g) || []
+  assert.equal(hashes.length, 4)
 })

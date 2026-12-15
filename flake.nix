@@ -7,33 +7,54 @@
 
   outputs = { self, nixpkgs }:
     let
-      systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
-      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
-      version = builtins.replaceStrings [ "\n" "\r" " " ] [ "" "" "" ] (builtins.readFile ./VERSION);
+      binaryVersion = "1.3.0";
+      releaseAssets = {
+        "x86_64-linux" = {
+          file = "reflect_1.3.0_linux_amd64.tar.gz";
+          hash = "sha256-LFZ9lcWL7mNek1RHvqKBe5JrNZ3s9bb+QB5U5qNOObg=";
+        };
+        "aarch64-linux" = {
+          file = "reflect_1.3.0_linux_arm64.tar.gz";
+          hash = "sha256-w3TyM4Lsl3VbFpP9pzEjFZjUegmKWVj/LT0VHP85hZE=";
+        };
+        "x86_64-darwin" = {
+          file = "reflect_1.3.0_darwin_amd64.tar.gz";
+          hash = "sha256-1RQoeegmsIcRGD3hDgxXLY7UYEomMm3+m1zWzETazEs=";
+        };
+        "aarch64-darwin" = {
+          file = "reflect_1.3.0_darwin_arm64.tar.gz";
+          hash = "sha256-BWYV0mBKcJkHLPEIgYSdvEdP5HdnIX4qIBB/zADpaJI=";
+        };
+      };
+      systems = builtins.attrNames releaseAssets;
+      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f system nixpkgs.legacyPackages.${system});
     in
     {
-      packages = forAllSystems (pkgs:
+      packages = forAllSystems (system: pkgs:
         let
-          reflect = pkgs.buildGoModule {
+          asset = releaseAssets.${system};
+          reflect = pkgs.stdenvNoCC.mkDerivation {
             pname = "reflect";
-            inherit version;
-            src = ./.;
-            subPackages = [ "cmd/reflect" ];
-            # Update vendorHash when go.mod/go.sum changes:
-            # nix build .#reflect (or set to pkgs.lib.fakeHash to recompute)
-            vendorHash = null;
-            env.CGO_ENABLED = "0";
-            ldflags = [
-              "-s"
-              "-w"
-              "-X github.com/GrayCodeAI/reflect/internal/buildinfo.Version=${version}"
-            ];
+            version = binaryVersion;
+            src = pkgs.fetchurl {
+              url = "https://github.com/GrayCodeAI/reflect/releases/download/v${binaryVersion}/${asset.file}";
+              hash = asset.hash;
+            };
+            sourceRoot = ".";
+            dontConfigure = true;
+            dontBuild = true;
+            installPhase = ''
+              runHook preInstall
+              install -Dm755 reflect "$out/bin/reflect"
+              runHook postInstall
+            '';
             meta = with pkgs.lib; {
               description = "Terminal coding agent with spec-driven workflows, interactive HTML mockups, and isolated worktree child sessions";
               homepage = "https://graycodeai.com";
+              changelog = "https://github.com/GrayCodeAI/reflect/releases/tag/v${binaryVersion}";
               license = licenses.mit;
               mainProgram = "reflect";
-              platforms = platforms.unix;
+              platforms = systems;
             };
           };
         in
@@ -43,14 +64,14 @@
         }
       );
 
-      apps = forAllSystems (pkgs: {
+      apps = forAllSystems (system: _pkgs: {
         default = {
           type = "app";
-          program = "${self.packages.${pkgs.system}.reflect}/bin/reflect";
+          program = "${self.packages.${system}.reflect}/bin/reflect";
         };
       });
 
-      devShells = forAllSystems (pkgs: {
+      devShells = forAllSystems (_system: pkgs: {
         default = pkgs.mkShell {
           packages = with pkgs; [
             go
@@ -58,6 +79,7 @@
             golangci-lint
             nodejs_22
             python3
+            cosign
           ];
         };
       });

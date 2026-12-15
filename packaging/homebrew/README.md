@@ -1,8 +1,16 @@
 # Homebrew Formula Packaging for Reflect
 
-Reflect releases verifiable archives and Cosign-signed `checksums.txt` on GitHub Releases.
-To publish or update a Homebrew tap (`GrayCodeAI/homebrew-tap`), download the release's
-`checksums.txt` (verified with `cosign verify-blob`) and generate `Formula/reflect.rb`:
+Reflect publishes verifiable archives and Cosign-signed `checksums.txt` on GitHub Releases,
+and ships its Homebrew formula via [`GrayCodeAI/homebrew-tap`](https://github.com/GrayCodeAI/homebrew-tap).
+
+Users install with:
+
+```bash
+brew install GrayCodeAI/tap/reflect
+```
+
+To regenerate `Formula/reflect.rb` after a release, download the Cosign-verified
+`checksums.txt` and run:
 
 ```bash
 python3 packaging/homebrew/generate-formula.py \
@@ -11,13 +19,6 @@ python3 packaging/homebrew/generate-formula.py \
   --output Formula/reflect.rb
 ```
 
-Once pushed to a `GrayCodeAI/homebrew-tap` repository, users install with:
-
-```bash
-brew tap GrayCodeAI/tap
-brew install reflect
-```
-
-> Note: Automated tap push is intentionally kept out of `.goreleaser.yml` until a dedicated
-> `GrayCodeAI/homebrew-tap` repository and fine-grained tap token are provisioned (enforced by
-> `internal/testaudit/release_workflow_test.go`).
+> Note: Automated tap push is kept out of `.goreleaser.yml` (enforced by
+> `internal/testaudit/release_workflow_test.go`) so release workflows require no
+> cross-repo write PAT.

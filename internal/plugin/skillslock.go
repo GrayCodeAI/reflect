@@ -5,9 +5,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/GrayCodeAI/reflect/internal/installtxn"
 	"github.com/GrayCodeAI/reflect/internal/storage"
@@ -117,9 +119,60 @@ func (l *SkillsLock) Verify(skillDir string) []string {
 		}
 		if got := HashSkillContent(data); got != entry.ComputedHash {
 			drift = append(drift, fmt.Sprintf("skill %q SKILL.md changed since install (lock drift)", name))
+			continue
+		}
+		if entry.TreeSHA256 != "" {
+			gotTree, treeErr := computeSkillTreeSHA256(filepath.Join(skillDir, sanitizeName(name)))
+			if treeErr != nil {
+				drift = append(drift, fmt.Sprintf("skill %q tree could not be verified: %v", name, treeErr))
+			} else if !strings.EqualFold(gotTree, entry.TreeSHA256) {
+				drift = append(drift, fmt.Sprintf("skill %q directory contents changed since install (tree drift)", name))
+			}
 		}
 	}
 	return drift
+}
+
+func computeSkillTreeSHA256(dir string) (string, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = root.Close() }()
+
+	files := make(map[string]string)
+	walkErr := fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("non-regular file %q in skill tree", rel)
+		}
+		data, readErr := root.ReadFile(rel)
+		if readErr != nil {
+			return readErr
+		}
+		files[filepath.ToSlash(rel)] = HashSkillContent(data)
+		return nil
+	})
+	if walkErr != nil {
+		return "", walkErr
+	}
+
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	h := sha256.New()
+	for _, rel := range names {
+		_, _ = fmt.Fprintf(h, "%s\x00%s\n", rel, files[rel])
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // VerifyInstalledSkills loads the scope lockfile and reports installed-skill

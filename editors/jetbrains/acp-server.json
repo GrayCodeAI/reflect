@@ -2,12 +2,14 @@
   "schema_version": 1,
   "id": "com.graycodeai.reflect.acp",
   "name": "Reflect Coding Agent",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "protocol": "acp",
   "protocol_version": 1,
   "transport": "stdio",
   "command": "reflect",
-  "args": ["acp"],
+  "args": [
+    "acp"
+  ],
   "env": {
     "REFLECT_ADAPTIVE_ROUTING": "0"
   },
