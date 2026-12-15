@@ -137,11 +137,16 @@ func (s *TimelineStore) SelectTree(id string) (TimelineSnapshot, error) {
 	return s.snapshotLocked(), nil
 }
 
+const maxTimelinePatchBatch = 1024
+
 // PatchTasks atomically validates and applies task creations/updates to the
 // active tree, rejecting cycles, unknown parents, or unexplained status changes.
 func (s *TimelineStore) PatchTasks(treeID string, patches []TimelineTaskPatch) (TimelineSnapshot, error) {
 	if len(patches) == 0 {
 		return TimelineSnapshot{}, fmt.Errorf("timeline: patches must not be empty")
+	}
+	if len(patches) > maxTimelinePatchBatch {
+		return TimelineSnapshot{}, fmt.Errorf("timeline: too many patches (%d > %d)", len(patches), maxTimelinePatchBatch)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -156,7 +161,7 @@ func (s *TimelineStore) PatchTasks(treeID string, patches []TimelineTaskPatch) (
 
 	// Work on a detached copy so failed validation mutates nothing.
 	byID := make(map[string]TimelineTask, len(tree.Tasks))
-	taskOrder := make([]string, 0, len(tree.Tasks)+len(patches))
+	taskOrder := make([]string, 0, len(tree.Tasks))
 	for _, tk := range tree.Tasks {
 		byID[tk.ID] = tk
 		taskOrder = append(taskOrder, tk.ID)

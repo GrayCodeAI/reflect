@@ -103,7 +103,11 @@ func (SpecInterviewTool) Execute(ctx context.Context, input json.RawMessage) (st
 		return string(data), nil
 
 	case "record":
-		entries := make([]SpecInterviewEntry, 0, len(p.Entries)+1)
+		const maxSpecInterviewBatch = 256
+		if len(p.Entries) > maxSpecInterviewBatch {
+			return "", fmt.Errorf("spec_interview: too many entries (%d > %d)", len(p.Entries), maxSpecInterviewBatch)
+		}
+		var entries []SpecInterviewEntry
 		if strings.TrimSpace(p.Question) != "" || strings.TrimSpace(p.Answer) != "" {
 			entries = append(entries, SpecInterviewEntry{
 				Question:  p.Question,
