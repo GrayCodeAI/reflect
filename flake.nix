@@ -7,23 +7,23 @@
 
   outputs = { self, nixpkgs }:
     let
-      binaryVersion = "1.3.0";
+      binaryVersion = "1.3.1";
       releaseAssets = {
         "x86_64-linux" = {
-          file = "reflect_1.3.0_linux_amd64.tar.gz";
-          hash = "sha256-LFZ9lcWL7mNek1RHvqKBe5JrNZ3s9bb+QB5U5qNOObg=";
+          file = "reflect_1.3.1_linux_amd64.tar.gz";
+          hash = "sha256-jiL3xMSEIzZk07JallAWQh78IjYQAkkVdVeAATVdSUQ=";
         };
         "aarch64-linux" = {
-          file = "reflect_1.3.0_linux_arm64.tar.gz";
-          hash = "sha256-w3TyM4Lsl3VbFpP9pzEjFZjUegmKWVj/LT0VHP85hZE=";
+          file = "reflect_1.3.1_linux_arm64.tar.gz";
+          hash = "sha256-1ScjmL0YPHxJKR9eAenHgGQw9rSBhtx6wETQE9nWsPg=";
         };
         "x86_64-darwin" = {
-          file = "reflect_1.3.0_darwin_amd64.tar.gz";
-          hash = "sha256-1RQoeegmsIcRGD3hDgxXLY7UYEomMm3+m1zWzETazEs=";
+          file = "reflect_1.3.1_darwin_amd64.tar.gz";
+          hash = "sha256-8shGLRYG3P66Pk8qI7g/UtETdiUlD8NdvjuOuuQz4I0=";
         };
         "aarch64-darwin" = {
-          file = "reflect_1.3.0_darwin_arm64.tar.gz";
-          hash = "sha256-BWYV0mBKcJkHLPEIgYSdvEdP5HdnIX4qIBB/zADpaJI=";
+          file = "reflect_1.3.1_darwin_arm64.tar.gz";
+          hash = "sha256-TpectLcNyMdkObnwyvd6IwaLqdeenOq5hpN1KNPHUYg=";
         };
       };
       systems = builtins.attrNames releaseAssets;
