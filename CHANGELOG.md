@@ -18,6 +18,10 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ## [Unreleased]
 
+### Changed
+
+- Adopted `relay v1.1.0` DeepSeek engine facade helpers in production hosts: `gateway.NormalizeAPIKey` pre-validation in `PersistAPIKey`/`SaveCredential`, `gateway.CollectHostEnvironment` host summary in `reflect doctor`, `engine.ContextPressureTracker` + `engine.EstimateMessageTokens`/`EstimateToolsTokens` in context budgeting and compaction tracking, `engine.RequiredImageOffload` byte+count caps in image offloading, and `engine.NormalizeFailure`/`ErrorChain` image-overflow recovery in `stream.go` and `gateway`.
+
 ## [1.2.0] — 2026-12-15
 
 ### Added

@@ -65,7 +65,7 @@ func (ac *AutoCompactor) ShouldAutoCompact(sess *Session) bool {
 		return false
 	}
 
-	tokenCount := token.EstimateTokens(sess.Persistence().RawMessages())
+	tokenCount := sess.effectiveTokenCount(sess.Persistence().RawMessages())
 	threshold := ac.GetAutoCompactThreshold()
 	return tokenCount >= threshold
 }

@@ -44,6 +44,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 	"github.com/GrayCodeAI/reflect/internal/types"
 	"github.com/GrayCodeAI/reflect/internal/verifyloop"
+	relayengine "github.com/GrayCodeAI/relay/engine"
 )
 
 // MemoryRecaller abstracts memory recall/remember so engine avoids importing memory directly.
@@ -218,6 +219,10 @@ type Session struct {
 	forgeTracker *forge.SessionTracker
 	titleStarted bool
 	presented    []tool.PresentedFileSpec
+
+	pressureMu      sync.Mutex
+	pressure        *relayengine.ContextPressureTracker
+	pressureSurface int
 }
 
 // NewSession creates a conversation session through Relay's engine facade.

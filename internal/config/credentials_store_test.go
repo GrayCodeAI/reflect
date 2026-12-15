@@ -138,3 +138,16 @@ func TestMaskCredentialSecretAstralTailStaysValidUTF8(t *testing.T) {
 		t.Fatalf("mask = %q, want last visible byte only", got)
 	}
 }
+
+func TestPersistAPIKeyAndSaveCredentialRejectMalformedKey(t *testing.T) {
+	ctx := context.Background()
+	if err := PersistAPIKey(ctx, "OPENAI_API_KEY", "sk-bad\r\nnewline"); err == nil {
+		t.Fatal("expected PersistAPIKey to reject newline key before touching store")
+	}
+	if err := SaveCredential(ctx, CredentialInference{ProviderID: "openai"}, "sk-non-ascii-\u2603"); err == nil {
+		t.Fatal("expected SaveCredential to reject non-ASCII key")
+	}
+	if summary := HostEnvironmentSummary(ctx); summary == "" {
+		t.Fatal("expected non-empty HostEnvironmentSummary")
+	}
+}

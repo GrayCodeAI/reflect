@@ -180,6 +180,7 @@ func (s *Session) recordCompaction(strategy string, tokensBefore, tokensAfter in
 	}
 	// Content-free host event: strategy name only, never summary text.
 	oteltrace.EmitHostEvent(oteltrace.CompactionEvent(strategy))
+	s.adjustPressureDelta(tokensAfter - tokensBefore)
 	s.notifyCompaction(CompactionEvent{
 		Strategy:     strategy,
 		TokensBefore: tokensBefore,

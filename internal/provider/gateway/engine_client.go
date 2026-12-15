@@ -375,7 +375,7 @@ func (c *translateProvider) StreamChatContinue(ctx context.Context, messages []t
 		}
 		if err := stream.Err(); err != nil {
 			select {
-			case events <- types.RelayStreamEvent{Type: "error", Error: err.Error()}:
+			case events <- types.RelayStreamEvent{Type: "error", Error: relayengine.ErrorChain(err)}:
 			case <-streamCtx.Done():
 			}
 		}

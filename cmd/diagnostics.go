@@ -42,6 +42,9 @@ func doctorReport(settings reflectconfig.Settings) string {
 	b.WriteString("Reflect doctor\n")
 	b.WriteString(fmt.Sprintf("Version: %s\n", version))
 	b.WriteString(fmt.Sprintf("Go version: %s\n", runtime.Version()))
+	if host := reflectconfig.HostEnvironmentSummary(context.Background()); host != "" {
+		b.WriteString(fmt.Sprintf("Host: %s\n", host))
+	}
 	b.WriteString(fmt.Sprintf("Directory: %s\n", cwd))
 	b.WriteString(fmt.Sprintf("Provider: %s\n", providerName))
 	b.WriteString(fmt.Sprintf("Model: %s\n", modelName))
