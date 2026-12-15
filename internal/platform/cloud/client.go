@@ -24,24 +24,26 @@ type Config struct {
 }
 
 type UsageEvent struct {
-	EventID             string `json:"eventId"`
-	DeviceID            string `json:"deviceId"`
-	ProjectID           string `json:"projectId"`
-	SessionID           string `json:"sessionId,omitempty"`
-	Capability          string `json:"capability"`
-	Provider            string `json:"provider,omitempty"`
-	Model               string `json:"model,omitempty"`
-	InputTokens         int    `json:"inputTokens,omitempty"`
-	OutputTokens        int    `json:"outputTokens,omitempty"`
-	CachedInputTokens   int    `json:"cachedInputTokens,omitempty"`
-	ReasoningTokens     int    `json:"reasoningTokens,omitempty"`
-	TokensUsed          int    `json:"tokensUsed"`
-	TokensSaved         int    `json:"tokensSaved,omitempty"`
-	EstimatedCostMicros int    `json:"estimatedCostMicros,omitempty"`
-	DurationMS          int    `json:"durationMs,omitempty"`
-	Status              string `json:"status,omitempty"`
-	ErrorCode           string `json:"errorCode,omitempty"`
-	OccurredAt          string `json:"occurredAt"`
+	EventID                  string `json:"eventId"`
+	DeviceID                 string `json:"deviceId"`
+	ProjectID                string `json:"projectId"`
+	SessionID                string `json:"sessionId,omitempty"`
+	Capability               string `json:"capability"`
+	Provider                 string `json:"provider,omitempty"`
+	Model                    string `json:"model,omitempty"`
+	InputTokens              int    `json:"inputTokens,omitempty"`
+	OutputTokens             int    `json:"outputTokens,omitempty"`
+	CachedInputTokens        int    `json:"cachedInputTokens,omitempty"`
+	CacheCreationInputTokens int    `json:"cacheCreationInputTokens,omitempty"`
+	ReasoningTokens          int    `json:"reasoningTokens,omitempty"`
+	TokensUsed               int    `json:"tokensUsed"`
+	TokensSaved              int    `json:"tokensSaved,omitempty"`
+	EstimatedCostMicros      int    `json:"estimatedCostMicros,omitempty"`
+	DurationMS               int    `json:"durationMs,omitempty"`
+	TTFTms                   int    `json:"ttftMs,omitempty"`
+	Status                   string `json:"status,omitempty"`
+	ErrorCode                string `json:"errorCode,omitempty"`
+	OccurredAt               string `json:"occurredAt"`
 }
 
 // DeliveryContext is bounded repository and delivery metadata Reflect can sync

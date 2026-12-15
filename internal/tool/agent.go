@@ -80,7 +80,7 @@ func (AgentTool) Schema() ToolSchema {
 			"branch":            {Type: "string", Description: "Optional git branch name when isolation='worktree'."},
 			"keep_worktree":     {Type: "boolean", Description: "Keep the git worktree and branch after completion (default: true for write-capable worktree children)."},
 			"persist_session":   {Type: "boolean", Description: "Persist as a durable child session linked via ParentSessionID (default: true)."},
-			"sandbox":           {Type: "string", Enum: []interface{}{"auto", "os", "docker", "off"}, Description: "Sandbox mode for child Bash commands: auto (enables bwrap/seatbelt when available), os (fail-closed), docker, or off."},
+			"sandbox":           {Type: "string", Enum: []interface{}{"auto", "os", "bwrap", "seatbelt", "docker", "microsandbox", "off"}, Description: "Sandbox mode for child Bash commands: auto (enables bwrap/seatbelt when available), os (fail-closed), bwrap, seatbelt, docker (zero-trust container), microsandbox (microVM), or off."},
 			"context_files":     {Type: "array", Description: "Optional spec/design/mockup/plan file paths to hand off to the child session.", Items: &SchemaProperty{Type: "string"}},
 		},
 		Required: []string{"prompt"},

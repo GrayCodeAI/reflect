@@ -58,7 +58,10 @@ func New(ctx context.Context, providers []CustomProviderConfig) (*Gateway, error
 	declareReflectIdentity()
 
 	gateways := customGatewaysFromSettings(providers)
-	eng, err := relayengine.New(relayengine.Options{CustomGateways: gateways})
+	eng, err := relayengine.New(relayengine.Options{
+		CustomGateways:  gateways,
+		AdaptiveRouting: adaptiveRoutingFromEnv(),
+	})
 	if err != nil {
 		return nil, err
 	}

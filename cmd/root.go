@@ -369,6 +369,7 @@ func groupRootCommands() {
 
 		// Workflow: review, plan, verify, and task orchestration.
 		"plan":       groupWorkflow,
+		"workspace":  groupWorkflow,
 		"review":     groupWorkflow,
 		"verify":     groupWorkflow,
 		"harness":    groupWorkflow,

@@ -54,8 +54,14 @@ func profileWorkspace(plan profile.Plan, root string) (workspace.Workspace, erro
 	switch name := plan.Choice("shell"); name {
 	case "", "shell.settings":
 		return workspace.NewLocalAt(root)
+	case "shell.sandbox":
+		cfg, err := profileSandbox(plan.Config("shell"))
+		if err != nil {
+			return nil, err
+		}
+		return workspace.NewContainerWorkspace(root, cfg)
 	default:
-		return nil, fmt.Errorf("shell provider %q has no Workspace implementation in v1 (LocalWorkspace only; shell.sandbox/shell.e2b stay BashTool backends)", name)
+		return nil, fmt.Errorf("shell provider %q has no Workspace implementation yet (supported: shell.settings, shell.sandbox)", name)
 	}
 }
 

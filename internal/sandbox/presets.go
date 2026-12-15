@@ -226,8 +226,9 @@ func resolvedImage(cfg Config) string {
 
 // dockerArgs builds the docker argv for a preset. read-only binds the
 // workspace read-only; workspace-write binds it read-write with protected
-// entries re-mounted read-only and networking disabled; full preserves the
-// historical backend default (read-write bind, networking unrestricted).
+// entries re-mounted read-only, linked worktree gitdir mounted when applicable,
+// networking disabled, and zero-trust kernel/resource limits applied; full
+// preserves the historical backend default (read-write bind, networking unrestricted).
 func dockerArgs(cfg Config, workdir, command string) ([]string, error) {
 	preset, err := resolvedPreset(cfg)
 	if err != nil {
@@ -235,7 +236,17 @@ func dockerArgs(cfg Config, workdir, command string) ([]string, error) {
 	}
 	args := []string{"run", "--rm"}
 	if preset != PresetFull {
-		args = append(args, "--network", "none")
+		args = append(
+			args,
+			"--network", "none",
+			"--read-only",
+			"--cap-drop", "ALL",
+			"--security-opt", "no-new-privileges:true",
+			"--pids-limit", "256",
+			"--memory", "2g",
+			"--cpus", "2",
+			"--tmpfs", "/tmp:rw,noexec,nosuid,size=256m",
+		)
 	}
 	mount := workdir + ":/work"
 	if preset == PresetReadOnly {
@@ -243,6 +254,9 @@ func dockerArgs(cfg Config, workdir, command string) ([]string, error) {
 	}
 	args = append(args, "-v", mount, "-w", "/work")
 	if preset == PresetWorkspaceWrite {
+		if lw, ok := ResolveLinkedWorktree(workdir); ok {
+			args = append(args, "-v", lw.Common+":"+lw.Common)
+		}
 		for _, name := range existingProtectedPaths(workdir) {
 			args = append(args, "-v", filepath.Join(workdir, name)+":/work/"+name+":ro")
 		}

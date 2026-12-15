@@ -128,6 +128,7 @@ type AttentionItem struct {
 type Engine struct {
 	mu          sync.Mutex
 	policy      Policy
+	store       Store
 	seenTrigger map[string]bool
 	tickets     map[string]*Ticket
 	threads     map[string][]string // threadID -> subscribed ticket IDs
@@ -229,6 +230,7 @@ func (e *Engine) Receive(t Trigger) IntakeOutcome {
 	}
 	e.tickets[tid] = tk
 	e.threads[t.ThreadID] = append(e.threads[t.ThreadID], tid)
+	e.persistLocked()
 	return IntakeOutcome{Decision: DecisionAccept, TicketID: tid, Reason: "mandate granted"}
 }
 
@@ -280,6 +282,7 @@ func (e *Engine) RecordReport(ticketID string, r Report) error {
 	if r.Kind == ReportReady || r.Kind == ReportDropped {
 		tk.Open = false
 	}
+	e.persistLocked()
 	return nil
 }
 
@@ -295,6 +298,7 @@ func (e *Engine) StopTicket(ticketID, reason string) error {
 	tk.StoppedByUser = true
 	tk.StopReason = strings.TrimSpace(reason)
 	tk.UpdatedAt = time.Now()
+	e.persistLocked()
 	return nil
 }
 

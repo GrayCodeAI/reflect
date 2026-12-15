@@ -31,15 +31,16 @@ type SpecMockupTool struct{}
 
 // SpecMockupInput is the typed input for SpecMockupTool.
 type SpecMockupInput struct {
-	Action   string   `json:"action,omitempty"`
-	Title    string   `json:"title,omitempty"`
-	Filename string   `json:"filename,omitempty"`
-	Content  string   `json:"content,omitempty"`
-	Open     *bool    `json:"open,omitempty"`
-	Files    []string `json:"files,omitempty"`
-	Notes    string   `json:"notes,omitempty"`
-	Width    int      `json:"width,omitempty"`
-	Height   int      `json:"height,omitempty"`
+	Action    string   `json:"action,omitempty"`
+	Title     string   `json:"title,omitempty"`
+	Filename  string   `json:"filename,omitempty"`
+	Content   string   `json:"content,omitempty"`
+	Open      *bool    `json:"open,omitempty"`
+	Files     []string `json:"files,omitempty"`
+	Notes     string   `json:"notes,omitempty"`
+	Width     int      `json:"width,omitempty"`
+	Height    int      `json:"height,omitempty"`
+	Threshold float64  `json:"threshold,omitempty"`
 }
 
 func (SpecMockupTool) Name() string      { return "SpecMockup" }
@@ -54,15 +55,16 @@ func (SpecMockupTool) Schema() ToolSchema {
 	return ToolSchema{
 		Type: "object",
 		Properties: map[string]SchemaProperty{
-			"action":   {Type: "string", Enum: []interface{}{"write", "preview", "verify", "list", "approve", "stop"}, Description: "write (default), preview, verify (headless DOM/console/layout self-check + screenshot), list, approve, or stop."},
-			"title":    {Type: "string", Description: "Optional short title to initialize the spec directory if writing a mockup before Proposal."},
-			"filename": {Type: "string", Description: "Relative filename under mockups/ (default: index.html). Allowed extensions: .html, .htm, .css, .js, .svg, .json."},
-			"content":  {Type: "string", Description: "Full file content for action='write'."},
-			"open":     {Type: "boolean", Description: "Whether to open the local preview URL in the user's browser (default: false for write, true for preview)."},
-			"files":    {Type: "array", Description: "Optional list of approved mockup filenames for action='approve' (defaults to all files in mockups/).", Items: &SchemaProperty{Type: "string"}},
-			"notes":    {Type: "string", Description: "User feedback or design notes recorded on action='approve'."},
-			"width":    {Type: "integer", Description: "Optional viewport width in pixels for action='verify' (default 1280)."},
-			"height":   {Type: "integer", Description: "Optional viewport height in pixels for action='verify' (default 800)."},
+			"action":    {Type: "string", Enum: []interface{}{"write", "preview", "verify", "baseline", "diff", "list", "approve", "stop"}, Description: "write (default), preview, verify (headless DOM/console/layout self-check + screenshot), baseline (save visual/HTML snapshot baseline), diff (pixel + HTML diff against saved baseline), list, approve, or stop."},
+			"title":     {Type: "string", Description: "Optional short title to initialize the spec directory if writing a mockup before Proposal."},
+			"filename":  {Type: "string", Description: "Relative filename under mockups/ (default: index.html). Allowed extensions: .html, .htm, .css, .js, .svg, .json."},
+			"content":   {Type: "string", Description: "Full file content for action='write'."},
+			"open":      {Type: "boolean", Description: "Whether to open the local preview URL in the user's browser (default: false for write, true for preview)."},
+			"files":     {Type: "array", Description: "Optional list of approved mockup filenames for action='approve' (defaults to all files in mockups/).", Items: &SchemaProperty{Type: "string"}},
+			"notes":     {Type: "string", Description: "User feedback or design notes recorded on action='approve'."},
+			"width":     {Type: "integer", Description: "Optional viewport width in pixels for action='verify' (default 1280)."},
+			"height":    {Type: "integer", Description: "Optional viewport height in pixels for action='verify' (default 800)."},
+			"threshold": {Type: "number", Description: "Maximum allowed pixel diff percentage for action='diff' (default 1.0)."},
 		},
 	}
 }
@@ -269,6 +271,66 @@ func (SpecMockupTool) Execute(ctx context.Context, input json.RawMessage) (strin
 		b, _ := json.Marshal(res)
 		return string(b), nil
 
+	case "baseline":
+		if slug == "" {
+			return "", fmt.Errorf("no active spec — write a mockup first")
+		}
+		dir, err := specDir(ctx)
+		if err != nil {
+			return "", err
+		}
+		mockupsDir := filepath.Join(dir, "mockups")
+		files, err := mockup.ListFiles(mockupsDir)
+		if err != nil {
+			return "", err
+		}
+		rel, err := pickMockupFileForVerify(p.Filename, files)
+		if err != nil {
+			return "", err
+		}
+		var pngBytes []byte
+		if verifyPNG, readErr := os.ReadFile(filepath.Join(mockupsDir, ".verify-"+sanitizeMockupArtifactName(rel)+".png")); readErr == nil { // #nosec G304 -- derived hidden artifact inside mockupsDir
+			pngBytes = verifyPNG
+		}
+		htmlBase, pngBase, err := mockup.SaveBaseline(mockupsDir, rel, pngBytes)
+		if err != nil {
+			return "", err
+		}
+		b, _ := json.Marshal(map[string]interface{}{
+			"slug":          slug,
+			"file":          rel,
+			"html_baseline": htmlBase,
+			"png_baseline":  pngBase,
+		})
+		return string(b), nil
+
+	case "diff":
+		if slug == "" {
+			return "", fmt.Errorf("no active spec — write a mockup first")
+		}
+		dir, err := specDir(ctx)
+		if err != nil {
+			return "", err
+		}
+		mockupsDir := filepath.Join(dir, "mockups")
+		files, err := mockup.ListFiles(mockupsDir)
+		if err != nil {
+			return "", err
+		}
+		rel, err := pickMockupFileForVerify(p.Filename, files)
+		if err != nil {
+			return "", err
+		}
+		diffRes, err := mockup.DiffAgainstBaseline(mockupsDir, rel, mockup.VisualDiffOptions{
+			ThresholdPercent: p.Threshold,
+			GenerateDiffPNG:  true,
+		})
+		if err != nil {
+			return "", err
+		}
+		b, _ := json.Marshal(diffRes)
+		return string(b), nil
+
 	case "approve":
 		if slug == "" {
 			return "", fmt.Errorf("no active spec")
@@ -301,6 +363,6 @@ func (SpecMockupTool) Execute(ctx context.Context, input json.RawMessage) (strin
 		return fmt.Sprintf("No running mockup preview server for spec %s.", slug), nil
 
 	default:
-		return "", fmt.Errorf("unknown action %q (want write, preview, verify, list, approve, or stop)", p.Action)
+		return "", fmt.Errorf("unknown action %q (want write, preview, verify, baseline, diff, list, approve, or stop)", p.Action)
 	}
 }

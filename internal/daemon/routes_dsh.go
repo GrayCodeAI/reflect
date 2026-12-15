@@ -1,14 +1,20 @@
 package daemon
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
 	"github.com/GrayCodeAI/reflect/internal/session"
+	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/GrayCodeAI/reflect/internal/stt"
 	"github.com/GrayCodeAI/reflect/internal/superagent"
 	"github.com/GrayCodeAI/reflect/internal/webhook"
 )
@@ -27,9 +33,16 @@ func (s *Server) ensureDSHState() *dshDaemonState {
 	}
 	s.dsh.once.Do(func() {
 		s.dsh.secret = strings.TrimSpace(os.Getenv("REFLECT_GITHUB_WEBHOOK_SECRET"))
-		s.dsh.engine = superagent.NewEngine(superagent.Policy{
+		store := superagent.NewFileStore(filepath.Join(storage.StateDir(), "superagent", "state.json"))
+		eng, err := superagent.NewPersistentEngine(superagent.Policy{
 			AcceptMode: superagent.ModeRecordOnly,
-		})
+		}, store)
+		if err != nil {
+			eng = superagent.NewEngine(superagent.Policy{
+				AcceptMode: superagent.ModeRecordOnly,
+			})
+		}
+		s.dsh.engine = eng
 		s.dsh.replay = webhook.NewReplayCache(webhook.DefaultReplayCap)
 	})
 	return s.dsh
@@ -163,5 +176,98 @@ func (s *Server) handleSuperagentAttention(w http.ResponseWriter, _ *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items,
 		"count": len(items),
+	})
+}
+
+// handleResolveSuperagentAttention handles POST /v1/superagent/attention/{id}/resolve,
+// recording an operator approval, reply, acknowledgment, or dismissal on a ticket.
+func (s *Server) handleResolveSuperagentAttention(w http.ResponseWriter, r *http.Request) {
+	ticketID := strings.TrimSpace(r.PathValue("id"))
+	if ticketID == "" {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "ticket id is required", Code: "invalid_id"})
+		return
+	}
+	var body struct {
+		Action string `json:"action"`
+		Note   string `json:"note"`
+		Actor  string `json:"actor"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "invalid JSON body", Code: "invalid_body"})
+		return
+	}
+	st := s.ensureDSHState()
+	st.mu.Lock()
+	eng := st.engine
+	st.mu.Unlock()
+	if err := eng.ResolveTicket(ticketID, body.Action, body.Note, body.Actor); err != nil {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: err.Error(), Code: "resolve_failed"})
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"resolved":  true,
+		"ticket_id": ticketID,
+		"action":    body.Action,
+	})
+}
+
+const maxVoiceUploadBytes = 10 << 20 // 10 MiB
+
+// handleSessionVoice handles POST /v1/sessions/{id}/voice, accepting a bounded
+// base64-encoded audio clip (JSON) and returning the transcript via internal/stt.
+func (s *Server) handleSessionVoice(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !validSessionID(id) {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "invalid session id", Code: "invalid_id"})
+		return
+	}
+	var req struct {
+		AudioBase64 string `json:"audio_base64"`
+		Format      string `json:"format"`
+		Language    string `json:"language"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxVoiceUploadBytes)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "invalid voice payload", Code: "invalid_body"})
+		return
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(req.AudioBase64))
+	if err != nil || len(raw) == 0 {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "audio_base64 must contain non-empty base64 audio", Code: "invalid_audio"})
+		return
+	}
+	ext := ".wav"
+	switch strings.ToLower(strings.TrimPrefix(strings.TrimSpace(req.Format), ".")) {
+	case "mp3":
+		ext = ".mp3"
+	case "ogg", "oga":
+		ext = ".ogg"
+	case "m4a":
+		ext = ".m4a"
+	case "webm":
+		ext = ".webm"
+	}
+	tmpDir, err := os.MkdirTemp("", "reflect-daemon-voice-*")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "temp dir unavailable", Code: "internal_error"})
+		return
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	audioPath := filepath.Join(tmpDir, "clip"+ext)
+	if err := os.WriteFile(audioPath, raw, 0o600); err != nil {
+		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "failed to stage audio", Code: "internal_error"})
+		return
+	}
+	transcript, backend, err := stt.TranscribeWithFallback(r.Context(), audioPath, req.Language)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, ErrorResponse{Error: err.Error(), Code: "stt_unavailable"})
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"session_id": id,
+		"backend":    backend,
+		"transcript": transcript,
 	})
 }

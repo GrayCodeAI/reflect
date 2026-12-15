@@ -11,6 +11,7 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/gitworktree"
 	"github.com/GrayCodeAI/reflect/internal/spec"
+	"github.com/GrayCodeAI/reflect/internal/workspace"
 )
 
 const (
@@ -105,6 +106,7 @@ func RunBestOfN(ctx context.Context, base *Session, cfg BestOfNConfig) (BestOfNR
 			c.WorktreePath = wtPath
 			c.Branch = branch
 			cleanups[idx] = wtCleanup
+			_, _ = workspace.RunWorktreeSetupHook(ctx, repoDir, wtPath, workspace.SetupOptions{})
 
 			out, runErr := runBestOfNCandidate(ctx, base, cfg, idx, wtPath)
 			c.Output = out

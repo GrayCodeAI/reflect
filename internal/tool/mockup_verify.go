@@ -23,22 +23,23 @@ const (
 // MockupCheckResult captures automated headless verification output for an
 // interactive HTML/CSS/JS mockup served over Reflect's loopback preview server.
 type MockupCheckResult struct {
-	Slug                  string   `json:"slug"`
-	File                  string   `json:"file"`
-	URL                   string   `json:"url"`
-	Passed                bool     `json:"passed"`
-	BrowserAvailable      bool     `json:"browser_available"`
-	ConsoleErrors         []string `json:"console_errors,omitempty"`
-	Exceptions            []string `json:"exceptions,omitempty"`
-	ViewportWidth         int      `json:"viewport_width,omitempty"`
-	ViewportHeight        int      `json:"viewport_height,omitempty"`
-	ScrollWidth           int      `json:"scroll_width,omitempty"`
-	ClientWidth           int      `json:"client_width,omitempty"`
-	BodyHeight            float64  `json:"body_height,omitempty"`
-	TextLength            int      `json:"text_length,omitempty"`
-	HasHorizontalOverflow bool     `json:"has_horizontal_overflow,omitempty"`
-	ScreenshotPath        string   `json:"screenshot_path,omitempty"`
-	Hint                  string   `json:"hint,omitempty"`
+	Slug                  string                   `json:"slug"`
+	File                  string                   `json:"file"`
+	URL                   string                   `json:"url"`
+	Passed                bool                     `json:"passed"`
+	BrowserAvailable      bool                     `json:"browser_available"`
+	ConsoleErrors         []string                 `json:"console_errors,omitempty"`
+	Exceptions            []string                 `json:"exceptions,omitempty"`
+	ViewportWidth         int                      `json:"viewport_width,omitempty"`
+	ViewportHeight        int                      `json:"viewport_height,omitempty"`
+	ScrollWidth           int                      `json:"scroll_width,omitempty"`
+	ClientWidth           int                      `json:"client_width,omitempty"`
+	BodyHeight            float64                  `json:"body_height,omitempty"`
+	TextLength            int                      `json:"text_length,omitempty"`
+	HasHorizontalOverflow bool                     `json:"has_horizontal_overflow,omitempty"`
+	ScreenshotPath        string                   `json:"screenshot_path,omitempty"`
+	VisualDiff            *mockup.VisualDiffResult `json:"visual_diff,omitempty"`
+	Hint                  string                   `json:"hint,omitempty"`
 }
 
 type inspectedPage struct {
@@ -126,6 +127,9 @@ func VerifySpecMockup(
 		if writeErr := os.WriteFile(screenshotPath, inspected.screenshot, 0o600); writeErr == nil {
 			out.ScreenshotPath = screenshotPath
 		}
+	}
+	if diffRes, diffErr := mockup.DiffAgainstBaseline(mockupsDir, rel, mockup.VisualDiffOptions{GenerateDiffPNG: true}); diffErr == nil {
+		out.VisualDiff = &diffRes
 	}
 
 	var failures []string

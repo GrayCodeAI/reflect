@@ -53,6 +53,7 @@ Workflow:
   spec        Manage spec-driven development workflows and fresh-context task loops
   verify      Run local self-verification (security log, governance policy)
   work        Build from a plain request or an existing Resolve ticket
+  workspace   Manage coordinated multi-repo Reflect workspaces (.reflect/workspace.json)
 
 Context & memory:
   context     Export project context as a single document for use in any LLM

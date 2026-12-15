@@ -1,0 +1,78 @@
+{
+  "name": "reflect-vscode",
+  "displayName": "Reflect Coding Agent",
+  "description": "Spec-driven development, interactive HTML mockups, and isolated worktree child sessions powered by Reflect ACP.",
+  "version": "1.3.0",
+  "publisher": "graycodeai",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "AI",
+    "Programming Languages",
+    "Other"
+  ],
+  "activationEvents": [
+    "onCommand:reflect.startSession",
+    "onCommand:reflect.specInterview",
+    "onCommand:reflect.previewMockups",
+    "onCommand:reflect.spawnChildWorktree",
+    "onCommand:reflect.verifySkills",
+    "onCommand:reflect.stopSession"
+  ],
+  "main": "./src/extension.mjs",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/extension.test.mjs"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "reflect.startSession",
+        "title": "Reflect: Start ACP Session"
+      },
+      {
+        "command": "reflect.specInterview",
+        "title": "Reflect: Start /spec Interview"
+      },
+      {
+        "command": "reflect.previewMockups",
+        "title": "Reflect: Preview Spec HTML Mockups"
+      },
+      {
+        "command": "reflect.spawnChildWorktree",
+        "title": "Reflect: Spawn Sandboxed Child Worktree"
+      },
+      {
+        "command": "reflect.verifySkills",
+        "title": "Reflect: Verify Locked Skills"
+      },
+      {
+        "command": "reflect.stopSession",
+        "title": "Reflect: Stop ACP Session"
+      }
+    ],
+    "configuration": {
+      "title": "Reflect",
+      "properties": {
+        "reflect.binaryPath": {
+          "type": "string",
+          "default": "reflect",
+          "description": "Path to the reflect CLI binary."
+        },
+        "reflect.sandboxMode": {
+          "type": "string",
+          "enum": ["auto", "os", "bwrap", "seatbelt", "docker", "microsandbox", "off"],
+          "default": "auto",
+          "description": "Default sandbox mode for spawned child worktree sessions."
+        },
+        "reflect.adaptiveRouting": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable live EWMA latency/cost/error/cache-aware multi-provider routing in Relay."
+        }
+      }
+    }
+  }
+}

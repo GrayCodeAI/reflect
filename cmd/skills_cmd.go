@@ -82,11 +82,11 @@ var skillsSearchCmd = &cobra.Command{
 }
 
 var skillsInstallCmd = &cobra.Command{
-	Use:   "install <owner/repo> [skill-name]",
-	Short: "Install skills from a GitHub repository",
+	Use:   "install <owner/repo|skill@version> [skill-name]",
+	Short: "Install skills from a GitHub repository or a verified version pin (name@version)",
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		repo := args[0]
+		target := args[0]
 		skillName := ""
 		if len(args) > 1 {
 			skillName = args[1]
@@ -95,7 +95,15 @@ var skillsInstallCmd = &cobra.Command{
 		rc := plugin.NewRegistryClient()
 		prog := NewCLIProgress("Skill install", []string{"Installing skill"})
 		prog.StartStep(0)
-		msg, err := rc.Install(repo, skillName, scope)
+		var (
+			msg string
+			err error
+		)
+		if _, _, pinned := plugin.ParseSkillPin(target); pinned {
+			msg, err = rc.InstallPinned(target, scope)
+		} else {
+			msg, err = rc.Install(target, skillName, scope)
+		}
 		if err != nil {
 			prog.Abort()
 			return err
@@ -103,6 +111,32 @@ var skillsInstallCmd = &cobra.Command{
 		prog.CompleteStep(0)
 		prog.Done()
 		fmt.Println(msg)
+		return nil
+	},
+}
+
+var skillsVerifyCmd = &cobra.Command{
+	Use:   "verify",
+	Short: "Verify installed skills against skills-lock.json SHA-256 digests",
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		scope, _ := cmd.Flags().GetString("scope")
+		scopes := []string{"user", "project"}
+		if scope == "user" || scope == "project" {
+			scopes = []string{scope}
+		}
+		var allDrift []string
+		for _, sc := range scopes {
+			for _, line := range plugin.VerifyInstalledSkills(sc) {
+				allDrift = append(allDrift, fmt.Sprintf("[%s] %s", sc, line))
+			}
+		}
+		if len(allDrift) > 0 {
+			for _, line := range allDrift {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), line)
+			}
+			return fmt.Errorf("skill verification found %d drift issue(s)", len(allDrift))
+		}
+		fmt.Println(auditTint("All locked skills match their recorded SHA-256 digests.", doneGreen))
 		return nil
 	},
 }
@@ -231,12 +265,14 @@ func init() {
 	skillsSearchCmd.Flags().String("category", "", "filter by category")
 	skillsSearchCmd.Flags().Bool("json", false, "output as JSON")
 	skillsInstallCmd.Flags().String("scope", "user", "installation scope: user or project")
+	skillsVerifyCmd.Flags().String("scope", "all", "verification scope: user, project, or all")
 	skillsAuditCmd.Flags().Bool("json", false, "output as JSON")
 	skillsRemoveCmd.Flags().Bool("yes", false, "confirm removing the skill")
 
 	skillsCmd.AddCommand(skillsListCmd)
 	skillsCmd.AddCommand(skillsSearchCmd)
 	skillsCmd.AddCommand(skillsInstallCmd)
+	skillsCmd.AddCommand(skillsVerifyCmd)
 	skillsCmd.AddCommand(skillsRemoveCmd)
 	skillsCmd.AddCommand(skillsInfoCmd)
 	skillsCmd.AddCommand(skillsTrendingCmd)
