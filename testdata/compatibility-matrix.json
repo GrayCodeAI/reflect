@@ -18,7 +18,7 @@
       "name": "stable",
       "description": "Most recent released combination, tested end-to-end.",
       "components": {
-        "reflect": "1.2.0",
+        "reflect": "1.2.1",
         "relay": "1.1.0"
       }
     },
