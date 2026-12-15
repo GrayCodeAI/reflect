@@ -112,15 +112,74 @@ func (rc *RegistryClient) InstallPinned(spec, scope string) (string, error) {
 	} else {
 		destBase = filepath.Join(storage.ProjectStateDir("."), "skills")
 	}
-	destDir := filepath.Join(destBase, sanitizeName(name))
-	if err := os.MkdirAll(destDir, 0o750); err != nil {
-		return "", fmt.Errorf("create skill dir: %w", err)
+	unlock, err := installtxn.Lock(destBase)
+	if err != nil {
+		return "", fmt.Errorf("lock skill dir: %w", err)
+	}
+	defer unlock()
+
+	staged, cleanup, err := installtxn.StageDir(destBase)
+	if err != nil {
+		return "", fmt.Errorf("stage skill bundle: %w", err)
+	}
+	defer cleanup()
+
+	if err := writeStagedBundle(staged, files, skillMDContent); err != nil {
+		return "", err
 	}
 
+	destDir := filepath.Join(destBase, sanitizeName(name))
+	if err := installtxn.CommitDir(destDir, staged, func() error {
+		lock, lockErr := LoadSkillsLock(scope)
+		if lockErr != nil {
+			return fmt.Errorf("load skills lock: %w", lockErr)
+		}
+		lock.Set(name, SkillsLockEntry{
+			Source:       entry.Repo,
+			SourceType:   "bundle",
+			SkillPath:    entry.Path,
+			Version:      version,
+			Ref:          pin.Ref,
+			Commit:       pin.Commit,
+			BundleSHA256: actualBundleSHA,
+			TreeSHA256:   treeSHA,
+			ComputedHash: HashSkillContent([]byte(skillMDContent)),
+		})
+		return lock.Save(scope)
+	}); err != nil {
+		return "", fmt.Errorf("commit pinned skill %s@%s: %w", name, version, err)
+	}
+
+	return fmt.Sprintf("Installed verified pinned skill %s@%s (sha256: %s)", name, version, actualBundleSHA[:12]), nil
+}
+
+func writeStagedBundle(staged string, files map[string][]byte, skillMDContent string) error {
+	if err := os.MkdirAll(staged, 0o750); err != nil {
+		return fmt.Errorf("create skill staging dir: %w", err)
+	}
+	root, err := os.OpenRoot(staged)
+	if err != nil {
+		return fmt.Errorf("open skill staging root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	cleanStaged := filepath.Clean(staged) + string(os.PathSeparator)
 	for rel, data := range files {
-		target := filepath.Join(destDir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
-			return "", fmt.Errorf("create skill subdir: %w", err)
+		if strings.Contains(rel, "..") {
+			return fmt.Errorf("unsafe skill bundle path %q", rel)
+		}
+		localRel := filepath.FromSlash(rel)
+		if !filepath.IsLocal(localRel) || strings.Contains(localRel, "..") {
+			return fmt.Errorf("unsafe skill bundle path %q", rel)
+		}
+		target := filepath.Join(staged, localRel)
+		if !strings.HasPrefix(filepath.Clean(target), cleanStaged) {
+			return fmt.Errorf("unsafe skill bundle path %q escapes staging directory", rel)
+		}
+		if dir := filepath.Dir(localRel); dir != "." {
+			if err := root.MkdirAll(dir, 0o750); err != nil {
+				return fmt.Errorf("create skill subdir: %w", err)
+			}
 		}
 		if rel == "SKILL.md" {
 			data = []byte(skillMDContent)
@@ -129,29 +188,11 @@ func (rc *RegistryClient) InstallPinned(spec, scope string) (string, error) {
 		if strings.HasPrefix(rel, "scripts/") {
 			mode = 0o700
 		}
-		if err := installtxn.WriteFileAtomically(target, data, mode); err != nil {
-			return "", fmt.Errorf("write %s: %w", rel, err)
+		if err := root.WriteFile(localRel, data, mode); err != nil {
+			return fmt.Errorf("write %s: %w", rel, err)
 		}
 	}
-
-	lock, err := LoadSkillsLock(scope)
-	if err != nil {
-		return "", fmt.Errorf("load skills lock: %w", err)
-	}
-	lock.Set(name, SkillsLockEntry{
-		Source:       entry.Repo,
-		SourceType:   "bundle",
-		SkillPath:    entry.Path,
-		Version:      version,
-		Ref:          pin.Ref,
-		Commit:       pin.Commit,
-		BundleSHA256: actualBundleSHA,
-		TreeSHA256:   treeSHA,
-		ComputedHash: HashSkillContent([]byte(skillMDContent)),
-	})
-	_ = lock.Save(scope)
-
-	return fmt.Sprintf("Installed verified pinned skill %s@%s (sha256: %s)", name, version, actualBundleSHA[:12]), nil
+	return nil
 }
 
 func (rc *RegistryClient) fetchBundleBytes(bundleURL string) ([]byte, error) {
@@ -197,8 +238,11 @@ func unpackAndVerifyBundle(raw []byte) (files map[string][]byte, treeSHA, skillM
 		if hdr.Typeflag != tar.TypeReg {
 			return nil, "", "", fmt.Errorf("unsupported non-regular tar entry %q", hdr.Name)
 		}
-		rel := strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(hdr.Name, "\\", "/")), "/")
-		if rel == "" || rel == "." || strings.HasPrefix(rel, "..") || strings.Contains(rel, "/../") || strings.HasPrefix(hdr.Name, "/") || strings.Contains(hdr.Name, "..") {
+		if strings.Contains(hdr.Name, "..") || strings.HasPrefix(hdr.Name, "/") || strings.HasPrefix(hdr.Name, "\\") {
+			return nil, "", "", fmt.Errorf("unsafe tar entry path %q", hdr.Name)
+		}
+		rel := path.Clean(strings.ReplaceAll(hdr.Name, "\\", "/"))
+		if rel == "" || rel == "." || strings.HasPrefix(rel, "/") || strings.Contains(rel, "..") || !filepath.IsLocal(filepath.FromSlash(rel)) {
 			return nil, "", "", fmt.Errorf("unsafe tar entry path %q", hdr.Name)
 		}
 		data, readErr := io.ReadAll(io.LimitReader(tr, maxSkillBundleBytes-totalBytes+1))

@@ -123,3 +123,79 @@ func TestInstallPinnedVerifiesDigestsAndWritesLockfile(t *testing.T) {
 		t.Fatalf("expected digest mismatch error on tampered bundle, got %v", err)
 	}
 }
+
+func TestUnpackAndVerifyBundleRejectsPathTraversalAndSymlinks(t *testing.T) {
+	badPaths := []string{
+		"../escape.txt",
+		"sub/../../escape.txt",
+		"/etc/passwd",
+		`\etc\passwd`,
+		`a\..\b`,
+	}
+	for _, bad := range badPaths {
+		var tarBuf bytes.Buffer
+		tw := tar.NewWriter(&tarBuf)
+		if err := tw.WriteHeader(&tar.Header{
+			Name:     bad,
+			Mode:     0o644,
+			Size:     2,
+			Typeflag: tar.TypeReg,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte("hi")); err != nil {
+			t.Fatal(err)
+		}
+		_ = tw.Close()
+
+		var gzBuf bytes.Buffer
+		gw := gzip.NewWriter(&gzBuf)
+		_, _ = gw.Write(tarBuf.Bytes())
+		_ = gw.Close()
+
+		if _, _, _, err := unpackAndVerifyBundle(gzBuf.Bytes()); err == nil {
+			t.Fatalf("expected error for unsafe tar path %q, got nil", bad)
+		}
+	}
+
+	// Symlink entries must also be rejected.
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     "SKILL.md",
+		Linkname: "/etc/passwd",
+		Typeflag: tar.TypeSymlink,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = tw.Close()
+
+	var gzBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzBuf)
+	_, _ = gw.Write(tarBuf.Bytes())
+	_ = gw.Close()
+
+	if _, _, _, err := unpackAndVerifyBundle(gzBuf.Bytes()); err == nil {
+		t.Fatalf("expected error for symlink tar entry, got nil")
+	}
+
+	// writeStagedBundle must also reject traversal defensively.
+	staged := filepath.Join(t.TempDir(), "staged")
+	if err := writeStagedBundle(staged, map[string][]byte{"../evil": []byte("x")}, ""); err == nil {
+		t.Fatalf("expected error for traversal in writeStagedBundle, got nil")
+	}
+	// Valid nested bundle writes scripts with executable mode inside root.
+	if err := writeStagedBundle(staged, map[string][]byte{
+		"SKILL.md":        []byte("# Skill\n"),
+		"scripts/lint.sh": []byte("#!/bin/sh\necho ok\n"),
+	}, "# Skill\n"); err != nil {
+		t.Fatalf("writeStagedBundle nested: %v", err)
+	}
+	info, err := os.Stat(filepath.Join(staged, "scripts", "lint.sh"))
+	if err != nil {
+		t.Fatalf("stat script: %v", err)
+	}
+	if info.Mode().Perm()&0o100 == 0 {
+		t.Fatalf("expected script executable bit set, got %o", info.Mode().Perm())
+	}
+}
