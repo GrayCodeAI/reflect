@@ -323,6 +323,10 @@ func isContextOverflow(err error) bool {
 	if err == nil {
 		return false
 	}
+	snap := engine.NormalizeFailure(err)
+	if snap.ErrorCode == engine.ErrorContextExceeded || snap.OffloadImages > 0 {
+		return true
+	}
 	msg := strings.ToLower(err.Error())
 	switch {
 	case contains(msg, "context_length_exceeded"),

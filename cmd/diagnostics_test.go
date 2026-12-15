@@ -33,6 +33,9 @@ func TestDoctorReport(t *testing.T) {
 	if !strings.Contains(report, "Version") {
 		t.Error("report should mention version")
 	}
+	if !strings.Contains(report, "Host:") {
+		t.Error("report should mention host environment summary")
+	}
 	if !strings.Contains(report, "Ecosystem (relay · token engine)") {
 		t.Error("report should include ecosystem panel")
 	}

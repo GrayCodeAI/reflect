@@ -12,16 +12,19 @@ import (
 
 // PersistAPIKey saves a provider API key via relay (OS secret store).
 func PersistAPIKey(ctx context.Context, envKey, secret string) error {
-	secret = strings.TrimSpace(secret)
 	envKey = strings.TrimSpace(envKey)
-	if secret == "" || envKey == "" {
+	if strings.TrimSpace(secret) == "" || envKey == "" {
 		return nil
+	}
+	normalized, reason, ok := gateway.NormalizeAPIKey(secret)
+	if !ok {
+		return fmt.Errorf("invalid API key: %s", reason)
 	}
 	engine, err := newRelayEngine()
 	if err != nil {
 		return err
 	}
-	if err := engine.SaveCredentialEnv(ctx, envKey, secret); err != nil {
+	if err := engine.SaveCredentialEnv(ctx, envKey, normalized); err != nil {
 		return err
 	}
 	InvalidateConfigUICache()
@@ -57,11 +60,15 @@ type CredentialResolveResult struct {
 
 // SaveCredential validates, probes, and stores via relay keychain.
 func SaveCredential(ctx context.Context, inference CredentialInference, secret string) error {
+	normalized, reason, ok := gateway.NormalizeAPIKey(secret)
+	if !ok {
+		return fmt.Errorf("invalid API key: %s", reason)
+	}
 	engine, err := newRelayEngine()
 	if err != nil {
 		return err
 	}
-	if _, err := engine.SaveCredential(ctx, inference.ProviderID, secret); err != nil {
+	if _, err := engine.SaveCredential(ctx, inference.ProviderID, normalized); err != nil {
 		return err
 	}
 	InvalidateConfigUICache()
@@ -174,6 +181,22 @@ func maskCredentialSecret(secret string) string {
 	// Show only the last 4 characters; a fixed bullet count hides both the
 	// provider-identifying prefix and the secret's true length.
 	return strings.Repeat("•", 8) + toolsafety.TruncateTailToUTF8Boundary(secret, 4)
+}
+
+// HostEnvironmentSummary formats non-secret OS, arch, and CPU facts from Relay.
+func HostEnvironmentSummary(ctx context.Context) string {
+	env := gateway.CollectHostEnvironment(ctx)
+	if env.OSName == "" && env.AppArch == "" {
+		return ""
+	}
+	label := strings.TrimSpace(env.OSName + " " + env.OSVersion)
+	if env.AppArch != "" && env.CPULogicalCnt > 0 {
+		return fmt.Sprintf("%s (%s, %d CPUs)", label, env.AppArch, env.CPULogicalCnt)
+	}
+	if env.AppArch != "" {
+		return fmt.Sprintf("%s (%s)", label, env.AppArch)
+	}
+	return label
 }
 
 // CredentialInferenceForProvider returns save metadata for a gateway chosen in /config.

@@ -85,6 +85,9 @@ func (s *Session) recordStreamUsage(ch chan<- StreamEvent, providerUsage *types.
 	provider = strings.TrimSpace(provider)
 	model = strings.TrimSpace(model)
 	s.RecordAPIUsage(prompt, completion)
+	if !estimated {
+		s.recordPressureSample(providerUsage)
+	}
 	costBefore := s.CostValue().Total()
 	s.CostValue().AddForModel(model, prompt, completion)
 	// Counters-only cache/thinking feeding: Relay PromptTokens already

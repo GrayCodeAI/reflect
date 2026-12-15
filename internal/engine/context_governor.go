@@ -103,6 +103,7 @@ func (s *Session) refreshContextWindowCache() {
 	if info, ok := modelPkg.Find(model); ok && info.ContextSize > 0 {
 		s.SetContextWindowCached(info.ContextSize)
 	}
+	s.resetPressureTracker()
 	s.EnsureAutoCompactor()
 }
 
@@ -120,7 +121,7 @@ func (s *Session) WillCompactBeforeTurn() bool {
 	if len(s.Persistence().RawMessagesView()) > maxContextMessages {
 		return true
 	}
-	convTokens := token.EstimateTokens(s.Persistence().RawMessagesView())
+	convTokens := s.effectiveTokenCount(s.Persistence().RawMessagesView())
 	budget := ctxmgr.NewContextBudget(s.ContextWindowSize())
 	return budget.ShouldCompact(convTokens)
 }
@@ -156,7 +157,7 @@ func (s *Session) ManageContextBeforeTurn(ctx context.Context) (strategy string,
 	// remain inline while normal headway exists.
 	windowBeforeClear := s.ContextWindowSize()
 	if windowBeforeClear > 0 {
-		convTok := token.EstimateTokens(s.Persistence().RawMessagesView())
+		convTok := s.effectiveTokenCount(s.Persistence().RawMessagesView())
 		if convTok >= int(float64(windowBeforeClear)*0.70) {
 			s.PruneOverBudgetToolResults(ctx)
 		}
@@ -183,7 +184,7 @@ func (s *Session) ManageContextBeforeTurn(ctx context.Context) (strategy string,
 		return "smart_message_cap", true
 	}
 
-	convTokens := token.EstimateTokens(s.Persistence().RawMessagesView())
+	convTokens := s.effectiveTokenCount(s.Persistence().RawMessagesView())
 	window := s.ContextWindowSize()
 	budget := ctxmgr.NewContextBudget(window)
 	if budget.ShouldCompact(convTokens) {
@@ -225,6 +226,6 @@ func (s *Session) CompactConversation(ctx context.Context) (strategy string, tok
 // ShouldCompactByBudget reports whether conversation tokens exceed the configured % of window.
 func (s *Session) ShouldCompactByBudget() bool {
 	window := s.ContextWindowSize()
-	conv := token.EstimateTokens(s.Persistence().RawMessages())
+	conv := s.effectiveTokenCount(s.Persistence().RawMessagesView())
 	return conv >= window*s.compactThresholdPct()/100
 }

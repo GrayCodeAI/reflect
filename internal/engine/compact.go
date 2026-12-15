@@ -22,11 +22,8 @@ func (s *Session) ShouldAutoCompact() bool {
 	if len(messages) >= maxContextMessages {
 		return true
 	}
-	// Check token count using full message estimation (includes tool payloads).
-	totalTokens := 0
-	for _, msg := range messages {
-		totalTokens += token.EstimateMessageTokens(msg)
-	}
+	// Check token count using effective host/provider message estimation.
+	totalTokens := s.effectiveTokenCount(messages)
 	window := s.ContextWindowSize()
 	threshold := window * s.compactThresholdPct() / 100
 	return totalTokens > threshold

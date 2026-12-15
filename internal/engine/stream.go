@@ -31,6 +31,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/prompt"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/verifyloop"
+	relayengine "github.com/GrayCodeAI/relay/engine"
 
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
@@ -600,6 +601,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			}
 		}
 		inputTokens += token.CountTokensFast(s.Persistence().System())
+		inputTokens += relayengine.EstimateToolsTokens(opts.Tools)
 		s.Logger().Info("token count", map[string]interface{}{"input_tokens": inputTokens, "model": s.ChatLLM().Model()})
 
 		// Cost warning for expensive calls
@@ -639,6 +641,9 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		}
 		managesResilience := clientManagesResilience(s.ChatLLM().Client())
 		result, err := s.ChatLLM().Stream(ctx, s.Persistence().RawMessages(), opts)
+		if err != nil && s.tryImageOffloadRecovery(ctx, err, false) {
+			result, err = s.ChatLLM().Stream(ctx, s.Persistence().RawMessages(), opts)
+		}
 		apiDuration := time.Since(apiStart)
 		s.Metrics().Timer("api.latency").Record(apiDuration)
 		s.Metrics().Timer("api.last_latency").Record(apiDuration)
@@ -648,10 +653,11 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			if loopSpan != nil {
 				oteltrace.EndSpanWithError(loopSpan, err)
 			}
+			errMsg := formatStreamErrorChain(err)
 			s.Logger().Error("stream error", map[string]interface{}{
-				"error": err.Error(),
+				"error": errMsg,
 			})
-			emit(StreamEvent{Type: "error", Content: err.Error()})
+			emit(StreamEvent{Type: "error", Content: errMsg})
 			return
 		}
 
@@ -823,7 +829,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			// The session agent loop owns this layer.
 			result, err = s.ChatLLM().Client().StreamChatContinue(ctx, s.Persistence().RawMessages(), opts, types.DefaultContinuationConfig())
 			if err != nil {
-				emit(StreamEvent{Type: "error", Content: err.Error()})
+				emit(StreamEvent{Type: "error", Content: formatStreamErrorChain(err)})
 				return
 			}
 			// Reset accumulated state for the retry
@@ -841,7 +847,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			j.AppendStreamFinish(journalTurn, 1, stopReason)
 		}
 		if streamErr != nil {
-			emit(StreamEvent{Type: "error", Content: streamErr.Error()})
+			emit(StreamEvent{Type: "error", Content: formatStreamErrorChain(streamErr)})
 			return
 		}
 

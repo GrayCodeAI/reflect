@@ -10,11 +10,16 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/attachment"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/types"
+	relayengine "github.com/GrayCodeAI/relay/engine"
 )
 
 // DefaultMaxInlineImages caps inline images retained in active model history
 // before oldest image blocks are offloaded to placeholders (and AttachmentFSStore).
 const DefaultMaxInlineImages = 8
+
+// defaultMaxInlineImageBytes caps aggregate inline image payload bytes retained
+// in active conversation history (12 MiB).
+const defaultMaxInlineImageBytes = 12 * 1024 * 1024
 
 // ImageOffloadResult reports how many historical images were persisted/offloaded.
 type ImageOffloadResult struct {
@@ -33,14 +38,37 @@ type imageSlot struct {
 // leaving deterministic text placeholders in the message content.
 // Ported from DeepSeek-Harness @deepseek-ai/dsh-compaction-image-offload.
 func OffloadExcessImages(ctx context.Context, msgs []types.RelayMessage, store attachment.Store, maxRetained int) ([]types.RelayMessage, ImageOffloadResult) {
-	if maxRetained < 0 {
-		maxRetained = 0
+	return offloadExcessImagesWithBudget(ctx, msgs, store, maxRetained, 0)
+}
+
+func offloadExcessImagesWithBudget(ctx context.Context, msgs []types.RelayMessage, store attachment.Store, maxImages, maxBytes int) ([]types.RelayMessage, ImageOffloadResult) {
+	if maxImages < 0 {
+		maxImages = 0
 	}
 	slots := collectImageSlots(msgs)
-	if len(slots) <= maxRetained {
+	if len(slots) == 0 {
 		return msgs, ImageOffloadResult{}
 	}
-	return offloadImageCount(ctx, msgs, store, len(slots)-maxRetained, slots)
+	rawSizes := make([]int, len(slots))
+	for i, s := range slots {
+		var u string
+		if s.inImgs {
+			u = msgs[s.msgIdx].Images[s.slotIdx]
+		} else if part := msgs[s.msgIdx].ContentParts[s.slotIdx]; part.ImageURL != nil {
+			u = part.ImageURL.URL
+		}
+		_, raw := decodeDataURLImage(u)
+		if len(raw) > 0 {
+			rawSizes[i] = len(raw)
+		} else {
+			rawSizes[i] = len(u)
+		}
+	}
+	count := relayengine.RequiredImageOffload(rawSizes, false, maxImages, maxBytes)
+	if count <= 0 {
+		return msgs, ImageOffloadResult{}
+	}
+	return offloadImageCount(ctx, msgs, store, count, slots)
 }
 
 func collectImageSlots(msgs []types.RelayMessage) []imageSlot {
@@ -202,20 +230,35 @@ func defaultSessionAttachmentStore(sess *Session) attachment.Store {
 	return attachment.NewReusableFSStore(dir)
 }
 
-// OffloadOldestImages shrinks retained inline images to at most maxRetained,
-// persisting image blobs into the session's attachment store and leaving
-// deterministic placeholders.
+// OffloadOldestImages shrinks retained inline images to at most maxRetained (and
+// defaultMaxInlineImageBytes), persisting image blobs into the session's attachment
+// store and leaving deterministic placeholders.
 func (s *Session) OffloadOldestImages(ctx context.Context, maxRetained int) ImageOffloadResult {
 	if s == nil || s.Persistence() == nil {
 		return ImageOffloadResult{}
 	}
 	msgs := s.Persistence().RawMessages()
-	updated, res := OffloadExcessImages(ctx, msgs, defaultSessionAttachmentStore(s), maxRetained)
+	updated, res := offloadExcessImagesWithBudget(ctx, msgs, defaultSessionAttachmentStore(s), maxRetained, defaultMaxInlineImageBytes)
+	s.applyImageOffloadResult(updated, res)
+	return res
+}
+
+func (s *Session) offloadExactOldestImages(ctx context.Context, count int) ImageOffloadResult {
+	if s == nil || s.Persistence() == nil || count <= 0 {
+		return ImageOffloadResult{}
+	}
+	msgs := s.Persistence().RawMessages()
+	slots := collectImageSlots(msgs)
+	updated, res := offloadImageCount(ctx, msgs, defaultSessionAttachmentStore(s), count, slots)
+	s.applyImageOffloadResult(updated, res)
+	return res
+}
+
+func (s *Session) applyImageOffloadResult(updated []types.RelayMessage, res ImageOffloadResult) {
 	if res.OffloadedCount > 0 {
 		s.Persistence().SetRawMessages(updated)
 		if j := s.Persistence().Journal(); j != nil {
 			j.AppendContextInjected(fmt.Sprintf("offloaded %d oldest image(s) to attachment store", res.OffloadedCount))
 		}
 	}
-	return res
 }
