@@ -18,20 +18,6 @@ func (doctorMockMediaEngine) GenerateImage(_ context.Context, _, _ string, _ too
 	return nil, nil
 }
 
-func (doctorMockMediaEngine) GenerateVideo(_ context.Context, _, _ string, _ tool.MediaOptions) ([]tool.MediaResult, error) {
-	return nil, nil
-}
-
-type doctorMockComputer struct{}
-
-func (doctorMockComputer) Name() string                                 { return "doctor-mock-computer" }
-func (doctorMockComputer) Snapshot(_ context.Context) (string, error)   { return "", nil }
-func (doctorMockComputer) Click(_ context.Context, _ string) error      { return nil }
-func (doctorMockComputer) Type(_ context.Context, _ string) error       { return nil }
-func (doctorMockComputer) Scroll(_ context.Context, _, _ string) error  { return nil }
-func (doctorMockComputer) Press(_ context.Context, _ string) error      { return nil }
-func (doctorMockComputer) Screenshot(_ context.Context) (string, error) { return "", nil }
-
 type doctorMockTranscriber struct{}
 
 func (doctorMockTranscriber) Name() string { return "doctor-mock-stt" }
@@ -44,11 +30,9 @@ func (doctorMockTranscriber) Transcribe(_ context.Context, _, _ string) (string,
 func clearPluggableBackends(t *testing.T) {
 	t.Helper()
 	tool.SetMediaEngine(nil)
-	tool.SetComputerBackend(nil)
 	stt.SetTranscriber(nil)
 	t.Cleanup(func() {
 		tool.SetMediaEngine(nil)
-		tool.SetComputerBackend(nil)
 		stt.SetTranscriber(nil)
 	})
 }
@@ -70,8 +54,8 @@ func TestDoctorBackendStatusReportsMissingPrerequisites(t *testing.T) {
 	t.Setenv("REFLECT_STT", "")
 
 	entries := backendStatuses()
-	if len(entries) != 4 {
-		t.Fatalf("backendStatuses = %d entries, want 4 (media, stt, computer, code match): %+v", len(entries), entries)
+	if len(entries) != 3 {
+		t.Fatalf("backendStatuses = %d entries, want 3 (media, stt, code match): %+v", len(entries), entries)
 	}
 
 	media := findBackendStatus(t, entries, "media")
@@ -82,11 +66,6 @@ func TestDoctorBackendStatusReportsMissingPrerequisites(t *testing.T) {
 	sttEntry := findBackendStatus(t, entries, "stt")
 	if sttEntry.Wired || sttEntry.Status != "unwired" || !strings.Contains(sttEntry.Missing, "REFLECT_STT") || !strings.Contains(sttEntry.Missing, "REFLECT_STT_API_KEY") || strings.Contains(sttEntry.Missing, "media_engine") || !strings.Contains(sttEntry.Missing, "whisper") {
 		t.Fatalf("stt status = %+v, want unwired naming REFLECT_STT + credential env vars (no build tag) + /voice whisper prerequisite", sttEntry)
-	}
-
-	computer := findBackendStatus(t, entries, "computer")
-	if computer.Wired || computer.Status != "unwired" || !strings.Contains(computer.Missing, "SetComputerBackend") {
-		t.Fatalf("computer status = %+v, want unwired naming SetComputerBackend", computer)
 	}
 
 	codeMatch := findBackendStatus(t, entries, "code match")
@@ -104,7 +83,7 @@ func TestDoctorBackendStatusReportsMissingPrerequisites(t *testing.T) {
 		"doctorReport": doctorReport(settings),
 		"doctorOutput": doctorOutput(settings),
 	} {
-		for _, want := range []string{"Backend status:", "media generation", "stt/transcription", "computer use", "code match", "unwired"} {
+		for _, want := range []string{"Backend status:", "media generation", "stt/transcription", "code match", "unwired"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("%s missing %q\nOutput:\n%s", name, want, out)
 			}
@@ -117,8 +96,8 @@ func TestDoctorBackendStatusReportsMissingPrerequisites(t *testing.T) {
 	if err := json.Unmarshal([]byte(doctorJSON(settings)), &decoded); err != nil {
 		t.Fatalf("doctorJSON: %v", err)
 	}
-	if len(decoded.Backends) != 4 {
-		t.Fatalf("doctorJSON backends = %d entries, want 4: %+v", len(decoded.Backends), decoded.Backends)
+	if len(decoded.Backends) != 3 {
+		t.Fatalf("doctorJSON backends = %d entries, want 3: %+v", len(decoded.Backends), decoded.Backends)
 	}
 	if jsonMedia := findBackendStatus(t, decoded.Backends, "media"); jsonMedia.Wired || !strings.Contains(jsonMedia.Missing, "REFLECT_MEDIA") {
 		t.Fatalf("doctorJSON media status = %+v, want unwired naming REFLECT_MEDIA", jsonMedia)
@@ -128,18 +107,14 @@ func TestDoctorBackendStatusReportsMissingPrerequisites(t *testing.T) {
 func TestDoctorBackendStatusReportsWiredBackends(t *testing.T) {
 	clearPluggableBackends(t)
 	tool.SetMediaEngine(doctorMockMediaEngine{})
-	tool.SetComputerBackend(doctorMockComputer{})
 	stt.SetTranscriber(doctorMockTranscriber{})
 
 	entries := backendStatuses()
-	if media := findBackendStatus(t, entries, "media"); !media.Wired || !strings.Contains(media.Detail, "doctor-mock-media") || !strings.Contains(media.Detail, "video") {
-		t.Fatalf("wired media status = %+v, want wired naming the engine and the video caveat", media)
+	if media := findBackendStatus(t, entries, "media"); !media.Wired || !strings.Contains(media.Detail, "doctor-mock-media") {
+		t.Fatalf("wired media status = %+v, want wired naming the engine", media)
 	}
 	if entry := findBackendStatus(t, entries, "stt"); !entry.Wired || !strings.Contains(entry.Detail, "doctor-mock-stt") {
 		t.Fatalf("wired stt status = %+v, want wired naming the transcriber", entry)
-	}
-	if entry := findBackendStatus(t, entries, "computer"); !entry.Wired || !strings.Contains(entry.Detail, "doctor-mock-computer") {
-		t.Fatalf("wired computer status = %+v, want wired naming the backend", entry)
 	}
 }
 
@@ -149,7 +124,7 @@ func TestUnwiredToolsHiddenFromDefaultCatalog(t *testing.T) {
 
 	eager, lazy := selectedNativeTools(plan)
 	tools := append(append([]tool.Tool{}, eager...), lazy...)
-	for _, name := range []string{"GenerateMedia", "ComputerUse"} {
+	for _, name := range []string{"GenerateMedia"} {
 		if findToolBySpec(tools, name) != nil {
 			t.Fatalf("%s must be hidden from the default catalog while its backend is unwired", name)
 		}
@@ -160,10 +135,9 @@ func TestUnwiredToolsHiddenFromDefaultCatalog(t *testing.T) {
 
 	// Wiring a backend re-admits its tool without any other config change.
 	tool.SetMediaEngine(doctorMockMediaEngine{})
-	tool.SetComputerBackend(doctorMockComputer{})
 	eager, lazy = selectedNativeTools(plan)
 	tools = append(append([]tool.Tool{}, eager...), lazy...)
-	for _, name := range []string{"GenerateMedia", "ComputerUse"} {
+	for _, name := range []string{"GenerateMedia"} {
 		if findToolBySpec(tools, name) == nil {
 			t.Fatalf("%s must appear in the catalog once its backend is wired", name)
 		}

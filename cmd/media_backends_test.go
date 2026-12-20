@@ -116,7 +116,7 @@ func TestRouterMediaEngineGenerateImageEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateImage: %v", err)
 	}
-	if len(results) != 1 || string(results[0].Data) != "fakepng" || results[0].Kind != "image" || results[0].MIME != "image/png" {
+	if len(results) != 1 || string(results[0].Data) != "fakepng" || results[0].MIME != "image/png" {
 		t.Fatalf("GenerateImage results = %+v, want one fakepng image result", results)
 	}
 	if upstream.lastImageModel != "dall-e-3" || upstream.lastImageSize != "1792x1024" || upstream.lastImageAuth != "Bearer test-key" {
@@ -125,13 +125,10 @@ func TestRouterMediaEngineGenerateImageEndToEnd(t *testing.T) {
 	}
 }
 
-func TestRouterMediaEngineVideoAndEditingStayHonest(t *testing.T) {
+func TestRouterMediaEngineEditingStayHonest(t *testing.T) {
 	clearMediaSeams(t)
 	adapter := &routerMediaEngine{eng: newRelayMediaClient(t)}
 
-	if _, err := adapter.GenerateVideo(context.Background(), "waves", "", tool.MediaOptions{}); err == nil || !strings.Contains(err.Error(), "not wired") {
-		t.Fatalf("GenerateVideo error = %v, want honest not-wired error (no Relay video facade)", err)
-	}
 	if _, err := adapter.GenerateImage(context.Background(), "p", "source.png", tool.MediaOptions{}); err == nil || !strings.Contains(err.Error(), "image editing") {
 		t.Fatalf("GenerateImage with source error = %v, want image-editing-not-supported error", err)
 	}

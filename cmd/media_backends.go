@@ -52,9 +52,8 @@ type relayMediaClient interface {
 }
 
 // routerMediaEngine implements tool.MediaEngine against the Relay engine
-// facade's image-generation backend. Video generation has no Relay facade
-// (verified against relay v1.0.0: engine/media.go exposes only GenerateImage
-// and Transcribe), so it preserves the unwired fail-safe error.
+// facade's image-generation backend (relay v1.2.0 engine/media.go exposes
+// only GenerateImage and Transcribe).
 type routerMediaEngine struct {
 	eng     relayMediaClient
 	apiKey  string
@@ -84,13 +83,9 @@ func (e *routerMediaEngine) GenerateImage(ctx context.Context, prompt, source st
 	}
 	out := make([]tool.MediaResult, 0, len(res))
 	for _, r := range res {
-		out = append(out, tool.MediaResult{Data: r.Image, URL: r.ProviderURL, Kind: "image", MIME: "image/png"})
+		out = append(out, tool.MediaResult{Data: r.Image, URL: r.ProviderURL, MIME: "image/png"})
 	}
 	return out, nil
-}
-
-func (e *routerMediaEngine) GenerateVideo(_ context.Context, _, _ string, _ tool.MediaOptions) ([]tool.MediaResult, error) {
-	return nil, fmt.Errorf("video generation via the relay backend is not wired; no video backend installed")
 }
 
 // routerTranscriber implements stt.Transcriber against the Relay engine

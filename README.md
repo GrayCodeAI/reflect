@@ -36,11 +36,16 @@ is a separate, independently released model runtime used through its public API.
 
 **Developer path:** one machine, keychain credentials, local memory. Run `reflect path` to check readiness.
 
-- **Model-agnostic** — supports many first-class providers through [relay](https://github.com/GrayCodeAI/relay) (the exact count is dynamic — see `reflect --help`), including Anthropic, OpenAI, Gemini, Fireworks AI, Concentrate AI (pay-as-you-go), DeepSeek, and Ollama
-- **Zero CGO** — single static binary, cross-compiled for linux/darwin/windows on amd64/arm64
-- **Privacy-first** — your code never leaves your machine except to the LLM API you choose
-- **Runs anywhere** — host execution on any machine with a shell, including over SSH
+- **Model-agnostic** — 29 provider gateways through [relay](https://github.com/GrayCodeAI/relay) (see `reflect --help`), including Anthropic, OpenAI, Gemini, Fireworks AI, DeepSeek, and Ollama — no vendor lock-in, no subscription required
+- **Zero CGO** — single static binary, cross-compiled for linux/darwin/windows on amd64/arm64; no Python, no Node, no Docker required
+- **Privacy-first** — your code never leaves your machine except to the LLM API you choose; credentials in the OS keychain, never in `.env`
+- **Runs anywhere** — host execution on any machine with a shell, including over SSH; works on the box the code lives on
+- **Permission-gated** — approval gates, permission tiers, sandboxes (`auto|os|docker|microsandbox`) and Plan/Build/Review modes by default, not bolted on
 - **Extensible** — 40+ built-in tools, MCP server support, community skill registry
+
+The closest structural rivals are the vendor-locked CLIs (Claude Code, Codex,
+Gemini CLI) and the Python gateways (LiteLLM). Reflect's bet is the opposite
+shape: Go-native, model-agnostic, and safe-by-default on any shell.
 
 ## Status
 
@@ -81,9 +86,11 @@ go install github.com/GrayCodeAI/reflect/cmd/reflect@v1.3.1
 Each release carries `reflect_<version>_<os>_<arch>` archives for
 linux/darwin/windows on amd64/arm64, `checksums.txt`, its cosign signature
 bundle `checksums.txt.sigstore.json`, and SPDX SBOMs; the release notes show how
-to verify them by hand. Tested npm platform wrapper packages live under `npm/`
-and ACP IDE extensions for VS Code, Zed, and JetBrains live under `editors/`
-(nothing is published yet under `@graycodeai` on npmjs or VS Code Marketplace).
+to verify them by hand. npm platform wrapper packages live under `npm/` (validated by
+`scripts/validate-npm.sh`; published by the gated `npm` job in
+`.github/workflows/release.yml` once the `@graycodeai` org enables trusted
+publishing) and ACP IDE extensions for VS Code, Zed, and JetBrains live
+under `editors/` (VS Code publish gated on `VSCE_PAT`; see `editors/README.md`).
 
 If `~/.reflect/bin` is not on your `PATH`, add it to your shell profile.
 
@@ -257,8 +264,10 @@ reflect skills list                 # list installed skills
 reflect skills audit                # security scan installed skills
 ```
 
-`reflect skills search` and `reflect skills trending` depend on a community
-index that is not published yet, so they currently return no results.
+`reflect skills search` and `reflect skills trending` read the published
+`registry-latest` index from
+[GrayCodeAI/graycode-skills](https://github.com/GrayCodeAI/graycode-skills/releases/tag/registry-latest)
+(override with `REFLECT_SKILLS_INDEX`).
 
 ### Plan, Build, Review
 
@@ -372,14 +381,13 @@ Features adopted from open-source agent projects. Most are off by default unless
 | Structural code match | `CodeMatch` tool | Tree-sitter-style query search. cgo builds: Go/Python/TS/TSX grammars. Release builds (`CGO_ENABLED=0`): **Go files only** via a pure-Go `go/ast` subset (function/method/type/call patterns); python/typescript/tsx return a requires-cgo error — see `reflect doctor` and `docs/plans/top20-followup-codematch-go.md` |
 | Composable toolsets | `reflect toolset [name]` + `Toolset` tool | Named tool groups (research, dev, ops, full_stack) |
 | App verification | `AppVerify` tool | Boot-smoke check with readiness polling and evidence artifacts |
-| Media generation | `GenerateMedia` tool | Image generation with local persistence (video is not wired — the Relay facade has no video backend). The Relay facade wiring is compiled into release builds and env-gated: set `REFLECT_MEDIA=1` plus `REFLECT_MEDIA_API_KEY` / `REFLECT_MEDIA_BASE_URL` / `REFLECT_MEDIA_MODEL`; hidden from the default tool catalog while unwired — see `reflect doctor`. Backend seam: `tool.SetMediaEngine` |
+| Media generation | `GenerateMedia` tool | Image-only generation with local persistence. The Relay facade wiring is compiled into release builds and env-gated: set `REFLECT_MEDIA=1` plus `REFLECT_MEDIA_API_KEY` / `REFLECT_MEDIA_BASE_URL` / `REFLECT_MEDIA_MODEL`; hidden from the default tool catalog while unwired — see `reflect doctor`. Backend seam: `tool.SetMediaEngine` |
 | Voice transcription | Telegram voice notes + `stt` package | Transcribe Telegram voice/audio into the prompt. Env-gated Relay wiring compiled into release builds: `REFLECT_STT=1` plus `REFLECT_STT_API_KEY` / `REFLECT_STT_BASE_URL` / `REFLECT_STT_MODEL` (seam: `stt.SetTranscriber`). The TUI `/voice` command instead needs external `whisper` plus `sox` or `ffmpeg` binaries (see `reflect doctor`) |
 | Bounded autonomous budgets | `internal/engine` (`AutonomousBudget`) | Track turns/tokens/time/continuations; report why a run stopped (budget vs gate-passed vs error) |
 | Agent family messaging | `internal/multiagent` (`FamilyMessenger`) | Direct parent/sibling/child messages with pending caps + rate limits |
 | Path reservations | `internal/multiagent` ledger | Detect overlapping-file changes between parallel branches |
 | Live agent status | `GET /v1/agent/status` (daemon) | Machine-readable working/idle/stale per session |
 | X/Twitter search | `SearchX` tool | Live X search by forwarding a query to an xAI endpoint with server-side search; returns a cited summary. Requires `XAI_API_KEY` (or `GROK_API_KEY`) |
-| Desktop computer-use | `ComputerUse` tool | snapshot/click/type/scroll/press/screenshot via a pluggable `tool.SetComputerBackend` seam. **Unavailable in release builds: no production backend is wired** (the seam has no production caller); hidden from the default tool catalog while unwired — see `reflect doctor` |
 | Token-cheaper file views | `Read` tool `--minify` | Read-only, comment-stripped, whitespace-dense file view (Go via `go/parser`; other languages string-aware; never touches disk) — fewer tokens per read |
 | Classified provider hints | `internal/errhint` | Buckets provider errors (Auth/RateLimit/Connectivity/ModelNotFound/ContextOverflow) into a one-line fixable next step. Wired into TUI error rows (`friendlyErrorMessage`) and `reflect exec` CLI errors |
 | Atomic install transactions | `internal/installtxn` | Cross-process staged install/remove with rollback. Wired into skill install (atomic `SKILL.md` publish) |

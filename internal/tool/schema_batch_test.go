@@ -685,37 +685,16 @@ func TestBrowserSchemaProvider(t *testing.T) {
 	}
 }
 
-func TestComputerUseSchemaProvider(t *testing.T) {
-	var _ SchemaProvider = ComputerUseTool{}
-	props := schemaProps(t, ComputerUseTool{}.Parameters())
-	enum, ok := props["action"].(map[string]interface{})["enum"].([]interface{})
-	if !ok || len(enum) != 6 || enum[0] != "snapshot" || enum[5] != "screenshot" {
-		t.Fatalf("action enum = %v, want 6 options", props["action"])
-	}
-	req, _ := ComputerUseTool{}.Parameters()["required"].([]string)
-	if len(req) != 1 || req[0] != "action" {
-		t.Fatalf("required = %v, want [action]", ComputerUseTool{}.Parameters()["required"])
-	}
-}
-
 func TestGenerateMediaSchemaProvider(t *testing.T) {
 	var _ SchemaProvider = GenerateMediaTool{}
 	props := schemaProps(t, GenerateMediaTool{}.Parameters())
-	enum, ok := props["kind"].(map[string]interface{})["enum"].([]interface{})
-	if !ok || len(enum) != 2 || enum[0] != "image" || enum[1] != "video" {
-		t.Fatalf("kind enum = %v, want [image video]", props["kind"])
-	}
 	count := props["count"].(map[string]interface{})
 	if count["minimum"] != 1 || count["maximum"] != 4 {
 		t.Fatalf("count bounds = %v, want min 1 max 4", count)
 	}
-	dur := props["duration_seconds"].(map[string]interface{})
-	if dur["minimum"] != 1 || dur["maximum"] != 15 {
-		t.Fatalf("duration_seconds bounds = %v, want min 1 max 15", dur)
-	}
 	req, _ := GenerateMediaTool{}.Parameters()["required"].([]string)
-	if len(req) != 2 || req[0] != "kind" || req[1] != "prompt" {
-		t.Fatalf("required = %v, want [kind prompt]", GenerateMediaTool{}.Parameters()["required"])
+	if len(req) != 1 || req[0] != "prompt" {
+		t.Fatalf("required = %v, want [prompt]", GenerateMediaTool{}.Parameters()["required"])
 	}
 }
 

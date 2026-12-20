@@ -13,20 +13,18 @@ marketing claims.
   `internal/intelligence/repomap/benchmark_test.go`).
 - No benchmark gates releases; this is a reference snapshot.
 
-> **Status: STALE (P1-10, 2026-12-10).** The CPU numbers below were measured
-> at `b157aaa4` on an old feature branch and have **not** been re-run since.
-> Do not compare them against current main. Re-run the commands under
-> "Reproducing" and update the Measurement commit row before quoting any
-> number. Agent-eval results are separate — see "Agent eval (evalloop)" below.
+> **Status: current (2026-12-20).** Re-measured on `main` at the commit below
+> with the commands under "Reproducing"; medians of 3 runs. Agent-eval
+> results are separate — see "Agent eval (evalloop)" below.
 
-## Hardware & commit (measurement-time, stale)
+## Hardware & commit (measurement-time)
 
 | Field | Value |
 |---|---|
-| Measurement commit | `b157aaa4` (branch `feat/competitive-analysis-top20`, working tree) |
-| Go | `go1.26.6 linux/amd64` |
-| CPU | AMD EPYC 7543P 32-Core Processor |
-| OS | Linux (cloud amd64) |
+| Measurement commit | `165a0d17` (`main`) |
+| Go | `go1.27.5 linux/amd64` |
+| CPU | 13th Gen Intel(R) Core(TM) i7-13620H |
+| OS | Linux (amd64) |
 
 ## Session save / load
 
@@ -34,13 +32,16 @@ Package: `internal/session` — `BenchmarkSessionSave_*` / `BenchmarkSessionLoad
 
 | Benchmark | ns/op | B/op | allocs/op |
 |---|---|---|---|
-| Save 100 messages | ~183 µs | 32,488 | 256 |
-| Save 1000 messages | ~790 µs | 255,818 | 2,056 |
-| Load 100 messages | ~2.0 ms | 16,883,848 | 1,067 |
-| Load 1000 messages | ~5.3 ms | 17,721,376 | 10,070 |
+| Save 100 messages | ~899 µs | 49,191 | 384 |
+| Save 1000 messages | ~1.44 ms | 402,910 | 3,085 |
+| Load 100 messages | ~1.50 ms | 16,848,844 | 360 |
+| Load 1000 messages | ~3.30 ms | 17,344,864 | 3,065 |
 
 Saving is O(n) and cheap; loading allocates heavily (full JSON decode into the
 session graph), which is the expected cost of materializing a full session.
+Note: save cost rose and load allocs fell vs the previous (stale) snapshot;
+both are within the same order of magnitude and neither was re-baselined
+against a profiled change.
 
 ## Repo map generation (size / tokens)
 
@@ -49,11 +50,11 @@ synthetic 100-file tree with 2,500 functions/types.
 
 | Metric | Value |
 |---|---|
-| ns/op | ~2.2 ms |
+| ns/op | ~5.9 ms |
 | est_tokens | 21,600 |
 | format_bytes | 12,451 |
-| B/op | ~364 KB |
-| allocs/op | ~2,425 |
+| B/op | ~3.47 MB |
+| allocs/op | ~75,550 |
 
 The token estimate is the model-facing budget (`RepoMap.TokenEst`); the format
 bytes are the rendered map text truncated to a 2,000-token budget.

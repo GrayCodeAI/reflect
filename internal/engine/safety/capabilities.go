@@ -179,7 +179,6 @@ var toolPolicies = map[string]ToolPolicy{
 	"Workflow":              {Name: "Workflow", Capabilities: []Capability{CapabilitySpecRead, CapabilitySpecWrite}, DefaultRisk: RiskMedium},
 	"McpAuth":               {Name: "McpAuth", Capabilities: []Capability{CapabilityCredentialsAccess, CapabilityNetworkAccess}, DefaultRisk: RiskHigh},
 	"SearchX":               {Name: "SearchX", Capabilities: []Capability{CapabilityNetworkAccess}, DefaultRisk: RiskMedium},
-	"ComputerUse":           {Name: "ComputerUse", Capabilities: []Capability{CapabilityProcessExecute, CapabilityNetworkAccess, CapabilityDestructive}, DefaultRisk: RiskHigh},
 	"AgenticFetch":          {Name: "AgenticFetch", Capabilities: []Capability{CapabilityNetworkAccess, CapabilityProcessExecute}, DefaultRisk: RiskHigh},
 	"NilAway":               {Name: "NilAway", Capabilities: []Capability{CapabilityFilesystemRead, CapabilityProcessExecute}, DefaultRisk: RiskMedium},
 	"Revive":                {Name: "Revive", Capabilities: []Capability{CapabilityFilesystemRead, CapabilityProcessExecute}, DefaultRisk: RiskMedium},
