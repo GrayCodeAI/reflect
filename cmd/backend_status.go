@@ -28,7 +28,6 @@ func backendStatuses() []backendStatusEntry {
 	return []backendStatusEntry{
 		mediaBackendStatusEntry(),
 		sttBackendStatusEntry(),
-		computerBackendStatusEntry(),
 		codeMatchBackendStatusEntry(),
 	}
 }
@@ -59,7 +58,7 @@ func mediaBackendStatusEntry() backendStatusEntry {
 	if tool.MediaBackendAvailable() {
 		entry.Wired = true
 		entry.Status = "wired"
-		entry.Detail = "engine: " + nameOr(tool.MediaEngineName(), "installed") + "; video generation is not wired via the Relay backend"
+		entry.Detail = "engine: " + nameOr(tool.MediaEngineName(), "installed")
 		return entry
 	}
 	entry.Status = "unwired"
@@ -78,19 +77,6 @@ func sttBackendStatusEntry() backendStatusEntry {
 	}
 	entry.Status = "unwired"
 	entry.Missing = mediaMissingPrerequisites(EnvSTTGate) + "; " + voice + " (external binaries for the TUI /voice path)"
-	return entry
-}
-
-func computerBackendStatusEntry() backendStatusEntry {
-	entry := backendStatusEntry{Name: "computer use (ComputerUse)"}
-	if tool.ComputerBackendAvailable() {
-		entry.Wired = true
-		entry.Status = "wired"
-		entry.Detail = "backend: " + nameOr(tool.ComputerBackendName(), "installed")
-		return entry
-	}
-	entry.Status = "unwired"
-	entry.Missing = "no production backend wired (tool.SetComputerBackend has no production caller in this binary); a host must wire a native desktop backend"
 	return entry
 }
 

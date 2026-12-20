@@ -76,7 +76,7 @@ func doctorOutput(settings reflectconfig.Settings) string {
 	}
 	b.WriteString(fmt.Sprintf("  Model:       %s\n", effectiveModel))
 
-	// Backend status (media/STT/ComputerUse/CodeMatch wiring honesty, P0-3)
+	// Backend status (media/STT/CodeMatch wiring honesty, P0-3)
 	b.WriteString("\n" + formatBackendStatuses() + "\n")
 
 	// Session directory status

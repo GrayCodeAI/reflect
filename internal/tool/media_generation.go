@@ -15,11 +15,11 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/storage"
 )
 
-// MediaEngine is the pluggable backend that actually generates image/video
-// assets. reflect does not bundle a media provider; a host (or a provider-backed
+// MediaEngine is the pluggable backend that actually generates images.
+// reflect does not bundle a media provider; a host (or a provider-backed
 // relay integration) wires one in via SetMediaEngine. The tool and the
-// local-persistence contract are provider-agnostic, so generation, saving, and
-// result reporting all work the same regardless of backend.
+// local-persistence contract are provider-agnostic, so generation, saving,
+// and result reporting all work the same regardless of backend.
 type MediaEngine interface {
 	// Name returns the engine identifier for provenance.
 	Name() string
@@ -27,12 +27,9 @@ type MediaEngine interface {
 	// source for image editing). Each result must carry the media bytes or a
 	// URL the host can download; the tool handles persistence.
 	GenerateImage(ctx context.Context, prompt, source string, opts MediaOptions) ([]MediaResult, error)
-	// GenerateVideo produces a video from prompt (and optional source for
-	// image-to-video).
-	GenerateVideo(ctx context.Context, prompt, source string, opts MediaOptions) ([]MediaResult, error)
 }
 
-// MediaResult is one generated asset as returned by an engine.
+// MediaResult is one generated image as returned by an engine.
 type MediaResult struct {
 	// Data holds the raw bytes when the engine produces them locally. If empty,
 	// the tool attempts to download from URL.
@@ -40,8 +37,6 @@ type MediaResult struct {
 	// URL is the provider-hosted location of the asset (used when Data is
 	// empty, and preserved for provenance).
 	URL string `json:"url,omitempty"`
-	// Kind is "image" or "video".
-	Kind string `json:"kind"`
 	// MIME is the asset MIME type used to pick the file extension.
 	MIME string `json:"mime,omitempty"`
 }
@@ -49,20 +44,17 @@ type MediaResult struct {
 // MediaOptions carries provider-neutral generation controls.
 type MediaOptions struct {
 	AspectRatio string `json:"aspect_ratio,omitempty"`
-	Resolution  string `json:"resolution,omitempty"` // image: 1k/2k; video: 480p/720p
+	Resolution  string `json:"resolution,omitempty"` // image: 1k/2k
 	Count       int    `json:"count,omitempty"`      // number of images
-	DurationSec int    `json:"duration_seconds,omitempty"`
 }
 
 // GenerateMediaInput is the typed input for GenerateMediaTool.
 type GenerateMediaInput struct {
-	Kind        string `json:"kind"`
 	Prompt      string `json:"prompt"`
 	Source      string `json:"source"`
 	AspectRatio string `json:"aspect_ratio"`
 	Resolution  string `json:"resolution"`
 	Count       int    `json:"count"`
-	DurationSec int    `json:"duration_seconds"`
 	OutputPath  string `json:"output_path"`
 }
 
@@ -96,9 +88,9 @@ func DefaultMediaDir() string {
 	return filepath.Join(storage.StateDir(), "generated-media")
 }
 
-// GenerateMediaTool creates images/videos via a pluggable media engine and
+// GenerateMediaTool creates images via a pluggable media engine and
 // persists outputs locally so they remain usable after provider URLs expire.
-// Adopted from grok-cli's generate_image/generate_video tools.
+// Adopted from grok-cli's generate_image tool.
 type GenerateMediaTool struct{}
 
 func (GenerateMediaTool) Name() string      { return "GenerateMedia" }
@@ -106,9 +98,9 @@ func (GenerateMediaTool) RiskLevel() string { return "medium" }
 func (GenerateMediaTool) Aliases() []string { return []string{"generate-media", "media"} }
 func (GenerateMediaTool) Description() string {
 	if !MediaBackendAvailable() {
-		return "Unavailable in this build: no media engine is wired (" + mediaBackendMissing + "). Run `reflect doctor` for backend status; do not promise media generation."
+		return "Unavailable in this build: no media engine is wired (" + mediaBackendMissing + "). Run `reflect doctor` for backend status; do not promise image generation."
 	}
-	return "Generate an image or short video from a text prompt (and optionally edit an existing local image or URL). The generated asset is saved locally and its path is returned so you can reference it directly. Video generation is not wired via the Relay backend even when an image engine is installed."
+	return "Generate an image from a text prompt (and optionally edit an existing local image or URL). The generated asset is saved locally and its path is returned so you can reference it directly."
 }
 
 // Schema returns the typed input schema. Parameters() delegates to it so the
@@ -117,16 +109,14 @@ func (GenerateMediaTool) Schema() ToolSchema {
 	return ToolSchema{
 		Type: "object",
 		Properties: map[string]SchemaProperty{
-			"kind":             {Type: "string", Enum: []interface{}{"image", "video"}, Description: "The kind of media to generate."},
-			"prompt":           {Type: "string", Description: "Text description of the media to generate."},
-			"source":           {Type: "string", Description: "Optional local file path or URL used for image editing / image-to-video."},
-			"aspect_ratio":     {Type: "string", Description: "Aspect ratio, e.g. 16:9, 1:1, 9:16."},
-			"resolution":       {Type: "string", Description: "Resolution: images 1k or 2k; video 480p or 720p."},
-			"count":            {Type: "integer", Minimum: 1, Maximum: 4, Description: "Number of images to generate (default 1)."},
-			"duration_seconds": {Type: "integer", Minimum: 1, Maximum: 15, Description: "Video duration in seconds (default 5)."},
-			"output_path":      {Type: "string", Description: "Optional explicit output directory; defaults to the user state generated-media directory."},
+			"prompt":       {Type: "string", Description: "Text description of the image to generate."},
+			"source":       {Type: "string", Description: "Optional local file path or URL used for image editing."},
+			"aspect_ratio": {Type: "string", Description: "Aspect ratio, e.g. 16:9, 1:1, 9:16."},
+			"resolution":   {Type: "string", Description: "Resolution: 1k or 2k."},
+			"count":        {Type: "integer", Minimum: 1, Maximum: 4, Description: "Number of images to generate (default 1)."},
+			"output_path":  {Type: "string", Description: "Optional explicit output directory; defaults to the user state generated-media directory."},
 		},
-		Required: []string{"kind", "prompt"},
+		Required: []string{"prompt"},
 	}
 }
 
@@ -142,11 +132,7 @@ func (GenerateMediaTool) Execute(ctx context.Context, input json.RawMessage) (st
 	if err != nil {
 		return "", err
 	}
-	p.Kind = strings.ToLower(strings.TrimSpace(p.Kind))
 	p.Prompt = strings.TrimSpace(p.Prompt)
-	if p.Kind != "image" && p.Kind != "video" {
-		return "", fmt.Errorf("kind must be image or video")
-	}
 	if p.Prompt == "" {
 		return "", fmt.Errorf("prompt is required")
 	}
@@ -158,12 +144,6 @@ func (GenerateMediaTool) Execute(ctx context.Context, input json.RawMessage) (st
 	}
 	if p.Count > 4 {
 		p.Count = 4
-	}
-	if p.DurationSec <= 0 {
-		p.DurationSec = 5
-	}
-	if p.DurationSec > 15 {
-		p.DurationSec = 15
 	}
 
 	source := p.Source
@@ -185,16 +165,9 @@ func (GenerateMediaTool) Execute(ctx context.Context, input json.RawMessage) (st
 		AspectRatio: p.AspectRatio,
 		Resolution:  p.Resolution,
 		Count:       p.Count,
-		DurationSec: p.DurationSec,
 	}
 
-	var results []MediaResult
-	switch p.Kind {
-	case "image":
-		results, err = mediaEngine.GenerateImage(ctx, p.Prompt, source, opts)
-	case "video":
-		results, err = mediaEngine.GenerateVideo(ctx, p.Prompt, source, opts)
-	}
+	results, err := mediaEngine.GenerateImage(ctx, p.Prompt, source, opts)
 	if err != nil {
 		return "", fmt.Errorf("media generation failed: %w", err)
 	}
@@ -212,7 +185,7 @@ func (GenerateMediaTool) Execute(ctx context.Context, input json.RawMessage) (st
 
 	assets := make([]MediaAsset, 0, len(results))
 	for i, r := range results {
-		asset, err := persistMediaResult(ctx, dest, p.Kind, r, i)
+		asset, err := persistMediaResult(ctx, dest, r, i)
 		if err != nil {
 			return "", err
 		}
@@ -224,8 +197,8 @@ func (GenerateMediaTool) Execute(ctx context.Context, input json.RawMessage) (st
 
 // persistMediaResult saves one engine result to dest and returns the asset
 // descriptor. Bytes come from the engine; otherwise the URL is downloaded.
-func persistMediaResult(ctx context.Context, dest, kind string, r MediaResult, index int) (MediaAsset, error) {
-	ext := extensionForMIME(r.MIME, kind)
+func persistMediaResult(ctx context.Context, dest string, r MediaResult, index int) (MediaAsset, error) {
+	ext := extensionForMIME(r.MIME)
 	name := fmt.Sprintf("media-%s-%d%s", time.Now().UTC().Format("20060102-150405"), index, ext)
 	path := filepath.Join(dest, name)
 
@@ -244,14 +217,14 @@ func persistMediaResult(ctx context.Context, dest, kind string, r MediaResult, i
 	}
 	return MediaAsset{
 		Path: path,
-		Kind: kind,
+		Kind: "image",
 		MIME: r.MIME,
 		URL:  r.URL,
 	}, nil
 }
 
-// extensionForMIME maps a media MIME type to a file extension, defaulting by kind.
-func extensionForMIME(mime, kind string) string {
+// extensionForMIME maps an image MIME type to a file extension.
+func extensionForMIME(mime string) string {
 	switch strings.ToLower(mime) {
 	case "image/png", "image/png; charset=utf-8":
 		return ".png"
@@ -261,18 +234,6 @@ func extensionForMIME(mime, kind string) string {
 		return ".webp"
 	case "image/gif":
 		return ".gif"
-	case "video/mp4", "video/webm", "video/quicktime":
-		ext := ".mp4"
-		if strings.Contains(strings.ToLower(mime), "webm") {
-			ext = ".webm"
-		}
-		if strings.Contains(strings.ToLower(mime), "quicktime") {
-			ext = ".mov"
-		}
-		return ext
-	}
-	if kind == "video" {
-		return ".mp4"
 	}
 	return ".png"
 }

@@ -1,6 +1,5 @@
 {
     "version": "1.3.1",
-    "private": true,
     "license": "MIT",
     "files": [
         "bin/",
@@ -17,7 +16,8 @@
     "cpu": [
         "x64"
     ],
-    "bin": {
-        "reflect": "bin/reflect"
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/GrayCodeAI/reflect.git"
     }
 }

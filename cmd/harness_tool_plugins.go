@@ -99,7 +99,7 @@ func nativeToolPlugins() []nativeToolPlugin {
 		{tool: tool.DebuggerTool{}},
 		{tool: tool.ProjectVerifyTool{}},
 		{tool: tool.AppVerifyTool{}},
-		// P0-3 honesty: GenerateMedia/ComputerUse/CodeMatch are hidden from
+		// P0-3 honesty: GenerateMedia/CodeMatch are hidden from
 		// the default catalog while their backend is unavailable (same
 		// `available` gate PowerShell uses). They reappear automatically
 		// when a host wires a backend / a cgo build links tree-sitter;
@@ -174,7 +174,6 @@ func nativeToolPlugins() []nativeToolPlugin {
 		{tool: tool.FuzzyFindTool{}},
 		{tool: tool.BatchExecTool{}},
 		{tool: tool.SearchXTool{}},
-		{tool: tool.ComputerUseTool{}, available: tool.ComputerBackendAvailable},
 		{tool: tool.ToolsetTool{}},
 		{tool: tool.DownloadTool{}},
 		{tool: tool.AgenticFetchTool{}},
