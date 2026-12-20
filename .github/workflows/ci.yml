@@ -407,6 +407,9 @@ jobs:
           node-version: '24'
       - name: jscpd
         run: |
+          # jscpd exits non-zero on duplicates; pipefail keeps that visible
+          # (piping through head alone would mask the failure).
+          set -o pipefail
           npx --yes jscpd@5.0.12 --min-lines 5 --min-tokens 50 --reporters console --blame . 2>&1 | head -50
 
   # -------------------------------------------------------------------------
