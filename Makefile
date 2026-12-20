@@ -37,7 +37,7 @@ GOVULNCHECK  := $(GOBIN_DIR)/govulncheck
 # ---------------------------------------------------------------------------
 # Phony declarations (alphabetical).
 # ---------------------------------------------------------------------------
-.PHONY: all bench boundaries build check-replace ci clean ecosystem-guard feature-boundaries-guard relay-client-guard relay-engine-guard manifest-guard peer-guard internal-layers-guard package-boundaries-guard release-parity cover cover-new fmt help install lint lint-fix \
+.PHONY: all bench boundaries build check-replace ci clean deadcode ecosystem-guard feature-boundaries-guard relay-client-guard relay-engine-guard manifest-guard peer-guard internal-layers-guard package-boundaries-guard release-parity cover cover-new fmt help install lint lint-fix \
         release release-check release-snapshot security setup smoke path sync test test-10x test-live test-new test-race tidy version vet api-docs api-validate workspace
 
 check-replace: ## Fail if go.mod has local replace directives (run before tagging)
@@ -185,8 +185,14 @@ tidy: ## Tidy the published module graph and verify checksums.
 # ---------------------------------------------------------------------------
 # Composite gate used by CI and pre-push.
 # ---------------------------------------------------------------------------
-ci: version-check module-check fmt-check vet boundaries lint test-race security api-validate ## Run everything CI runs.
-	@echo "All CI checks passed."
+deadcode: ## Fail on unreachable code outside the public API.
+	bash ./scripts/check-deadcode.sh
+
+# Local gate. CI additionally runs fuzz, the build matrix, secrets, markdown,
+# api-reference, and the smoke job; `make ci` deliberately excludes those
+# long/external steps — do not treat local green as CI green.
+ci: version-check module-check fmt-check vet boundaries lint test-race security api-validate deadcode ## Local CI-equivalent gate (see comment above).
+	@echo "All local CI checks passed."
 
 smoke: ## Quick build + doctor + ecosystem verification.
 	./scripts/smoke-reflect.sh

@@ -1,6 +1,15 @@
 import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import readline from 'node:readline'
+import { fileURLToPath } from 'node:url'
+
+// Single source of truth: the extension's package.json, stamped by
+// scripts/sync-version.py from VERSION. Never hardcode a release here.
+const EXTENSION_VERSION = JSON.parse(
+  readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'),
+).version
 
 /**
  * Lightweight zero-dependency stdio JSON-RPC 2.0 client speaking Reflect's ACP
@@ -83,7 +92,7 @@ export class ReflectACPClient extends EventEmitter {
     })
   }
 
-  async initialize(clientInfo = { name: 'reflect-vscode', version: '1.3.0' }) {
+  async initialize(clientInfo = { name: 'reflect-vscode', version: EXTENSION_VERSION }) {
     this.start()
     return this.request('initialize', { protocolVersion: 1, clientInfo })
   }

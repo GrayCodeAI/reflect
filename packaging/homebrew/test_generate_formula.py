@@ -34,7 +34,9 @@ class HomebrewFormulaTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             body = out.read_text(encoding="utf-8")
             self.assertIn('class Reflect < Formula', body)
-            self.assertIn('version "1.3.0"', body)
+            # brew audit --strict rejects an explicit version when the URL
+            # already carries it, so the template must not emit one.
+            self.assertNotIn('version "1.3.0"', body)
             self.assertIn('reflect_1.3.0_darwin_arm64.tar.gz', body)
             self.assertIn('a' * 64, body)
             self.assertIn('d' * 64, body)

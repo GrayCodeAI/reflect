@@ -20,6 +20,10 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
 fi
 
 allow=scripts/deadcode-allow.txt
+if [ ! -f "$allow" ]; then
+	echo "::error::${allow} is missing; restore it (an empty allowlist is a comment-only file). Refusing to pass silently."
+	exit 1
+fi
 violations=$(printf '%s\n' "$out" | awk -v allow="$allow" '
 	BEGIN { while ((getline line < allow) > 0) if (line !~ /^(#|$)/) ok[line] = 1 }
 	NF {

@@ -1,0 +1,6 @@
+# Allowlist for scripts/check-deadcode.sh: unreachable functions that public
+# API still needs (e.g. exported constructors kept for embedders). Entries are
+# "path/file.go Name" as reported by deadcode -test ./... .
+#
+# This file is required: check-deadcode.sh fails if it is missing, so an
+# empty allowlist must be represented by this file existing with only comments.
