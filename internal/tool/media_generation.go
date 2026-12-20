@@ -215,28 +215,28 @@ func persistMediaResult(ctx context.Context, dest string, r MediaResult, index i
 	if err := os.WriteFile(path, r.Data, 0o644); err != nil { // #nosec G306 -- generated media is intentionally world-readable
 		return MediaAsset{}, fmt.Errorf("write media: %w", err)
 	}
-		return MediaAsset{
-			Path: path,
-			Kind: "image",
-			MIME: r.MIME,
-			URL:  r.URL,
-		}, nil
-	}
+	return MediaAsset{
+		Path: path,
+		Kind: "image",
+		MIME: r.MIME,
+		URL:  r.URL,
+	}, nil
+}
 
-	// extensionForMIME maps an image MIME type to a file extension.
-	func extensionForMIME(mime string) string {
-		switch strings.ToLower(mime) {
-		case "image/png", "image/png; charset=utf-8":
-			return ".png"
-		case "image/jpeg", "image/jpg":
-			return ".jpg"
-		case "image/webp":
-			return ".webp"
-		case "image/gif":
-			return ".gif"
-		}
+// extensionForMIME maps an image MIME type to a file extension.
+func extensionForMIME(mime string) string {
+	switch strings.ToLower(mime) {
+	case "image/png", "image/png; charset=utf-8":
 		return ".png"
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	case "image/gif":
+		return ".gif"
 	}
+	return ".png"
+}
 
 // downloadMedia fetches a provider-hosted media URL. Only http(s) is allowed.
 func downloadMedia(ctx context.Context, rawURL string) ([]byte, error) {

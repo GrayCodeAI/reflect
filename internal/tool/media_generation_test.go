@@ -57,7 +57,7 @@ func TestGenerateMediaImageSavesLocally(t *testing.T) {
 
 func TestGenerateMediaNoEngine(t *testing.T) {
 	SetMediaEngine(nil)
-	if 	_, err := (GenerateMediaTool{}).Execute(context.Background(),
+	if _, err := (GenerateMediaTool{}).Execute(context.Background(),
 		json.RawMessage(`{"prompt":"x"}`)); err == nil {
 		t.Fatal("expected error when no engine installed")
 	}

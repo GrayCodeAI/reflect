@@ -144,7 +144,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-
 // formatters/svg/font_liberation_mono.go
 
 Digitized data copyright (c) 2010 Google Corporation
@@ -3975,9 +3974,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 Code in this repository contains or may contain
 
-	- copied original code from
-	- code based on original code from
-	- code inspired by original code in
+    - copied original code from
+    - code based on original code from
+    - code inspired by original code in
 
     "The Go Programming Language" project at https://go.googlesource.com/go/.
 
@@ -4374,7 +4373,6 @@ Mozilla Public License, version 2.0
       otherwise, or (b) ownership of more than fifty percent (50%) of the
       outstanding shares or beneficial ownership of such entity.
 
-
 2. License Grants and Conditions
 
 2.1. Grants
@@ -4443,7 +4441,6 @@ Mozilla Public License, version 2.0
 
      Sections 3.1, 3.2, 3.3, and 3.4 are conditions of the licenses granted in
      Section 2.1.
-
 
 3. Responsibilities
 
@@ -4593,7 +4590,6 @@ Mozilla Public License, version 2.0
    the language of a contract shall be construed against the drafter shall not
    be used to construe this License against a Contributor.
 
-
 10. Versions of the License
 
 10.1. New Versions
@@ -4646,4 +4642,3 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
       With Secondary Licenses", as defined by
       the Mozilla Public License, v. 2.0.
 ```
-

@@ -56,4 +56,3 @@ func CodeMatchBackendStatus() BackendStatus {
 func mediaBackendNotConfigured() error {
 	return fmt.Errorf("backend not configured: no media engine installed — %s", mediaBackendMissing)
 }
-
