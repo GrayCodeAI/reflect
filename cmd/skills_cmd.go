@@ -14,9 +14,10 @@ import (
 )
 
 var skillsCmd = &cobra.Command{
-	Use:   "skills [command]",
-	Short: "Manage skills (list, search, install, remove, audit, info, trending, quarantine)",
-	Long:  "Non-interactive skill management for CI/CD pipelines and scripts.",
+	Use:     "skills [command]",
+	Aliases: []string{"skill"},
+	Short:   "Manage skills (list, search, install, remove, audit, info, trending, quarantine)",
+	Long:    "Non-interactive skill management for CI/CD pipelines and scripts.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// Default: list local skills.
 		out, err := (tool.SkillTool{}).Execute(context.Background(), nil)
