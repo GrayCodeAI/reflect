@@ -101,7 +101,9 @@ Reference:
   bash          Run bash (all arguments go to bash)
   commit        Generate a commit message and commit staged changes
   completion    Generate shell completion script
+  completions   Print a shell completion script
   compress      Compress text files to a token budget (deterministic, offline)
+  debug         Collect a debug report bundle or memory stats
   extensions    Manage extensions and their recorded consent
   factory       Inspect the local ticket-to-review software factory
   feedback      Submit feedback about reflect
@@ -117,11 +119,13 @@ Reference:
   ps            List and control daemon and background sessions
   quota         Inspect persisted per-project/agent usage quotas
   read          Show what the read tool returns for a path
+  render        Render a session transcript as text
   render-system Print the system prompt a fresh session in this directory sends
   research      Autonomous research loop (Karpathy autoresearch pattern)
   secrets       Manage encrypted named secrets (values via stdin only)
   session       Pack, unpack, or import sessions
   sh            Run sh (all arguments go to sh)
+  shell         Interactive shell console (runs commands via the Bash tool)
   spot          Rank the lines of a file or piped text by importance (or by --query relevance)
   ssh           Manage SSH host configurations
   token         Show masked credential status for a provider (never the raw key)
