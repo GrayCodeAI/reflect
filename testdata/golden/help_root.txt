@@ -29,87 +29,110 @@ Examples:
   reflect path
 
 Core:
-  acp         Run reflect as an Agent Client Protocol (ACP) server
-  agent       Manage custom agent personas
-  attach      Attach to a running background session
-  bg          Run a session in the background
-  daemon      Manage the reflect background server
-  exec        Execute a single command non-interactively
-  init        Interactive onboarding wizard for first-time setup
-  mission     Run a multi-agent mission (parallel feature execution)
-  setup       Run first-time setup again
-  web         Chat with Reflect in a local browser
+  acp           Run reflect as an Agent Client Protocol (ACP) server
+  agent         Manage custom agent personas
+  attach        Attach to a running background session
+  bg            Run a session in the background
+  daemon        Manage the reflect background server
+  exec          Execute a single command non-interactively
+  init          Interactive onboarding wizard for first-time setup
+  mission       Run a multi-agent mission (parallel feature execution)
+  setup         Run first-time setup again
+  web           Chat with Reflect in a local browser
 
 Workflow:
-  checkpoint  Save and restore named session checkpoints
-  eval        Evaluate model performance on coding benchmarks
-  harness     Audit workspace AI agent harness, work loop dimensions, and generation reports
-  issue       Draft or publish a GitHub issue (fx issue parity)
-  plan        Create and manage structured development plans
-  pr          AI-powered pull request workflow
-  recover     Scan for interrupted sessions and resume
-  resume      Restore a named session checkpoint and resume it
-  review      Continuous AI code review on commits
-  spec        Manage spec-driven development workflows and fresh-context task loops
-  verify      Run local self-verification (security log, governance policy)
-  work        Build from a plain request or an existing Resolve ticket
-  workspace   Manage coordinated multi-repo Reflect workspaces (.reflect/workspace.json)
+  checkpoint    Save and restore named session checkpoints
+  eval          Evaluate model performance on coding benchmarks
+  harness       Audit workspace AI agent harness, work loop dimensions, and generation reports
+  issue         Draft or publish a GitHub issue (fx issue parity)
+  plan          Create and manage structured development plans
+  pr            AI-powered pull request workflow
+  recover       Scan for interrupted sessions and resume
+  resume        Restore a named session checkpoint and resume it
+  review        Continuous AI code review on commits
+  spec          Manage spec-driven development workflows and fresh-context task loops
+  verify        Run local self-verification (security log, governance policy)
+  work          Build from a plain request or an existing Resolve ticket
+  workspace     Manage coordinated multi-repo Reflect workspaces (.reflect/workspace.json)
 
 Context & memory:
-  context     Export project context as a single document for use in any LLM
-  fingerprint Generate a repository fingerprint (languages, deps, git info)
-  learn       Manage lessons learned across sessions
-  search      Search across saved sessions
-  sessions    List saved sessions
-  share       Share a session (hosted URL or local deeplink)
-  snapshot    Manage file snapshots (undo any change)
-  taste       Manage taste profile (learned coding style preferences)
+  context       Export project context as a single document for use in any LLM
+  fingerprint   Generate a repository fingerprint (languages, deps, git info)
+  learn         Manage lessons learned across sessions
+  search        Search across saved sessions
+  sessions      List saved sessions
+  share         Share a session (hosted URL or local deeplink)
+  snapshot      Manage file snapshots (undo any change)
+  taste         Manage taste profile (learned coding style preferences)
 
 Configure:
-  cloud       Manage optional GrayCode Cloud synchronization
-  config      Show or update settings
-  credentials Manage secure API key storage (macOS Keychain / Linux secret service)
-  features    List and manage feature flags
-  governance  Inspect and validate the governance policy ceiling
-  mcp         Show MCP configuration; run or register reflect as an MCP server
-  models      Deployment-aware model catalog (via relay)
-  permissions List and manage exact permission rules
-  plugin      Manage plugins
-  rules       Detect, import, and export AI coding rules between tool formats
-  skills      Manage skills (list, search, install, remove, audit, info, trending, quarantine)
-  tools       List tools supplied by the selected harness
-  toolset     List or resolve composable tool groups
-  trust       Manage folder trust for project automation
+  cloud         Manage optional GrayCode Cloud synchronization
+  config        Show or update settings
+  credentials   Manage secure API key storage (macOS Keychain / Linux secret service)
+  features      List and manage feature flags
+  governance    Inspect and validate the governance policy ceiling
+  mcp           Show MCP configuration; run or register reflect as an MCP server
+  models        Deployment-aware model catalog (via relay)
+  permissions   List and manage exact permission rules
+  plugin        Manage plugins
+  rules         Detect, import, and export AI coding rules between tool formats
+  skills        Manage skills (list, search, install, remove, audit, info, trending, quarantine)
+  tools         List tools supplied by the selected harness
+  toolset       List or resolve composable tool groups
+  trust         Manage folder trust for project automation
 
 Diagnose:
-  audit       Analyze past sessions for wasteful patterns
-  bug-report  Print a redacted diagnostic report for bug reports
-  cost        [Experimental] Analyze and optimize LLM API spend
-  doctor      Run local diagnostics
-  ecosystem   Show relay and token-pipeline integration status
-  path        Developer path readiness (setup, security, ecosystem)
-  preflight   Check local readiness; use --live to verify the selected provider
-  securitylog Inspect the tamper-evident security event log
-  stats       Show usage statistics and cost analytics
-  status      Show a redacted runtime status snapshot
-  usage       Show local LLM token usage and spend (fx usage parity)
+  audit         Analyze past sessions for wasteful patterns
+  bug-report    Print a redacted diagnostic report for bug reports
+  cost          [Experimental] Analyze and optimize LLM API spend
+  doctor        Run local diagnostics
+  ecosystem     Show relay and token-pipeline integration status
+  path          Developer path readiness (setup, security, ecosystem)
+  preflight     Check local readiness; use --live to verify the selected provider
+  securitylog   Inspect the tamper-evident security event log
+  stats         Show usage statistics and cost analytics
+  status        Show a redacted runtime status snapshot
+  usage         Show local LLM token usage and spend (fx usage parity)
 
 Reference:
-  completion  Generate shell completion script
-  extensions  Manage extensions and their recorded consent
-  factory     Inspect the local ticket-to-review software factory
-  feedback    Submit feedback about reflect
-  graph       Export a portable execution graph
-  history     Search and browse command history
-  lifeboat    Inspect or remove saved lifeboats captured before compaction
-  manpage     Generate man page in roff format
-  quota       Inspect persisted per-project/agent usage quotas
-  research    Autonomous research loop (Karpathy autoresearch pattern)
-  update      Check for reflect updates
-  version     Print reflect version
+  agents        Manage bundled task agents (alias of agent)
+  anonymize     Write a shareable, anonymized copy of a session (secrets and paths redacted)
+  auth          Show credential status for providers (values are never printed)
+  bash          Run bash (all arguments go to bash)
+  commit        Generate a commit message and commit staged changes
+  completion    Generate shell completion script
+  compress      Compress text files to a token budget (deterministic, offline)
+  extensions    Manage extensions and their recorded consent
+  factory       Inspect the local ticket-to-review software factory
+  feedback      Submit feedback about reflect
+  gc            Run storage garbage collection (compress old sessions, remove stale artifacts)
+  graph         Export a portable execution graph
+  grep          Search for a regex pattern in text files
+  history       Search and browse command history
+  install       Install a plugin from a local directory or GitHub repo
+  lifeboat      Inspect or remove saved lifeboats captured before compaction
+  login         Store a provider API key (read from stdin)
+  manpage       Generate man page in roff format
+  mv            Move a directory and relocate its saved session history
+  ps            List and control daemon and background sessions
+  quota         Inspect persisted per-project/agent usage quotas
+  read          Show what the read tool returns for a path
+  render-system Print the system prompt a fresh session in this directory sends
+  research      Autonomous research loop (Karpathy autoresearch pattern)
+  secrets       Manage encrypted named secrets (values via stdin only)
+  session       Pack, unpack, or import sessions
+  sh            Run sh (all arguments go to sh)
+  spot          Rank the lines of a file or piped text by importance (or by --query relevance)
+  ssh           Manage SSH host configurations
+  token         Show masked credential status for a provider (never the raw key)
+  toks          Count tokens for a file or text in every offline BPE encoding
+  update        Check for reflect updates
+  version       Print reflect version
+  worktree      List, add, or clear git worktrees
+  zsh           Run zsh (all arguments go to zsh)
 
 Additional Commands:
-  help        Help about any command
+  help          Help about any command
 
 Flags:
       --add-dir stringArray                additional directories to include in session context
