@@ -1021,8 +1021,11 @@ func (s *Session) Close() {
 }
 
 func (s *Session) AddUser(content string) {
-	if s.lifecycleHook != nil {
-		s.lifecycleHook("prompt")
+	s.mu.RLock()
+	hook := s.lifecycleHook
+	s.mu.RUnlock()
+	if hook != nil {
+		hook("prompt")
 	}
 	if s.repeatGuard != nil {
 		s.repeatGuard.Reset()

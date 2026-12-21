@@ -88,7 +88,6 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	})
 	defer stop()
 
-	var wg sync.WaitGroup
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 1024*1024), 8*1024*1024)
 	for scanner.Scan() {
@@ -119,7 +118,6 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	if err := scanner.Err(); err != nil && ctx.Err() == nil {
 		return err
 	}
-	wg.Wait()
 	return nil
 }
 

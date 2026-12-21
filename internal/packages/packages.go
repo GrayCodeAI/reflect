@@ -60,11 +60,15 @@ func Install(ctx context.Context, spec string) (InstalledPackage, error) {
 	if strings.TrimSpace(spec) == "" {
 		return InstalledPackage{}, errors.New("package spec is required")
 	}
-	dest, err := resolveSource(ctx, spec)
+	dest, ownsDest, err := resolveSource(ctx, spec)
 	if err != nil {
 		return InstalledPackage{}, err
 	}
-	defer func() { _ = os.RemoveAll(dest) }()
+	// Only temp dirs created by resolveSource (git/npm) are ours to clean
+	// up. A local source path belongs to the user and must survive.
+	if ownsDest {
+		defer func() { _ = os.RemoveAll(dest) }()
+	}
 	manifestPath := filepath.Join(dest, "package.json")
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {
@@ -122,44 +126,47 @@ func validateManifest(m Manifest) error {
 	return nil
 }
 
-func resolveSource(ctx context.Context, spec string) (string, error) {
-	// Local path.
+// resolveSource returns the directory holding package.json. The second
+// return value reports whether the directory is a temp dir this call
+// created and the caller may remove; local paths return false.
+func resolveSource(ctx context.Context, spec string) (string, bool, error) {
+	// Local path: the caller owns it; do not remove on cleanup.
 	if info, err := os.Stat(spec); err == nil && info.IsDir() {
-		return spec, nil
+		return spec, false, nil
 	}
 	// Git URL: clone into a temp dir.
 	if strings.HasPrefix(spec, "http://") || strings.HasPrefix(spec, "https://") || strings.HasPrefix(spec, "git@") {
 		dir, err := os.MkdirTemp("", "reflect-pkg-*")
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		c := exec.CommandContext(ctx, "git", "clone", "--depth", "1", spec, dir) // #nosec G204 -- spec is a user-supplied URL, cloned into a fresh temp dir
 		if out, err := c.CombinedOutput(); err != nil {
 			_ = os.RemoveAll(dir)
-			return "", fmt.Errorf("git clone %q failed: %w: %s", spec, err, strings.TrimSpace(string(out)))
+			return "", false, fmt.Errorf("git clone %q failed: %w: %s", spec, err, strings.TrimSpace(string(out)))
 		}
-		return dir, nil
+		return dir, true, nil
 	}
 	// npm specifier: pack then extract the tarball.
 	dir, err := os.MkdirTemp("", "reflect-pkg-*")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	packDir := filepath.Join(dir, "pack")
 	if err := os.MkdirAll(packDir, 0o755); err != nil {
 		_ = os.RemoveAll(dir)
-		return "", err
+		return "", false, err
 	}
 	c := exec.CommandContext(ctx, "npm", "pack", "--pack-destination", packDir, spec) // #nosec G204 -- spec is a user-supplied npm specifier
 	c.Env = append(os.Environ(), "npm_config_cache="+filepath.Join(dir, ".npm-cache"))
 	if out, err := c.CombinedOutput(); err != nil {
 		_ = os.RemoveAll(dir)
-		return "", fmt.Errorf("npm pack %q failed: %w: %s", spec, err, strings.TrimSpace(string(out)))
+		return "", false, fmt.Errorf("npm pack %q failed: %w: %s", spec, err, strings.TrimSpace(string(out)))
 	}
 	entries, err := os.ReadDir(packDir)
 	if err != nil {
 		_ = os.RemoveAll(dir)
-		return "", err
+		return "", false, err
 	}
 	var tgz string
 	for _, e := range entries {
@@ -169,18 +176,18 @@ func resolveSource(ctx context.Context, spec string) (string, error) {
 	}
 	if tgz == "" {
 		_ = os.RemoveAll(dir)
-		return "", fmt.Errorf("npm pack %q produced no tarball", spec)
+		return "", false, fmt.Errorf("npm pack %q produced no tarball", spec)
 	}
 	extractDir := filepath.Join(dir, "extract")
 	if err := extractTarGz(tgz, extractDir); err != nil {
 		_ = os.RemoveAll(dir)
-		return "", err
+		return "", false, err
 	}
 	// npm tarballs nest under package/.
 	if info, err := os.Stat(filepath.Join(extractDir, "package")); err == nil && info.IsDir() {
-		return filepath.Join(extractDir, "package"), nil
+		return filepath.Join(extractDir, "package"), true, nil
 	}
-	return extractDir, nil
+	return extractDir, true, nil
 }
 
 func extractTarGz(path, dest string) error {

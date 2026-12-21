@@ -30,7 +30,6 @@ import (
 	reflectmodel "github.com/GrayCodeAI/reflect/internal/provider/routing"
 	"github.com/GrayCodeAI/reflect/internal/snapshot"
 	"github.com/GrayCodeAI/reflect/internal/tool"
-	"github.com/GrayCodeAI/reflect/internal/trust"
 )
 
 func buildSystemPrompt() (string, error) {
@@ -355,14 +354,10 @@ func loadExtensionRuntime(cwd string) *extruntime.Runtime {
 			cwd = wd
 		}
 	}
-	if err := trust.AllowLoadPath(cwd); err != nil {
-		return nil
-	}
 	r := extruntime.New()
-	if err := r.LoadAll(cwd); err != nil {
-		return nil
-	}
-	if len(r.Manifests()) == 0 {
+	// LoadAll loads global extensions unconditionally and project
+	// extensions only when the workspace is trusted.
+	if err := r.LoadAll(cwd); err != nil || len(r.Manifests()) == 0 {
 		return nil
 	}
 	return r

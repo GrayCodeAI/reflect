@@ -139,3 +139,22 @@ func TestSanitizeName(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallPreservesLocalSource(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("REFLECT_CONFIG_DIR", cfg)
+	src := makePkg(t, map[string]string{
+		"package.json": `{"name":"keepme","version":"2.0.0"}`,
+		"payload.txt":  "do not delete",
+	})
+	p, err := Install(context.Background(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(src, "package.json")); err != nil {
+		t.Fatalf("local source was deleted by Install: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(p.Dir, "payload.txt")); err != nil {
+		t.Fatalf("installed payload missing: %v", err)
+	}
+}

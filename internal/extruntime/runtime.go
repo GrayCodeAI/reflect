@@ -39,6 +39,7 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/tool"
+	"github.com/GrayCodeAI/reflect/internal/trust"
 )
 
 // ToolDef describes a tool an extension contributes. The handler is a
@@ -81,17 +82,31 @@ func ProjectDir(cwd string) string {
 	return filepath.Join(cwd, ".reflect", "extensions")
 }
 
-// LoadAll loads global and project extensions. Project extensions that
-// fail the trust gate are skipped (trust is checked by the caller via
-// trust.AllowLoadPath; this loader takes already-trusted dirs).
+// LoadAll loads global extensions and, only when the workspace is trusted
+// (trust.AllowLoadPath passes), project extensions. Global extensions are
+// always loaded: they live under the user's own config dir. Project
+// extensions come from a potentially untrusted checkout, so they are
+// gated. Errors loading either root abort the load — the caller decides
+// whether a broken extension set blocks startup.
 func LoadAll(cwd string) ([]Manifest, error) {
-	var out []Manifest
-	for _, root := range []string{Dir(), ProjectDir(cwd)} {
-		loaded, err := loadFrom(root)
-		if err != nil {
-			return nil, err
+	loaded, err := loadFrom(Dir())
+	if err != nil {
+		return nil, err
+	}
+	out := loaded
+	if cwd == "" {
+		if wd, err := os.Getwd(); err == nil {
+			cwd = wd
 		}
-		out = append(out, loaded...)
+	}
+	if cwd != "" {
+		if err := trust.AllowLoadPath(cwd); err == nil {
+			project, err := loadFrom(ProjectDir(cwd))
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, project...)
+		}
 	}
 	return out, nil
 }
