@@ -43,6 +43,23 @@ func buildThemeChoices() []ThemeChoice {
 			IsDark: e.IsDark,
 		})
 	}
+	// Custom themes (from ~/.reflect/themes and the project dir) appear
+	// after built-ins, marked as custom so they are distinguishable.
+	for _, ct := range internaltheme.CustomThemes() {
+		kind := "dark"
+		if !ct.IsDark {
+			kind = "light"
+		}
+		label := ct.Label
+		if label == "" {
+			label = ct.Name
+		}
+		out = append(out, ThemeChoice{
+			Name:   ct.Name,
+			Desc:   fmt.Sprintf("%s (%s, custom)", label, kind),
+			IsDark: ct.IsDark,
+		})
+	}
 	// Add "auto" at the end — follows OS appearance (system dark/light preference)
 	out = append(out, ThemeChoice{Name: "auto", Desc: "Follow system appearance (auto dark/light)", IsDark: detectAutoIsDark()})
 	return out
@@ -78,14 +95,16 @@ func NewThemePicker() *ThemePicker {
 
 // Open opens the picker, pre-selecting the given theme name (defaults to 0).
 func (tp *ThemePicker) Open() {
-	tp.ensureEntries()
+	// Rebuild entries so custom themes registered after construction
+	// (e.g. loaded from disk at startup or a package install) appear.
+	tp.entries = buildThemeChoices()
 	tp.open = true
 	tp.sel = 0
 }
 
 // OpenWithCurrent opens the picker pre-selecting the currently active theme.
 func (tp *ThemePicker) OpenWithCurrent(current string) {
-	tp.ensureEntries()
+	tp.entries = buildThemeChoices()
 	tp.open = true
 	tp.sel = 0
 	for i, e := range tp.entries {

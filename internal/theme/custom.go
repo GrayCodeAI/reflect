@@ -177,6 +177,18 @@ func LookupCustomTheme(name string) (CustomTheme, bool) {
 	return ct, ok
 }
 
+// CustomThemes returns all registered custom themes in name order.
+func CustomThemes() []CustomTheme {
+	customMu.RLock()
+	defer customMu.RUnlock()
+	out := make([]CustomTheme, 0, len(customThemes))
+	for _, ct := range customThemes {
+		out = append(out, ct)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
 // CustomThemeNames returns custom theme names in sorted order.
 func CustomThemeNames() []string {
 	customMu.RLock()

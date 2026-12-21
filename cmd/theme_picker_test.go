@@ -3,6 +3,8 @@ package cmd
 import (
 	"strings"
 	"testing"
+
+	internaltheme "github.com/GrayCodeAI/reflect/internal/theme"
 )
 
 func TestBuildThemeChoicesUsesRegistryOrderAndAutoEntry(t *testing.T) {
@@ -37,5 +39,33 @@ func TestThemePickerZeroValueIsUsable(t *testing.T) {
 	}
 	if view := picker.View(); view.Content == "" {
 		t.Fatal("zero-value theme picker rendered empty content")
+	}
+}
+
+func TestThemePickerIncludesCustomThemes(t *testing.T) {
+	if err := internaltheme.RegisterCustomTheme(internaltheme.CustomTheme{
+		Name:    "ocean-picker-test",
+		Label:   "Ocean Picker Test",
+		IsDark:  true,
+		Palette: internaltheme.Palette{Accent: "#ff8800"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	picker := NewThemePicker()
+	picker.OpenWithCurrent("ocean-picker-test")
+	if picker.Selected() == nil || picker.Selected().Name != "ocean-picker-test" {
+		t.Fatalf("picker did not pre-select custom theme: %+v", picker.Selected())
+	}
+	found := false
+	for _, c := range buildThemeChoices() {
+		if c.Name == "ocean-picker-test" && strings.Contains(c.Desc, "custom") {
+			found = true
+		}
+		if c.Name == "auto" && c != buildThemeChoices()[len(buildThemeChoices())-1] {
+			t.Fatal("auto must remain last")
+		}
+	}
+	if !found {
+		t.Fatal("custom theme missing from picker choices")
 	}
 }
