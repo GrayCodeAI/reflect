@@ -91,6 +91,13 @@ func parseSkillFrontMatter(raw string) (Skill, bool) {
 			case "model_invocable", "model-invocable":
 				b := strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
 				modelInvocable = &b
+			case "disable-model-invocation", "disable_model_invocation":
+				// Agent Skills spec: hide the skill from automatic (model) selection;
+				// still loadable via an explicit /skill:<name> command.
+				if strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes") {
+					f := false
+					modelInvocable = &f
+				}
 			case "user_invocable", "user-invocable":
 				b := strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
 				userInvocable = &b

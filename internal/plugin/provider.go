@@ -232,6 +232,30 @@ func SkillRoots(cwd string) []string {
 			filepath.Join(cwd, ".zero", "skills"),
 			filepath.Join(cwd, "skills"),
 		)
+		// Agent Skills spec discovery: project .agents/skills directories
+		// are found by walking from the working directory through its
+		// ancestors, stopping at the repository root (or the filesystem
+		// root when there is no .git). The cwd entry above is kept first;
+		// ancestors follow, nearest first. Deduplicated.
+		seen := map[string]bool{}
+		for _, r := range roots {
+			seen[r] = true
+		}
+		for dir := filepath.Dir(cwd); ; dir = filepath.Dir(dir) {
+			ancestor := filepath.Join(dir, ".agents", "skills")
+			if !seen[ancestor] {
+				seen[ancestor] = true
+				roots = append(roots, ancestor)
+			}
+			// Stop at the repo root (inclusive) or the filesystem root.
+			if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+				break
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+		}
 	}
 	roots = append(roots, filepath.Join(storage.StateDir(), "skills"))
 	if home, err := os.UserHomeDir(); err == nil {
