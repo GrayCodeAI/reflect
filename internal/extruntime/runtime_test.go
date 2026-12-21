@@ -131,3 +131,22 @@ func TestPreHookDeniesAndPostHookRewrites(t *testing.T) {
 		t.Fatalf("post hook did not rewrite: %q", res2.Output)
 	}
 }
+
+func TestNotifyRunsLifecycleHooks(t *testing.T) {
+	root := t.TempDir()
+	hook := filepath.Join(root, "hook.sh")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\necho \"$1\" >> "+filepath.Join(root, "events.log")+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := New()
+	r.manifests = []Manifest{{Name: "lc", Dir: root, LifecycleHooks: []string{"hook.sh"}}}
+	r.Notify(context.Background(), "session_start")
+	r.Notify(context.Background(), "session_end")
+	data, err := os.ReadFile(filepath.Join(root, "events.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "session_start\nsession_end\n" {
+		t.Fatalf("events = %q", string(data))
+	}
+}
