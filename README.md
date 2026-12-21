@@ -631,7 +631,7 @@ make cover                    # Generate coverage report
 
 ### Harness profiles
 
-Run `reflect plugin tree` to see the services, tools and commands available in a session. Try `reflect --profile offline exec --ephemeral "Inspect this session"` for a credential-free diagnostic. A named profile can select an installed model or prompt, replace the turn loop and journal, and disable individual tools or commands. [Configure profiles and build a plugin](docs/user-guide/09-plugins.md#harness-profiles).
+Run `reflect plugin tree` to see the services, tools and commands available in a session. Try `reflect --profile offline exec --ephemeral "Inspect this session"` for a credential-free diagnostic. A named profile can select an installed model or prompt, replace the turn loop and journal, and disable individual tools or commands. [Configure profiles and build a plugin](docs/user-guide/09-plugins.md#harness-profiles). In-process extensions, packages, and prompt templates: [Extensions](docs/user-guide/43-extensions.md), [Packages & templates](docs/user-guide/44-packages-and-templates.md), and [RPC mode](docs/user-guide/45-rpc-mode.md).
 
 Embed Reflect through its [Go, Python and TypeScript SDKs](./sdk/README.md). The [native port comparison](./docs/architecture/deepseek-native-port.md) lists available entry points, tested behavior and outstanding DeepSeek Harness features.
 
