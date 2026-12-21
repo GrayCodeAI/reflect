@@ -205,3 +205,30 @@ func TestProjectMessagesSurfaceReplaceMidSurface(t *testing.T) {
 		t.Fatalf("interior replacement out of order: %+v", got)
 	}
 }
+
+func TestProjectMessagesRoundTripFromLog(t *testing.T) {
+	l := New(nil)
+	l.Append(SessionMeta, Meta{ID: "roundtrip", FormatVersion: 1})
+	l.Append(UserMessage, Message{Content: "first"})
+	l.Append(AssistantMsg, Message{Content: "answer one"})
+	l.Append(ToolCall, ToolCallPayload{Name: "Read"})
+	l.Append(ToolResult, map[string]any{"output": "data"})
+	l.Append(UserMessage, Message{Content: "second"})
+	l.Append(AssistantMsg, Message{Content: "answer two"})
+	got := ProjectMessages(l.Snapshot())
+	if len(got) != 4 {
+		t.Fatalf("projected %d messages, want 4: %+v", len(got), got)
+	}
+	want := []string{"first", "answer one", "second", "answer two"}
+	for i, w := range want {
+		if got[i].Content != w {
+			t.Fatalf("message %d = %q, want %q (full: %+v)", i, got[i].Content, w, got)
+		}
+	}
+}
+
+func TestProjectMessagesEmptyLog(t *testing.T) {
+	if got := ProjectMessages(New(nil).Snapshot()); len(got) != 0 {
+		t.Fatalf("empty log projected %d messages, want 0", len(got))
+	}
+}

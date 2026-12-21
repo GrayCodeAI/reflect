@@ -204,3 +204,41 @@ func TestRunCodeRequiresCommandEntryPoint(t *testing.T) {
 		t.Fatalf("module without command entry point returned %v", err)
 	}
 }
+
+func TestRunCodeEnforcesMaxCallsAcrossNestedDispatch(t *testing.T) {
+	// Two nested calls, MaxCalls=1: the second must abort without dispatch.
+	calls := 0
+	p := RunCodeTool{Tools: []string{"Read"}, MaxCalls: 1, Call: func(context.Context, string, map[string]any) (string, bool) {
+		calls++
+		return "first", false
+	}}
+	// invokeStep twice: guest reads stdin twice, calling call() twice.
+	req := map[string]any{"name": "Read", "arguments": map[string]any{}}
+	_, err := p.Execute(t.Context(), programInput(t, invokeGuest(invokeStep+invokeStep), req))
+	if err == nil || !strings.Contains(err.Error(), "nested tool call limit") {
+		t.Fatalf("expected nested call limit error, got %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("calls = %d, want exactly 1 (second call must abort before dispatch)", calls)
+	}
+}
+
+func TestRunCodeRejectsOversizedOutput(t *testing.T) {
+	p := RunCodeTool{Tools: []string{"Read"}, MaxCalls: 1, Call: func(context.Context, string, map[string]any) (string, bool) {
+		return strings.Repeat("x", 1<<20+1), false // >1 MiB nested result
+	}}
+	req := map[string]any{"name": "Read", "arguments": map[string]any{}}
+	_, err := p.Execute(t.Context(), programInput(t, invokeGuest(invokeStep), req))
+	if err == nil || !strings.Contains(err.Error(), "nested tool result") {
+		t.Fatalf("expected oversized nested result error, got %v", err)
+	}
+}
+
+func TestRunCodeRequiresDispatcherAndMaxCalls(t *testing.T) {
+	if _, err := (RunCodeTool{Tools: []string{"Read"}, MaxCalls: 1}).Execute(t.Context(), programInput(t, invokeGuest(invokeStep), map[string]any{})); err == nil {
+		t.Fatal("expected error when Call is nil")
+	}
+	if _, err := (RunCodeTool{Tools: []string{"Read"}, MaxCalls: 0, Call: func(context.Context, string, map[string]any) (string, bool) { return "", false }}).Execute(t.Context(), programInput(t, invokeGuest(invokeStep), map[string]any{})); err == nil {
+		t.Fatal("expected error when MaxCalls < 1")
+	}
+}
