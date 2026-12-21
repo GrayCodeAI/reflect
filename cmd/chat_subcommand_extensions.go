@@ -26,7 +26,7 @@ func (c *extensionsSubcommand) Description() string {
 }
 
 func (c *extensionsSubcommand) Usage() string {
-	return "/extensions [list|install|remove|load]"
+	return "/extensions [list|load|install|remove|run <name> [args...]]"
 }
 
 func (c *extensionsSubcommand) Handle(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
@@ -36,6 +36,12 @@ func (c *extensionsSubcommand) Handle(m *chatModel, args []string, text string) 
 	switch args[0] {
 	case "load":
 		return m.extensionsLoad(), nil
+	case "run":
+		if len(args) < 2 {
+			m.messages = append(m.messages, displayMsg{role: "error", content: "Usage: /extensions run <name> [args...]"})
+			return m, nil
+		}
+		return m.extensionsRun(args[1], args[2:]), nil
 	case "install":
 		if len(args) < 2 {
 			m.messages = append(m.messages, displayMsg{role: "error", content: "Usage: /extensions install <path|git-url|npm-spec>"})
@@ -49,7 +55,7 @@ func (c *extensionsSubcommand) Handle(m *chatModel, args []string, text string) 
 		}
 		return m.extensionsRemove(args[1]), nil
 	}
-	m.messages = append(m.messages, displayMsg{role: "error", content: "Usage: /extensions [list|install|remove|load]"})
+	m.messages = append(m.messages, displayMsg{role: "error", content: "Usage: /extensions [list|load|install|remove|run <name> [args...]]"})
 	return m, nil
 }
 
@@ -130,5 +136,27 @@ func (m *chatModel) extensionsRemove(name string) *chatModel {
 		return m
 	}
 	m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Removed %s (restart or /extensions load to refresh)", name)})
+	return m
+}
+
+func (m *chatModel) extensionsRun(name string, args []string) *chatModel {
+	cwd, _ := os.Getwd()
+	if err := trust.AllowLoadPath(cwd); err != nil {
+		m.messages = append(m.messages, displayMsg{role: "error", content: "extensions: project is not trusted — run `reflect trust add` first"})
+		return m
+	}
+	r := extruntime.New()
+	if err := r.LoadAll(cwd); err != nil {
+		m.messages = append(m.messages, displayMsg{role: "error", content: "extensions: " + err.Error()})
+		return m
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	out, err := r.ExecuteCommand(ctx, name, args)
+	if err != nil {
+		m.messages = append(m.messages, displayMsg{role: "error", content: "extensions run: " + err.Error()})
+		return m
+	}
+	m.messages = append(m.messages, displayMsg{role: "system", content: strings.TrimRight(out, "\n")})
 	return m
 }

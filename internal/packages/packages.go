@@ -18,10 +18,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/storage"
 )
+
+// maxExtractedFileBytes bounds a single file extracted from an npm tarball
+// so a malicious or corrupt archive cannot exhaust disk via decompression.
+const maxExtractedFileBytes = 256 << 20 // 256 MiB
 
 // Manifest declares what a package contains. Installed packages expose
 // their contents through the standard user directories, so discovery
@@ -61,7 +64,7 @@ func Install(ctx context.Context, spec string) (InstalledPackage, error) {
 	if err != nil {
 		return InstalledPackage{}, err
 	}
-	defer os.RemoveAll(dest)
+	defer func() { _ = os.RemoveAll(dest) }()
 	manifestPath := filepath.Join(dest, "package.json")
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {
@@ -130,7 +133,7 @@ func resolveSource(ctx context.Context, spec string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		c := exec.CommandContext(ctx, "git", "clone", "--depth", "1", spec, dir)
+		c := exec.CommandContext(ctx, "git", "clone", "--depth", "1", spec, dir) // #nosec G204 -- spec is a user-supplied URL, cloned into a fresh temp dir
 		if out, err := c.CombinedOutput(); err != nil {
 			_ = os.RemoveAll(dir)
 			return "", fmt.Errorf("git clone %q failed: %w: %s", spec, err, strings.TrimSpace(string(out)))
@@ -147,7 +150,7 @@ func resolveSource(ctx context.Context, spec string) (string, error) {
 		_ = os.RemoveAll(dir)
 		return "", err
 	}
-	c := exec.CommandContext(ctx, "npm", "pack", "--pack-destination", packDir, spec)
+	c := exec.CommandContext(ctx, "npm", "pack", "--pack-destination", packDir, spec) // #nosec G204 -- spec is a user-supplied npm specifier
 	c.Env = append(os.Environ(), "npm_config_cache="+filepath.Join(dir, ".npm-cache"))
 	if out, err := c.CombinedOutput(); err != nil {
 		_ = os.RemoveAll(dir)
@@ -220,7 +223,8 @@ func extractTarGz(path, dest string) error {
 			if err != nil {
 				return err
 			}
-			if _, err := io.Copy(out, tr); err != nil {
+			// Cap each extracted file to guard against decompression bombs.
+			if _, err := io.Copy(out, io.LimitReader(tr, maxExtractedFileBytes+1)); err != nil {
 				_ = out.Close()
 				return err
 			}
@@ -346,12 +350,4 @@ func (p InstalledPackage) Link() error {
 		}
 	}
 	return nil
-}
-
-// PackagesRoot is an alias kept for callers that prefer the longer name.
-func PackagesRoot() string { return Root() }
-
-// WithTimeout bounds a fetch operation.
-func WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, d)
 }

@@ -128,7 +128,6 @@ func loadFrom(root string) ([]Manifest, error) {
 type Runtime struct {
 	mu        sync.RWMutex
 	manifests []Manifest
-	disposers []func()
 }
 
 // New creates an empty runtime.
@@ -155,18 +154,6 @@ func (r *Runtime) Manifests() []Manifest {
 	return out
 }
 
-// Commands returns all extension commands, sorted by name.
-func (r *Runtime) Commands() []CommandDef {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	var out []CommandDef
-	for _, m := range r.manifests {
-		out = append(out, m.Commands...)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
-}
-
 // ExecuteCommand runs an extension command script.
 func (r *Runtime) ExecuteCommand(ctx context.Context, name string, args []string) (string, error) {
 	r.mu.RLock()
@@ -179,17 +166,6 @@ func (r *Runtime) ExecuteCommand(ctx context.Context, name string, args []string
 		}
 	}
 	return "", fmt.Errorf("unknown extension command %q", name)
-}
-
-// Tools returns tool definitions for every extension.
-func (r *Runtime) Tools() []ToolDef {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	var out []ToolDef
-	for _, m := range r.manifests {
-		out = append(out, m.Tools...)
-	}
-	return out
 }
 
 // RegisterTools registers every extension tool into reg, returning a disposer
@@ -235,20 +211,6 @@ func (r *Runtime) RegisterInterceptors(p *tool.Pipeline) func() {
 	}
 }
 
-// Notify fires a lifecycle event to all extension hook scripts. It is
-// best-effort: failures are ignored (lifecycle hooks are advisory).
-func (r *Runtime) Notify(ctx context.Context, event string) {
-	r.mu.RLock()
-	manifests := make([]Manifest, len(r.manifests))
-	copy(manifests, r.manifests)
-	r.mu.RUnlock()
-	for _, m := range manifests {
-		for _, hook := range m.PreHooks {
-			_ = runHook(ctx, m.Dir, hook, event)
-		}
-	}
-}
-
 func runScript(ctx context.Context, dir, script string, args []string) (string, error) {
 	path := filepath.Join(dir, script)
 	if !strings.HasPrefix(path, filepath.Clean(dir)+string(os.PathSeparator)) {
@@ -260,11 +222,6 @@ func runScript(ctx context.Context, dir, script string, args []string) (string, 
 		return string(out), fmt.Errorf("extension script %s failed: %w: %s", script, err, string(out))
 	}
 	return string(out), nil
-}
-
-func runHook(ctx context.Context, dir, hook, event string) error {
-	_, err := runScript(ctx, dir, hook, []string{event})
-	return err
 }
 
 // preHookInterceptor denies the call when the hook exits non-zero.

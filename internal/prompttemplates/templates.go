@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/GrayCodeAI/reflect/internal/storage"
@@ -131,9 +132,8 @@ func Expand(t Template, args []string) string {
 		case strings.HasPrefix(m, "$@"):
 			return strings.Join(args, " ")
 		default:
-			n := 0
-			fmt.Sscanf(m[1:], "%d", &n)
-			if n >= 1 && n <= len(args) {
+			n, err := strconv.Atoi(m[1:])
+			if err == nil && n >= 1 && n <= len(args) {
 				return args[n-1]
 			}
 			return ""
