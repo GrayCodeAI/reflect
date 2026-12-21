@@ -112,6 +112,9 @@ func (m *chatModel) extensionsLoad() *chatModel {
 		}
 		_ = r.RegisterInterceptors(m.session.Tools().Pipeline())
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	r.Notify(ctx, "session_start")
 	m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Loaded %d extension(s)", len(r.Manifests()))})
 	return m
 }

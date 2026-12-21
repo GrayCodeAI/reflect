@@ -187,18 +187,29 @@ func (r *Runtime) ExecuteCommand(ctx context.Context, name string, args []string
 	return "", fmt.Errorf("unknown extension command %q", name)
 }
 
-// RegisterTools registers every extension tool into reg, returning a disposer
-// that removes exactly the tools this call added.
-func (r *Runtime) RegisterTools(reg *tool.Registry) error {
+// ToolList returns the extension tools as tool.Tool values for candidate
+// registration. Manifests are re-read on each call, so the result always
+// reflects the current extension set.
+func (r *Runtime) ToolList() []tool.Tool {
 	r.mu.RLock()
 	manifests := make([]Manifest, len(r.manifests))
 	copy(manifests, r.manifests)
 	r.mu.RUnlock()
+	var out []tool.Tool
 	for _, m := range manifests {
 		for _, td := range m.Tools {
-			if err := reg.Register(NewScriptTool(m.Dir, td)); err != nil {
-				return err
-			}
+			out = append(out, NewScriptTool(m.Dir, td))
+		}
+	}
+	return out
+}
+
+// RegisterTools registers every extension tool into reg. Duplicate names
+// (including collisions with built-in tools) are skipped, not fatal.
+func (r *Runtime) RegisterTools(reg *tool.Registry) error {
+	for _, t := range r.ToolList() {
+		if err := reg.Register(t); err != nil {
+			continue // collision: built-in or earlier extension wins
 		}
 	}
 	return nil

@@ -13,9 +13,11 @@ import (
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	reflectenv "github.com/GrayCodeAI/reflect/internal/env"
 	"github.com/GrayCodeAI/reflect/internal/extensionconsent"
+	"github.com/GrayCodeAI/reflect/internal/extruntime"
 	"github.com/GrayCodeAI/reflect/internal/harness/profile"
 	"github.com/GrayCodeAI/reflect/internal/plugin"
 	"github.com/GrayCodeAI/reflect/internal/tool"
+	"github.com/GrayCodeAI/reflect/internal/trust"
 )
 
 const startupMCPToolLoadTimeout = 1500 * time.Millisecond
@@ -325,6 +327,16 @@ func registryForWorkspace(plan profile.Plan, settings reflectconfig.Settings, cw
 			return nil, err
 		}
 		candidates = appendExternalTools(candidates, reserved, installed)
+	}
+	// In-process extensions (manifest tools under ~/.reflect/extensions and
+	// ./.reflect/extensions). Only trusted project dirs are loaded; global
+	// extensions are always allowed. Failures are non-fatal — a broken
+	// extension must not block session startup.
+	if err := trust.AllowLoadPath(cwd); err == nil {
+		extRuntime := extruntime.New()
+		if err := extRuntime.LoadAll(cwd); err == nil {
+			candidates = appendExternalTools(candidates, reserved, extRuntime.ToolList())
+		}
 	}
 
 	// Capture the requested filter and MCP loaders before spawning any
