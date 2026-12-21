@@ -43,6 +43,17 @@ func TestThemePickerZeroValueIsUsable(t *testing.T) {
 }
 
 func TestThemePickerIncludesCustomThemes(t *testing.T) {
+	// Registering mutates the process-global theme registry, so snapshot
+	// and restore it: a leaked custom theme changes the count asserted
+	// by TestBuildThemeChoicesUsesRegistryOrderAndAutoEntry.
+	before := internaltheme.CustomThemes()
+	t.Cleanup(func() {
+		// Re-register only the pre-existing custom themes.
+		internaltheme.ResetCustomThemes()
+		for _, ct := range before {
+			_ = internaltheme.RegisterCustomTheme(ct)
+		}
+	})
 	if err := internaltheme.RegisterCustomTheme(internaltheme.CustomTheme{
 		Name:    "ocean-picker-test",
 		Label:   "Ocean Picker Test",

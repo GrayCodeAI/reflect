@@ -221,6 +221,15 @@ func contains(list []string, v string) bool {
 	return false
 }
 
+// ResetCustomThemes clears all registered custom themes. Used by tests to
+// restore the registry after registering fixtures; production code should
+// prefer LoadCustomThemes, which rebuilds from disk.
+func ResetCustomThemes() {
+	customMu.Lock()
+	defer customMu.Unlock()
+	customThemes = map[string]CustomTheme{}
+}
+
 // RegisterCustomTheme registers a theme programmatically (tests, packages).
 func RegisterCustomTheme(ct CustomTheme) error {
 	if ct.Name == "" {
