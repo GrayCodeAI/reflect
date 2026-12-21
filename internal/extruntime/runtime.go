@@ -67,7 +67,10 @@ type Manifest struct {
 	Commands    []CommandDef `json:"commands,omitempty"`
 	PreHooks    []string     `json:"pre_hooks,omitempty"`
 	PostHooks   []string     `json:"post_hooks,omitempty"`
-	Dir         string       `json:"-"` // absolute extension directory
+	// LifecycleHooks are scripts invoked by Notify with the event name as
+	// argv[1] ("session_start", "session_end", "prompt", ...).
+	LifecycleHooks []string `json:"lifecycle_hooks,omitempty"`
+	Dir            string   `json:"-"` // absolute extension directory
 }
 
 // Dir returns the user extensions directory.
@@ -152,6 +155,22 @@ func (r *Runtime) Manifests() []Manifest {
 	out := make([]Manifest, len(r.manifests))
 	copy(out, r.manifests)
 	return out
+}
+
+// Notify fires a lifecycle event (e.g. "session_start", "session_end",
+// "prompt") to every manifest's lifecycle hooks. Hooks run best-effort:
+// a failing or non-zero hook never blocks the host. Events pass through
+// as the script's single argument.
+func (r *Runtime) Notify(ctx context.Context, event string) {
+	r.mu.RLock()
+	manifests := make([]Manifest, len(r.manifests))
+	copy(manifests, r.manifests)
+	r.mu.RUnlock()
+	for _, m := range manifests {
+		for _, hook := range m.LifecycleHooks {
+			_, _ = runScript(ctx, m.Dir, hook, []string{event})
+		}
+	}
 }
 
 // ExecuteCommand runs an extension command script.
