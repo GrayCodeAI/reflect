@@ -173,6 +173,7 @@ func (s *Server) runPrompt(ctx context.Context, message, cwd string) {
 		s.write(record{Type: "agent_error", Error: &rpcError{Message: err.Error()}})
 		return
 	}
+	defer sess.Close() // fires session_end lifecycle event
 	sess.AddUser(message)
 	events, err := sess.Stream(ctx)
 	if err != nil {

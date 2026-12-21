@@ -121,6 +121,10 @@ type Session struct {
 	// cross-session store (e.g. the chat client's SelfImprover). It is a
 	// callback so the engine stays decoupled from storage; nil disables it.
 	learnFn func(what, why, lesson, category string)
+	// lifecycleHook, when set, is notified of extension lifecycle events
+	// ("prompt", "session_end"). Wired by the host (cmd) from the
+	// in-process extension runtime; nil in tests and sub-sessions.
+	lifecycleHook func(event string)
 	// CAPA clarification memory provider and recorder callbacks.
 	clarificationProvider func() []ambiguity.ResolvedPreference
 	clarificationRecorder func(question, answer, decision string)
@@ -995,7 +999,31 @@ func (s *Session) sendToOtherSession(_ context.Context, targetID, message string
 	return session.Save(target)
 }
 
+// SetLifecycleHook installs a callback notified of extension lifecycle
+// events: "prompt" on every user message, "session_end" on Close. It is
+// host-wired (cmd) to the in-process extension runtime; nil disables it.
+func (s *Session) SetLifecycleHook(fn func(event string)) {
+	s.mu.Lock()
+	s.lifecycleHook = fn
+	s.mu.Unlock()
+}
+
+// Close fires the session_end lifecycle event (idempotent) so hosts can
+// notify extensions that this session is done.
+func (s *Session) Close() {
+	s.mu.Lock()
+	hook := s.lifecycleHook
+	s.lifecycleHook = nil
+	s.mu.Unlock()
+	if hook != nil {
+		hook("session_end")
+	}
+}
+
 func (s *Session) AddUser(content string) {
+	if s.lifecycleHook != nil {
+		s.lifecycleHook("prompt")
+	}
 	if s.repeatGuard != nil {
 		s.repeatGuard.Reset()
 	}

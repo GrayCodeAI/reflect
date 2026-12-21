@@ -19,6 +19,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/engine/branching"
 	"github.com/GrayCodeAI/reflect/internal/engine/lifecycle"
+	"github.com/GrayCodeAI/reflect/internal/extruntime"
 	"github.com/GrayCodeAI/reflect/internal/harness/profile"
 	"github.com/GrayCodeAI/reflect/internal/intelligence/memory"
 	"github.com/GrayCodeAI/reflect/internal/observability/logger"
@@ -29,6 +30,7 @@ import (
 	reflectmodel "github.com/GrayCodeAI/reflect/internal/provider/routing"
 	"github.com/GrayCodeAI/reflect/internal/snapshot"
 	"github.com/GrayCodeAI/reflect/internal/tool"
+	"github.com/GrayCodeAI/reflect/internal/trust"
 )
 
 func buildSystemPrompt() (string, error) {
@@ -327,7 +329,43 @@ func newConfiguredSessionInWorkspace(cwd string, settings reflectconfig.Settings
 	if err := configureSession(sess, settings, maxTurnsOverride...); err != nil {
 		return nil, err
 	}
+	// Wire in-process extensions: pre/post hook interceptors on the tool
+	// pipeline (auto-loaded tools arrive via registryForWorkspace) and
+	// lifecycle events for session_start/prompt/session_end. Non-fatal:
+	// a broken extension must never block session creation.
+	extRuntime := loadExtensionRuntime(cwd)
+	if extRuntime != nil && len(extRuntime.Manifests()) > 0 {
+		_ = extRuntime.RegisterInterceptors(sess.Tools().Pipeline())
+		sess.SetLifecycleHook(func(event string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			extRuntime.Notify(ctx, event)
+		})
+		extRuntime.Notify(context.Background(), "session_start")
+	}
 	return sess, nil
+}
+
+// loadExtensionRuntime loads global + project extensions for cwd when the
+// workspace is trusted (global extensions always load). Returns nil when
+// there are no extensions or the load fails.
+func loadExtensionRuntime(cwd string) *extruntime.Runtime {
+	if cwd == "" {
+		if wd, err := os.Getwd(); err == nil {
+			cwd = wd
+		}
+	}
+	if err := trust.AllowLoadPath(cwd); err != nil {
+		return nil
+	}
+	r := extruntime.New()
+	if err := r.LoadAll(cwd); err != nil {
+		return nil
+	}
+	if len(r.Manifests()) == 0 {
+		return nil
+	}
+	return r
 }
 
 // newConfiguredReflectSessionFactory is the shared composition seam for

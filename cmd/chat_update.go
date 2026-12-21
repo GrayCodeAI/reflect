@@ -109,6 +109,9 @@ func (m *chatModel) quitModel() (tea.Model, tea.Cmd) {
 	if m.bgCancel != nil {
 		m.bgCancel()
 	}
+	if m.session != nil {
+		m.session.Close()
+	}
 	m.quitting = true
 	return m, tea.Quit
 }
