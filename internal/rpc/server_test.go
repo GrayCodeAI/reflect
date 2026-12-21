@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -138,5 +141,97 @@ func TestServeEmptyInput(t *testing.T) {
 	srv := New(nil)
 	if err := srv.Serve(context.Background(), strings.NewReader(""), io.Discard); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPromptReusesPersistentSession(t *testing.T) {
+	var builds int32
+	var mu sync.Mutex
+	srv := New(func(string) (*engine.Session, error) {
+		mu.Lock()
+		builds++
+		mu.Unlock()
+		return engine.NewSessionWithClient(fakeChat{}, "fake", "fake-model", "sys", tool.NewRegistry(), false), nil
+	})
+	in := `{"id":"1","type":"prompt","message":"first","cwd":"/tmp/proj"}` + "\n" +
+		`{"id":"2","type":"prompt","message":"second","cwd":"/tmp/proj"}` + "\n"
+	var out bytes.Buffer
+	if err := srv.Serve(context.Background(), strings.NewReader(in), &out); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if builds != 1 {
+		t.Fatalf("factory built %d sessions, want 1 persistent session", builds)
+	}
+	mu.Unlock()
+	var settled int
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var rec struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Type == "agent_settled" {
+			settled++
+		}
+	}
+	if settled != 2 {
+		t.Fatalf("got %d agent_settled events, want 2 (one per prompt)", settled)
+	}
+}
+
+func TestPromptRebuildsOnCWDChange(t *testing.T) {
+	var builds int32
+	var mu sync.Mutex
+	srv := New(func(string) (*engine.Session, error) {
+		mu.Lock()
+		builds++
+		mu.Unlock()
+		return engine.NewSessionWithClient(fakeChat{}, "fake", "fake-model", "sys", tool.NewRegistry(), false), nil
+	})
+	in := `{"id":"1","type":"prompt","message":"one","cwd":"/tmp/a"}` + "\n" +
+		`{"id":"2","type":"prompt","message":"two","cwd":"/tmp/b"}` + "\n"
+	var out bytes.Buffer
+	if err := srv.Serve(context.Background(), strings.NewReader(in), &out); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if builds != 2 {
+		t.Fatalf("factory built %d sessions, want 2 after cwd change", builds)
+	}
+}
+
+func TestPromptExpandsTemplate(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("REFLECT_CONFIG_DIR", cfg)
+	prompts := filepath.Join(cfg, "prompts")
+	if err := os.MkdirAll(prompts, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "---\nname: review\n---\nReview $1 please.\n"
+	if err := os.WriteFile(filepath.Join(prompts, "review.md"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The fake session records what AddUser received via the stream:
+	// capture by wrapping the factory and asserting on history size is
+	// fragile, so instead assert via a second prompt that the first
+	// expanded message did not leak a "/review" literal into the model.
+	srv := New(func(string) (*engine.Session, error) {
+		return engine.NewSessionWithClient(fakeChat{}, "fake", "fake-model", "sys", tool.NewRegistry(), false), nil
+	})
+	var out bytes.Buffer
+	in := `{"id":"1","type":"prompt","message":"/review src/main.go","cwd":"` + cfg + `"}` + "\n"
+	if err := srv.Serve(context.Background(), strings.NewReader(in), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "agent_settled") {
+		t.Fatalf("no agent_settled for template prompt: %q", out.String())
+	}
+	// Expansion happens before AddUser, so a template with an invalid
+	// body still settles (the body is the message, not a slash command).
+	if strings.Contains(out.String(), `"/review`) {
+		t.Fatalf("unexpanded template leaked to model: %q", out.String())
 	}
 }

@@ -26,6 +26,7 @@ import (
 	"syscall"
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/prompttemplates"
 )
 
 // SessionFactory builds a fresh configured session for each prompt.
@@ -59,6 +60,12 @@ type Server struct {
 	factory SessionFactory
 	mu      sync.Mutex
 	w       io.Writer
+	// session is the persistent per-server session. Prompts append to it
+	// instead of rebuilding, so conversation state survives across
+	// prompts. It is lazily created on the first prompt and rebuilt when
+	// a prompt arrives for a different cwd.
+	session *engine.Session
+	sessCWD string
 }
 
 // New creates an RPC server backed by factory.
@@ -70,11 +77,13 @@ func (s *Server) ServeStdio(ctx context.Context) error {
 }
 
 // Serve reads JSONL commands from r and writes protocol records to w.
-// A prompt runs on its own goroutine so the reader keeps draining stdin
-// (backpressure contract: clients must read stdout continuously).
+// Dispatch is inline: prompts run against a persistent session, so
+// concurrent prompts would interleave AddUser/Stream calls on shared
+// session state.
 func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	defer s.closeSession() // fires session_end lifecycle event
 	s.mu.Lock()
 	s.w = w
 	s.mu.Unlock()
@@ -165,13 +174,50 @@ func (s *Server) dispatch(ctx context.Context, id json.RawMessage, typ string, p
 	}
 }
 
-func (s *Server) runPrompt(ctx context.Context, message, cwd string) {
+// sessionFor returns the persistent session for cwd, rebuilding it (and
+// closing the previous one) when the working directory changes.
+func (s *Server) sessionFor(cwd string) (*engine.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.session != nil && s.sessCWD == cwd {
+		return s.session, nil
+	}
+	if s.session != nil {
+		s.session.Close()
+	}
 	sess, err := s.factory(cwd)
+	if err != nil {
+		s.session = nil
+		s.sessCWD = ""
+		return nil, err
+	}
+	s.session = sess
+	s.sessCWD = cwd
+	return sess, nil
+}
+
+// closeSession closes the persistent session (idempotent) so its
+// session_end lifecycle event fires once, at shutdown.
+func (s *Server) closeSession() {
+	s.mu.Lock()
+	sess := s.session
+	s.session = nil
+	s.sessCWD = ""
+	s.mu.Unlock()
+	if sess != nil {
+		sess.Close()
+	}
+}
+
+func (s *Server) runPrompt(ctx context.Context, message, cwd string) {
+	if expanded, ok := prompttemplates.ExpandInvocation(cwd, message, nil); ok {
+		message = expanded
+	}
+	sess, err := s.sessionFor(cwd)
 	if err != nil {
 		s.write(record{Type: "agent_error", Error: &rpcError{Message: err.Error()}})
 		return
 	}
-	defer sess.Close() // fires session_end lifecycle event
 	sess.AddUser(message)
 	events, err := sess.Stream(ctx)
 	if err != nil {

@@ -119,6 +119,38 @@ func Get(cwd, name string) (Template, bool) {
 	return Template{}, false
 }
 
+// ExpandInvocation resolves a leading /name invocation (Pi-style) to an
+// expanded prompt. It returns ok=false when text is not a template
+// invocation or no template with that name exists, so callers fall back
+// to their normal command handling. Reserved names (built-in slash
+// commands) are the caller's responsibility: pass them via isReserved.
+func ExpandInvocation(cwd, text string, isReserved func(name string) bool) (string, bool) {
+	if !strings.HasPrefix(text, "/") {
+		return "", false
+	}
+	rest := strings.TrimSpace(text[1:])
+	if rest == "" {
+		return "", false
+	}
+	name, args, _ := strings.Cut(rest, " ")
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", false
+	}
+	if isReserved != nil && isReserved(name) {
+		return "", false
+	}
+	t, ok := Get(cwd, name)
+	if !ok {
+		return "", false
+	}
+	var argList []string
+	if strings.TrimSpace(args) != "" {
+		argList = strings.Fields(args)
+	}
+	return Expand(t, argList), true
+}
+
 var positionalRe = regexp.MustCompile(`\$(\d+|@|\*)`)
 
 // Expand substitutes positional ($1, $2, $@) and named ({{arg}}) arguments
