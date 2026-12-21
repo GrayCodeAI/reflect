@@ -115,8 +115,26 @@ func (s *PersistenceService) SetRawMessages(msgs []types.RelayMessage) {
 		return
 	}
 	s.mu.Lock()
+	oldLen := len(s.messages)
 	s.messages = cloneMessages(msgs)
 	s.mu.Unlock()
+	if s.Journal() != nil && len(msgs) < oldLen {
+		s.syncJournalAfterShrink(oldLen - len(msgs))
+	}
+}
+
+// syncJournalAfterShrink records a compaction prune for the messages the
+// live transcript just dropped, so the journal projection replays to the
+// same length. Appends only (no surface rewrite), preserving the
+// append-only invariant and Reconstructible() after compaction, branching
+// and truncation. Callers must not hold s.mu.
+func (s *PersistenceService) syncJournalAfterShrink(dropped int) {
+	if dropped <= 0 {
+		return
+	}
+	if j := s.Journal(); j != nil {
+		j.AppendCompactionPrune("transcript-truncate", dropped)
+	}
 }
 
 // RawMessages returns an immutable snapshot of the transcript. Nested tool
@@ -185,15 +203,24 @@ func (s *PersistenceService) TrimIncompleteTurn() {
 	if s == nil {
 		return
 	}
+	before := len(s.messages)
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	trimmed := s.trimIncompleteTurnLocked()
+	s.mu.Unlock()
+	if trimmed && s.Journal() != nil {
+		s.syncJournalAfterShrink(before - len(s.messages))
+	}
+}
 
+func (s *PersistenceService) trimIncompleteTurnLocked() bool {
+	dropped := false
 	// If the latest assistant tool-use turn has only partial results, remove
 	// the assistant message and every result belonging to that incomplete turn.
 	for i := len(s.messages) - 1; i >= 0; i-- {
 		if s.messages[i].Role == "assistant" && len(s.messages[i].ToolUse) > 0 {
 			if !hasResultsForAllToolUses(s.messages[i+1:], s.messages[i].ToolUse) {
 				s.messages = s.messages[:i]
+				dropped = true
 			}
 			break
 		}
@@ -206,17 +233,20 @@ func (s *PersistenceService) TrimIncompleteTurn() {
 			// Trailing tool results with no owning assistant tool_use: drop.
 			if !hasOwnersForToolResults(s.messages[:len(s.messages)-1], last.ToolResults) {
 				s.messages = s.messages[:len(s.messages)-1]
+				dropped = true
 				continue
 			}
-			return // results have an owner — turn is complete
+			return dropped // results have an owner — turn is complete
 		case len(last.ToolUse) > 0:
 			// Assistant issued calls that were never executed: drop them.
 			s.messages = s.messages[:len(s.messages)-1]
+			dropped = true
 			continue
 		default:
-			return // plain message — nothing dangling
+			return dropped // plain message — nothing dangling
 		}
 	}
+	return true
 }
 
 // lastAssistantToolUseIDs returns the tool-use IDs from the most recent

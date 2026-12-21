@@ -154,6 +154,11 @@ func (s *PersistenceService) Reconstructible() error {
 	live = cloneMessages(s.messages)
 	s.mu.RUnlock()
 	proj := s.JournalProjection()
+	// nil and empty transcripts are the same history; DeepEqual would
+	// report a spurious mismatch after a full clear.
+	if len(live) == 0 && len(proj) == 0 {
+		return nil
+	}
 	if !reflect.DeepEqual(live, proj) {
 		return fmt.Errorf("journal not reconstructible: transcript has %d messages, projection has %d", len(live), len(proj))
 	}

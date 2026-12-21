@@ -102,16 +102,33 @@ func TestReconstructiblePassesForJournaledTranscript(t *testing.T) {
 	}
 }
 
-func TestReconstructibleFailsAfterTranscriptEdit(t *testing.T) {
+func TestReconstructibleStaysConsistentAfterFullClear(t *testing.T) {
 	ps := NewPersistenceService(nil)
 	ps.SetJournal(eventlog.New(nil))
 	ps.AddUser("hello")
 	ps.AddAssistant("hi")
-	// SetRawMessages rewrites the transcript without a journal event, so the
-	// projection no longer matches. The invariant must report that.
+	// SetRawMessages now journals a compaction prune on shrink, so the
+	// projection realigns instead of diverging.
 	ps.SetRawMessages(nil)
+	if err := ps.Reconstructible(); err != nil {
+		t.Fatalf("Reconstructible() after clear = %v, want nil", err)
+	}
+	if got := len(ps.JournalProjection()); got != 0 {
+		t.Fatalf("projection = %d messages, want 0", got)
+	}
+}
+
+func TestReconstructibleFailsOnDirectTranscriptTamper(t *testing.T) {
+	ps := NewPersistenceService(nil)
+	ps.SetJournal(eventlog.New(nil))
+	ps.AddUser("hello")
+	// Bypass SetRawMessages (the journal-syncing path) and write the
+	// transcript directly: the invariant must still report the divergence.
+	ps.mu.Lock()
+	ps.messages = nil
+	ps.mu.Unlock()
 	if err := ps.Reconstructible(); err == nil {
-		t.Fatal("Reconstructible() = nil, want mismatch after SetRawMessages")
+		t.Fatal("Reconstructible() = nil, want mismatch after direct transcript tamper")
 	}
 }
 
@@ -168,5 +185,45 @@ func TestJournaledAppendContentPartsRoundTrip(t *testing.T) {
 	}
 	if got.ContentParts[0].ImageURL == nil || got.ContentParts[0].ImageURL.URL != img.URL {
 		t.Fatalf("image part not reconstructed: %+v", got.ContentParts)
+	}
+}
+
+func TestSetRawMessagesShrinkKeepsJournalReconstructible(t *testing.T) {
+	ps := NewPersistenceService(nil)
+	ps.SetJournal(eventlog.New(nil))
+	ps.AddUser("first")
+	ps.AddAssistant("one")
+	ps.AddUser("second")
+	ps.AddAssistant("two")
+	if err := ps.Reconstructible(); err != nil {
+		t.Fatalf("baseline not reconstructible: %v", err)
+	}
+	// Shrink the transcript (compaction / branching): the journal must
+	// record a prune so the projection replays to the same length.
+	ps.SetRawMessages(ps.Messages()[:2])
+	if err := ps.Reconstructible(); err != nil {
+		t.Fatalf("Reconstructible() after shrink = %v, want nil", err)
+	}
+	if got := len(ps.JournalProjection()); got != 2 {
+		t.Fatalf("projection = %d messages, want 2", got)
+	}
+}
+
+func TestTrimIncompleteTurnKeepsJournalReconstructible(t *testing.T) {
+	ps := NewPersistenceService(nil)
+	ps.SetJournal(eventlog.New(nil))
+	ps.AddUser("do it")
+	ps.AppendAssistantJournaled(types.RelayMessage{
+		Role:    "assistant",
+		Content: " ",
+		ToolUse: []types.ToolCall{{ID: "t1", Name: "Bash"}},
+	})
+	// Cancelled before results arrived.
+	ps.TrimIncompleteTurn()
+	if err := ps.Reconstructible(); err != nil {
+		t.Fatalf("Reconstructible() after trim = %v, want nil", err)
+	}
+	if got := ps.RawMessages(); len(got) != 1 || got[0].Role != "user" {
+		t.Fatalf("trimmed transcript = %+v, want just the user message", got)
 	}
 }

@@ -1464,6 +1464,15 @@ func (s *Session) restoreJournal(wire []eventlog.WireEvent, seed []types.RelayMe
 		}
 		log.AppendRequestHeader(eventlog.RequestHeaderFact{System: p.System(), Tools: names, Reason: eventlog.RequestHeaderInitial})
 		SeedJournalMessages(log, seed)
+	} else if len(seed) > 0 {
+		// Restored wire may lag the live transcript (messages added after
+		// the snapshot). Seed only the missing tail so the projection
+		// replays to exactly seed, keeping Reconstructible() true.
+		s.attachJournal(log)
+		if proj := p.JournalProjection(); len(proj) < len(seed) {
+			SeedJournalMessages(log, seed[len(proj):])
+		}
+		return nil
 	}
 	s.attachJournal(log)
 	return nil
@@ -1612,8 +1621,12 @@ func (s *Session) RestoreTokenCounts(prompt, completion, cacheRead, cacheWrite i
 	s.CostValue().RestoreTokenCounts(prompt, completion, cacheRead, cacheWrite)
 }
 
+// LoadMessages replaces the transcript without journaling. Callers that
+// replace the journal first (RestoreConversation) must keep the two in
+// sync themselves; a shrink here would journal a prune against the new
+// log, dropping messages the restored journal still holds.
 func (s *Session) LoadMessages(msgs []types.RelayMessage) {
-	s.Persistence().SetRawMessages(msgs)
+	s.Persistence().LoadMessages(msgs)
 }
 
 func (s *Session) MessageCount() int {
