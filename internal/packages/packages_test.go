@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -156,5 +157,93 @@ func TestInstallPreservesLocalSource(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(p.Dir, "payload.txt")); err != nil {
 		t.Fatalf("installed payload missing: %v", err)
+	}
+}
+
+func TestInstallFromLocalGitRepo(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	cfg := t.TempDir()
+	t.Setenv("REFLECT_CONFIG_DIR", cfg)
+	// Build a real git repo holding a package.
+	src := makePkg(t, map[string]string{
+		"package.json": `{"name":"git-pkg","version":"1.2.3"}`,
+		"data.txt":     "from git",
+	})
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"config", "user.email", "test@example.com"},
+		{"config", "user.name", "test"},
+		{"add", "-A"},
+		{"commit", "-qm", "init"},
+	} {
+		c := exec.Command("git", args...)
+		c.Dir = src
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	// Install from a file:// URL so resolveSource takes the git branch.
+	got, err := Install(context.Background(), "file://"+src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "git-pkg" || got.Version != "1.2.3" {
+		t.Fatalf("installed = %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(got.Dir, "data.txt")); err != nil {
+		t.Fatalf("data.txt missing from installed git package: %v", err)
+	}
+	// The source repo must survive (it is not a temp dir).
+	if _, err := os.Stat(filepath.Join(src, "package.json")); err != nil {
+		t.Fatalf("git source was removed: %v", err)
+	}
+}
+
+func TestInstallGitCloneFailure(t *testing.T) {
+	t.Setenv("REFLECT_CONFIG_DIR", t.TempDir())
+	if _, err := Install(context.Background(), "https://example.invalid/nope.git"); err == nil {
+		t.Fatal("expected error cloning a nonexistent repo")
+	}
+}
+
+func TestInstallFromNpmPack(t *testing.T) {
+	if _, err := exec.LookPath("npm"); err != nil {
+		t.Skip("npm not installed")
+	}
+	cfg := t.TempDir()
+	t.Setenv("REFLECT_CONFIG_DIR", cfg)
+	// Fake npm on PATH: materializes a tarball whose extraction contains
+	// package/package.json, so the npm path is exercised without network.
+	shimDir := t.TempDir()
+	fakeNpm := filepath.Join(shimDir, "npm")
+	if err := os.WriteFile(fakeNpm, []byte("#!/bin/sh\n"+`set -e
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --pack-destination) out="$2"; shift 2;;
+    *) shift;;
+  esac
+done
+mkdir -p "$out/pkg"
+tar -czf "$out/fake-1.0.0.tgz" -C "$out/pkg" .
+`+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// The fake npm tarball lacks a package.json in the extraction root;
+	// Install must fail rather than installing an empty package.
+	if _, err := Install(context.Background(), "fake@1.0.0"); err == nil {
+		t.Fatal("expected error for npm tarball without package.json")
+	}
+}
+
+func TestResolveSourceEmptySpec(t *testing.T) {
+	if _, _, err := resolveSource(context.Background(), ""); err == nil {
+		t.Fatal("expected error for empty spec")
+	}
+	if _, _, err := resolveSource(context.Background(), "./nonexistent-path-xyz"); err == nil {
+		t.Fatal("expected error for nonexistent local path")
 	}
 }

@@ -130,12 +130,18 @@ func validateManifest(m Manifest) error {
 // return value reports whether the directory is a temp dir this call
 // created and the caller may remove; local paths return false.
 func resolveSource(ctx context.Context, spec string) (string, bool, error) {
+	if strings.TrimSpace(spec) == "" {
+		return "", false, errors.New("package spec is empty")
+	}
 	// Local path: the caller owns it; do not remove on cleanup.
 	if info, err := os.Stat(spec); err == nil && info.IsDir() {
 		return spec, false, nil
 	}
-	// Git URL: clone into a temp dir.
-	if strings.HasPrefix(spec, "http://") || strings.HasPrefix(spec, "https://") || strings.HasPrefix(spec, "git@") {
+	// Git source: clone into a temp dir. Accepts URLs, git@ SSH specs,
+	// git: prefixed specs, and local paths ending in .git.
+	if strings.HasPrefix(spec, "http://") || strings.HasPrefix(spec, "https://") ||
+		strings.HasPrefix(spec, "git://") || strings.HasPrefix(spec, "git@") ||
+		strings.HasPrefix(spec, "git:") || strings.HasSuffix(spec, ".git") {
 		dir, err := os.MkdirTemp("", "reflect-pkg-*")
 		if err != nil {
 			return "", false, err

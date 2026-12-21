@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/GrayCodeAI/reflect/internal/flags"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
@@ -148,5 +149,54 @@ func TestNotifyRunsLifecycleHooks(t *testing.T) {
 	}
 	if string(data) != "session_start\nsession_end\n" {
 		t.Fatalf("events = %q", string(data))
+	}
+}
+
+func TestLoadAllGlobalLoadsWithoutTrustProjectGated(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("REFLECT_CONFIG_DIR", cfg)
+	// Global extension under the config dir.
+	writeExt(t, filepath.Join(cfg, "extensions"), "global-ext", `{"name":"global-ext"}`, nil)
+	// Project extension under a workspace.
+	ws := t.TempDir()
+	writeExt(t, filepath.Join(ws, ".reflect", "extensions"), "project-ext", `{"name":"project-ext"}`, nil)
+
+	r := New()
+	if err := r.LoadAll(ws); err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, m := range r.Manifests() {
+		names[m.Name] = true
+	}
+	// Global extensions always load, even without trust enabled state
+	// changes (Enable is a no-op unless set; the test env disables it).
+	// Project extensions require trust: with trust disabled in tests they
+	// must also load; with trust enforced they must not.
+	if !names["global-ext"] {
+		t.Fatalf("global extension missing: %v", names)
+	}
+	if _, ok := names["project-ext"]; ok && trustEnabledForTest() {
+		t.Fatalf("project extension loaded while trust enforced: %v", names)
+	}
+}
+
+func trustEnabledForTest() bool {
+	// Trust enforcement is default-on (REFLECT_Y0_FOLDER_TRUST, default 1).
+	return flags.FolderTrust()
+}
+
+func TestLoadAllRejectsBrokenGlobalManifest(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("REFLECT_CONFIG_DIR", cfg)
+	// loadFrom skips unreadable/invalid manifests rather than failing.
+	writeExt(t, filepath.Join(cfg, "extensions"), "broken", `not json`, nil)
+	writeExt(t, filepath.Join(cfg, "extensions"), "good", `{"name":"good"}`, nil)
+	r := New()
+	if err := r.LoadAll(""); err != nil {
+		t.Fatalf("broken global manifest should be skipped, not fail: %v", err)
+	}
+	if len(r.Manifests()) != 1 || r.Manifests()[0].Name != "good" {
+		t.Fatalf("manifests = %+v", r.Manifests())
 	}
 }

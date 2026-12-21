@@ -100,7 +100,10 @@ func LoadAll(cwd string) ([]Manifest, error) {
 		}
 	}
 	if cwd != "" {
-		if err := trust.AllowLoadPath(cwd); err == nil {
+		// Gate on the extensions root itself: AllowLoadPath checks for
+		// project automation markers inside the path, so the workspace
+		// root (no markers) would always pass.
+		if err := trust.AllowLoadPath(ProjectDir(cwd)); err == nil {
 			project, err := loadFrom(ProjectDir(cwd))
 			if err != nil {
 				return nil, err
