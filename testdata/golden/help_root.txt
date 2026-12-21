@@ -122,6 +122,7 @@ Reference:
   render        Render a session transcript as text
   render-system Print the system prompt a fresh session in this directory sends
   research      Autonomous research loop (Karpathy autoresearch pattern)
+  rpc           Run reflect as an RPC server over stdio (JSONL)
   secrets       Manage encrypted named secrets (values via stdin only)
   session       Pack, unpack, or import sessions
   sh            Run sh (all arguments go to sh)

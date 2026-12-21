@@ -17,6 +17,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/onboarding"
 	"github.com/GrayCodeAI/reflect/internal/plugin"
 	"github.com/GrayCodeAI/reflect/internal/session"
+	internaltheme "github.com/GrayCodeAI/reflect/internal/theme"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/update"
 	"github.com/spf13/cobra"
@@ -164,7 +165,8 @@ Run reflect and use /config to set up your first provider.`, registeredProviderC
 			if !replFlag && settings.ReplMode != nil && *settings.ReplMode {
 				replFlag = true
 			}
-			// Apply saved theme — mutates all global color vars immediately.
+			// Load user/project custom themes, then apply the saved theme.
+			_, _ = internaltheme.LoadCustomThemes("")
 			if settings.Theme != "" {
 				ApplyTheme(settings.Theme)
 			}

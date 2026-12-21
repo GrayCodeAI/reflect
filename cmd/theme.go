@@ -256,10 +256,18 @@ func ApplyTheme(name string) {
 	}
 	entry, ok := internaltheme.LookupTheme(name)
 	if !ok {
+		if ct, ok := internaltheme.LookupCustomTheme(name); ok {
+			applyPalette(ct.Palette, ct.Name)
+			return
+		}
 		return
 	}
-	p := entry.Palette
+	applyPalette(entry.Palette, entry.Name)
+}
 
+// applyPalette mutates all global color vars to match the given palette.
+// themeName drives layout flags (e.g. tau's minimal chrome).
+func applyPalette(p internaltheme.Palette, themeName string) {
 	// 1. Brand — fixed across themes; palette accents remain theme-specific.
 	reflectColor = lipgloss.Color(internaltheme.BrandPrimary)
 
@@ -316,7 +324,7 @@ func ApplyTheme(name string) {
 	// 9. Minimal chrome: the Tau theme (and any future low-chrome theme) uses
 	// a hairline separator under the input instead of a full box border.
 	// refreshThemeStyles rebuilds inputBorderStyle from this flag.
-	minimalChrome = entry.Name == "tau"
+	minimalChrome = themeName == "tau"
 
 	// 10. Rebuild package-level styles that snapshotted the old colors at
 	// init time. Without this, markdown/chat/agent-grid styles keep the

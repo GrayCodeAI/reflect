@@ -71,13 +71,21 @@ func (m chatModel) submitUserMessage() (chatModel, tea.Cmd) {
 	m.pushHistory(text)
 	m.input.Reset()
 	if strings.HasPrefix(text, "/") {
-		result, cmd := m.handleCommand(text)
-		if cm, ok := result.(chatModel); ok {
-			m = cm
+		// Prompt templates: /name args... expands to an agent turn before
+		// the slash-command dispatch (built-in commands take precedence
+		// when a template name collides — see expandPromptTemplate).
+		if expanded, ok := expandPromptTemplate(text); ok {
+			text = expanded
+			// Fall through to the normal agent-turn path below.
+		} else {
+			result, cmd := m.handleCommand(text)
+			if cm, ok := result.(chatModel); ok {
+				m = cm
+			}
+			m.viewDirty = true
+			m.updateViewportContent()
+			return m, cmd
 		}
-		m.viewDirty = true
-		m.updateViewportContent()
-		return m, cmd
 	}
 	if strings.HasPrefix(text, "!") {
 		m.termCtx.MarkCommand(text[1:])

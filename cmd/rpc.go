@@ -1,0 +1,53 @@
+package cmd
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
+	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/observability/logger"
+	"github.com/GrayCodeAI/reflect/internal/rpc"
+	"github.com/spf13/cobra"
+)
+
+var rpcCmd = &cobra.Command{
+	Use:   "rpc",
+	Short: "Run reflect as an RPC server over stdio (JSONL)",
+	Long: "Run reflect as a long-lived RPC server controlled through JSON records\n" +
+		"on stdin/stdout (Pi-style). Each prompt builds a fresh configured\n" +
+		"session and streams message_update / tool_call / tool_result /\n" +
+		"agent_settled events back. stdout carries protocol records only;\n" +
+		"diagnostics go to stderr. Close stdin or send SIGINT/SIGTERM for an\n" +
+		"orderly shutdown.",
+	RunE: runRPC,
+}
+
+func init() {
+	rootCmd.AddCommand(rpcCmd)
+}
+
+func runRPC(cmd *cobra.Command, _ []string) error {
+	settings := reflectconfig.LoadSettings()
+	newSession := newConfiguredReflectSessionFactory(settings, logger.New(io.Discard, logger.Error))
+
+	factory := func(cwd string) (*engine.Session, error) {
+		if cwd == "" {
+			cwd, _ = os.Getwd()
+		}
+		abs, err := filepath.Abs(cwd)
+		if err != nil {
+			return nil, fmt.Errorf("rpc: resolve cwd %q: %w", cwd, err)
+		}
+		systemPrompt, err := buildSystemPromptWithOptions(abs, true, true)
+		if err != nil {
+			return nil, fmt.Errorf("rpc: build system prompt: %w", err)
+		}
+		// newConfiguredReflectSessionFactory takes (cwd, systemPrompt, modelOverride).
+		return newSession(abs, systemPrompt, "")
+	}
+
+	return rpc.ServeStdioWithSignals(factory)
+}
