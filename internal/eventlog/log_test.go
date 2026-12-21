@@ -96,6 +96,54 @@ func TestValidateRejectsUnknownType(t *testing.T) {
 	}
 }
 
+// TestValidateSkipsUnknownIgnorable verifies forward compatibility: an
+// unknown event marked ignorable is skipped, but an unknown required
+// event still refuses, and seq monotonicity still applies to skipped ones.
+func TestValidateSkipsUnknownIgnorable(t *testing.T) {
+	events := []Event{
+		{Type: UserMessage, Seq: 1, At: time.Now()},
+		{Type: Type("telemetry.ping"), Seq: 2, At: time.Now(), Ignorable: true},
+		{Type: UserMessage, Seq: 3, At: time.Now()},
+	}
+	if err := Validate(events); err != nil {
+		t.Fatalf("unknown ignorable event should be skipped, got %v", err)
+	}
+	bad := []Event{
+		{Type: UserMessage, Seq: 1, At: time.Now()},
+		{Type: Type("telemetry.ping"), Seq: 1, At: time.Now(), Ignorable: true},
+	}
+	if err := Validate(bad); err == nil {
+		t.Fatal("expected monotonic violation for skipped unknown event")
+	}
+}
+
+// TestDecodeWirePreservesUnknownIgnorable verifies an unknown ignorable
+// event survives a wire round-trip with its payload intact.
+func TestDecodeWirePreservesUnknownIgnorable(t *testing.T) {
+	wire := []WireEvent{
+		{Type: UserMessage, Seq: 1, At: time.Now(), Data: json.RawMessage(`{"role":"user","content":"hi"}`)},
+		{Type: Type("future.note"), Seq: 2, At: time.Now(), Data: json.RawMessage(`{"future":true}`), Ignorable: true},
+	}
+	decoded, err := DecodeWire(wire)
+	if err != nil {
+		t.Fatalf("DecodeWire: %v", err)
+	}
+	if len(decoded) != 2 || decoded[1].Type != "future.note" {
+		t.Fatalf("unknown event lost: %+v", decoded)
+	}
+	raw, ok := decoded[1].Data.(json.RawMessage)
+	if !ok || string(raw) != `{"future":true}` {
+		t.Fatalf("payload not preserved: %#v", decoded[1].Data)
+	}
+	remarshaled, err := MarshalWire(decoded)
+	if err != nil {
+		t.Fatalf("MarshalWire: %v", err)
+	}
+	if string(remarshaled[1].Data) != `{"future":true}` || !remarshaled[1].Ignorable {
+		t.Fatalf("re-marshal lost unknown event: %+v", remarshaled[1])
+	}
+}
+
 // TestValidateRejectsNonMonotonicSeq verifies sequence ordering is enforced.
 func TestValidateRejectsNonMonotonicSeq(t *testing.T) {
 	events := []Event{

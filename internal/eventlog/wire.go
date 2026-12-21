@@ -389,6 +389,12 @@ func decodePayload(w WireEvent) (any, error) {
 		}
 		return p, nil
 	default:
-		return nil, nil
+		// Unknown type (forward compatibility): preserve the raw blob so
+		// MarshalWire re-emits it verbatim. Validate decides whether the
+		// event is skippable (Ignorable) or must refuse.
+		if len(w.Data) == 0 {
+			return nil, nil
+		}
+		return json.RawMessage(append([]byte(nil), w.Data...)), nil
 	}
 }

@@ -2,6 +2,7 @@ package eventlog
 
 import (
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -101,6 +102,12 @@ func Rehydrate(wire []WireEvent, opt Listener) (*Log, error) {
 	events, err := DecodeWire(wire)
 	if err != nil {
 		return nil, err
+	}
+	// Relational violations (unclosed turn, unmatched tool result) are
+	// tolerated on load — an interrupted tail is repairable by pruning —
+	// but surfaced so a corrupt log is never silently accepted.
+	if rerr := ValidateRelations(events); rerr != nil {
+		slog.Warn("eventlog: relational invariant violation during restore", "err", rerr)
 	}
 	l := &Log{byType: make(map[Type][]Event), listener: opt}
 	for _, ev := range events {

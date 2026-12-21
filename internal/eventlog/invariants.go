@@ -19,8 +19,19 @@ var ErrUnknownType = errors.New("eventlog: unknown event type")
 func Validate(events []Event) error {
 	var prev uint64
 	for i, ev := range events {
+		// DSH forward-compatibility rule: an unknown event marked
+		// ignorable is safe to skip (its loss cannot affect
+		// reconstruction); an unknown required event MUST refuse,
+		// because it may change how the rest of the log is read.
 		if !ev.Type.Known() {
-			return fmt.Errorf("%w: %q at index %d", ErrUnknownType, ev.Type, i)
+			if !ev.Ignorable {
+				return fmt.Errorf("%w: %q at index %d", ErrUnknownType, ev.Type, i)
+			}
+			if i > 0 && ev.Seq <= prev {
+				return fmt.Errorf("eventlog: sequence not monotonic at index %d: seq %d after %d", i, ev.Seq, prev)
+			}
+			prev = ev.Seq
+			continue
 		}
 		if ev.Type == SessionMeta {
 			if meta, ok := ev.Data.(Meta); ok {
