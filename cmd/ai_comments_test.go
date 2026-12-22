@@ -257,3 +257,56 @@ func TestRemoveAIComment(t *testing.T) {
 		t.Errorf("AI comment should have been removed: %s", string(data))
 	}
 }
+
+// Only the comment is the directive's. The code before it stays.
+func TestAIDirectiveKeepsTheCodeOnItsLine(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "limit.go")
+	if err := os.WriteFile(path, []byte("package limit\n\nvar limit = 10 // AI! make this configurable\nvar burst = 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stubDispatch(t, func(AIDirective) error { return nil })
+	processAIDirectives(dir, nil)
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "package limit\n\nvar limit = 10\nvar burst = 2\n"; string(got) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// The edit moves the comment. If it stays in the file, watch mode sees the file
+// change and carries out the same instruction again, without end.
+func TestAIDirectiveIsRemovedAfterItMoved(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "limit.go")
+	if err := os.WriteFile(path, []byte("package limit\n\n// AI! add a limiter\nfunc Allow() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runs := 0
+	stubDispatch(t, func(AIDirective) error {
+		runs++
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(path, []byte(strings.Replace(string(data), "\n\n", "\n\nimport \"time\"\n\nvar last time.Time\n\n", 1)), 0o600)
+	})
+	processAIDirectives(dir, nil)
+	processAIDirectives(dir, nil)
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runs != 1 || strings.Contains(string(got), "AI!") {
+		t.Fatalf("the instruction ran %d times and the file is:\n%s", runs, got)
+	}
+}
+
+func stubDispatch(t *testing.T, fn func(AIDirective) error) {
+	t.Helper()
+	old := aiDispatchFn
+	aiDispatchFn = fn
+	t.Cleanup(func() { aiDispatchFn = old })
+}

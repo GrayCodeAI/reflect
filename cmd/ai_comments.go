@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -61,28 +63,30 @@ func scanForAIComments(dir string, ignore []string) []AIDirective {
 		if err != nil {
 			return nil
 		}
-		lines := strings.Split(string(data), "\n")
-		for i, line := range lines {
-			m := aiCommentRe.FindStringSubmatch(line)
-			if m == nil {
-				continue
-			}
-			mode := m[1]
-			instruction := strings.TrimSpace(m[2])
-			relPath, relErr := filepath.Rel(dir, path)
-			if relErr != nil {
-				relPath = path
-			}
-			directives = append(directives, AIDirective{
-				Path:        relPath,
-				Line:        i + 1,
-				Instruction: instruction,
-				Mode:        mode,
-			})
+		relPath, relErr := filepath.Rel(dir, path)
+		if relErr != nil {
+			relPath = path
 		}
+		directives = append(directives, directivesIn(relPath, string(data))...)
 		return nil
 	})
 
+	return directives
+}
+
+// directivesIn returns the AI directives in the text of one file.
+func directivesIn(path, text string) []AIDirective {
+	var directives []AIDirective
+	for i, line := range strings.Split(text, "\n") {
+		if m := aiCommentRe.FindStringSubmatch(line); m != nil {
+			directives = append(directives, AIDirective{
+				Path:        path,
+				Line:        i + 1,
+				Instruction: strings.TrimSpace(m[2]),
+				Mode:        m[1],
+			})
+		}
+	}
 	return directives
 }
 
@@ -174,7 +178,7 @@ func processAIDirectives(dir string, ignore []string) int {
 		if !filepath.IsAbs(full) {
 			full = filepath.Join(dir, d.Path)
 		}
-		if err := removeAIComment(full, d.Line); err != nil {
+		if err := stripDirective(full, d); err != nil {
 			fmt.Fprintf(os.Stderr, "%s\n", auditTint(fmt.Sprintf("AI directive %s:%d: failed to strip token: %v", d.Path, d.Line, err), errorCoral))
 			continue
 		}
@@ -200,6 +204,30 @@ func formatDirectivesAsPrompt(directives []AIDirective) string {
 	return b.String()
 }
 
+// stripDirective removes the comment of a directive that was carried out. The
+// work may have moved it, so among the comments with the same text the one
+// closest to the old line counts. None is left when the agent removed it.
+func stripDirective(path string, d AIDirective) error {
+	data, err := os.ReadFile(path) // #nosec G304 -- path comes from internal AI-comment scan results
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	line, distance := 0, math.MaxInt
+	for _, found := range directivesIn(d.Path, string(data)) {
+		away := max(found.Line-d.Line, d.Line-found.Line)
+		if found.Instruction == d.Instruction && found.Mode == d.Mode && away < distance {
+			line, distance = found.Line, away
+		}
+	}
+	if line == 0 {
+		return nil
+	}
+	return removeAIComment(path, line)
+}
+
 // removeAIComment removes the AI comment at the given line from the file.
 // Line numbers are 1-based.
 func removeAIComment(path string, line int) error {
@@ -213,8 +241,8 @@ func removeAIComment(path string, line int) error {
 	}
 
 	// Check if the entire line is just the AI comment (possibly with whitespace)
-	trimmed := strings.TrimSpace(lines[line-1])
-	if aiCommentRe.MatchString(trimmed) && !strings.Contains(trimmed, ";") {
+	comment := aiCommentRe.FindStringIndex(strings.TrimSpace(lines[line-1]))
+	if comment != nil && comment[0] == 0 {
 		// Remove the entire line
 		lines = append(lines[:line-1], lines[line:]...)
 	} else {
