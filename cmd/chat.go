@@ -460,20 +460,7 @@ func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflec
 
 	// Recover interrupted sessions after first paint so cleanup never delays
 	// the initial UI.
-	go func(currentSessionID string) {
-		if recovered := session.CheckForRecovery(); len(recovered) > 0 {
-			walDir := reflectstorage.SessionsDir()
-			for _, rid := range recovered {
-				if rid == currentSessionID {
-					continue // current session WAL
-				}
-				if rs, err := session.RecoverFromWAL(rid); rs != nil && err == nil {
-					_ = session.Save(rs)
-					_ = os.Remove(filepath.Join(walDir, rid+".wal"))
-				}
-			}
-		}
-	}(sid)
+	go session.RecoverInterrupted(sid)
 
 	// Warm footer data and the model catalog after the first frame.
 	go func(model chatModel) {

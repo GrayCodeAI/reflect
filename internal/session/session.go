@@ -472,73 +472,110 @@ func (w *WAL) Remove() error {
 	return os.Remove(w.path)
 }
 
-// RecoverFromWAL rebuilds a session from a WAL file if one exists.
-// Returns nil if no WAL exists.
+// RecoverFromWAL rebuilds a session that was not saved before its process died:
+// the messages of the session file, if there is one, followed by those only the
+// WAL holds. Returns nil if no WAL exists.
 func RecoverFromWAL(sessionID string) (*Session, error) {
 	if err := ValidateID(sessionID); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(sessionsDir(), sessionID+".wal")
-	f, err := os.Open(path) // #nosec G304 -- path built from sessionsDir()+session ID, internal session store
+	meta, messages, err := readWAL(filepath.Join(sessionsDir(), sessionID+".wal"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil // no WAL, nothing to recover
 		}
 		return nil, fmt.Errorf("open recovery WAL %s: %w", sessionID, err)
 	}
-	defer func() { _ = f.Close() }()
-
-	// Use the same tolerant line scanner as JSONL loading: oversize/corrupt
-	// lines no longer brick recovery (LOW finding). The WAL's first record is
-	// session_meta, so the meta is captured by scanJSONLLines.
-	meta, messages, events, err := scanJSONLLines(f, sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("recover session %s: %w", sessionID, err)
-	}
 	if len(messages) == 0 {
 		return nil, nil
 	}
 
-	var s Session
-	s.ID = sessionID
-	s.Messages = messages
-	if len(events) > 0 {
-		decoded, derr := eventlog.DecodeWire(events)
-		if derr != nil {
-			return nil, fmt.Errorf("recover session %s: %w", sessionID, derr)
-		}
-		if rerr := eventlog.ValidateRelations(decoded); rerr != nil {
-			slog.Warn("session: relational invariant violation (recovery)", "session", sessionID, "err", rerr)
-		}
-		s.Events = events
-	}
-	s.Model = asString(meta["model"])
-	s.Provider = asString(meta["provider"])
-	s.Agent = asString(meta["agent"])
-	s.CWD = asString(meta["cwd"])
-	if err := s.readWorkspace(meta); err != nil {
+	s, err := Load(sessionID)
+	if errors.Is(err, ErrNotFound) {
+		s = &Session{ID: sessionID, Model: asString(meta["model"]), Provider: asString(meta["provider"]), CWD: asString(meta["cwd"]), Fence: asString(meta["fence"])}
+		s.CreatedAt, _ = time.Parse(time.RFC3339, asString(meta["created_at"]))
+	} else if err != nil {
 		return nil, err
 	}
-	s.WorkMode = asString(meta["work_mode"])
-	s.ModelChosen, _ = meta["model_chosen"].(bool)
-	s.SpentUSD, _ = meta["spent_usd"].(float64)
-	s.PromptTokens, s.CompletionTokens, s.CacheReadTokens, s.CacheWriteTokens = readTokenSplits(meta)
-	if p := asString(meta["parent_session_id"]); p != "" {
-		s.ParentSessionID = p
-	} else if p := asString(meta["parent_session"]); p != "" {
-		s.ParentSessionID = p
-	}
-	if d, ok := meta["delegation_depth"].(float64); ok {
-		s.DelegationDepth = int(d)
-	} else if d, ok := meta["delegation_depth"].(int); ok {
-		s.DelegationDepth = d
-	}
-	if v, ok := meta["created_at"].(string); ok {
-		s.CreatedAt, _ = time.Parse(time.RFC3339, v)
-	}
-	s.Fence = asString(meta["fence"])
+	s.Messages = append(s.Messages, unsavedMessages(s.Messages, messages)...)
 	s.UpdatedAt = time.Now()
-	return &s, nil
+	return s, nil
+}
+
+// readWAL returns the header and the messages of a WAL. One that was reopened
+// after a save may have no header, and one that was reopened after a crash may
+// have several. A line the crash cut short is skipped.
+func readWAL(path string) (meta map[string]any, messages []Message, err error) {
+	data, err := os.ReadFile(path) // #nosec G304 -- path built from sessionsDir()+session ID, internal session store
+	if err != nil {
+		return nil, nil, err
+	}
+	for line := range bytes.Lines(data) {
+		var record struct {
+			Type string `json:"type"`
+			Message
+		}
+		switch err := json.Unmarshal(line, &record); {
+		case err != nil:
+			slog.Warn("session: skipped corrupted WAL line", "wal", path, "err", err)
+		case record.Type == "session_meta":
+			_ = json.Unmarshal(line, &meta)
+		case record.Role != "":
+			messages = append(messages, record.Message)
+		}
+	}
+	return meta, messages, nil
+}
+
+// unsavedMessages returns the WAL messages the session file lacks. A save that
+// finishes while the next prompt is being sent leaves the turns it holds in the
+// WAL. Only a turn found there in full counts as saved: a repeated message does
+// less harm than a lost one.
+func unsavedMessages(saved, wal []Message) []Message {
+	end := len(wal)
+	for i := len(wal) - 1; i >= 0; i-- {
+		if !isPrompt(wal[i]) {
+			continue
+		}
+		if holdsTurn(saved, wal[i:end]) {
+			return wal[end:]
+		}
+		end = i
+	}
+	return wal
+}
+
+func isPrompt(msg Message) bool {
+	return msg.Role == "user" && len(msg.ToolResults) == 0
+}
+
+// holdsTurn reports whether messages contain turn, which starts at its prompt.
+func holdsTurn(messages, turn []Message) bool {
+	outcomes := func(messages []Message) map[string]bool {
+		found := make(map[string]bool)
+		for _, msg := range messages {
+			if msg.Role == "assistant" && strings.TrimSpace(msg.Content) != "" {
+				found[msg.Content] = true
+			}
+			for _, result := range msg.ToolResults {
+				found[result.ToolUseID+"\n"+result.Content] = true
+			}
+		}
+		return found
+	}
+	for i := len(messages) - 1; i >= 0; i-- {
+		if !isPrompt(messages[i]) || messages[i].Content != turn[0].Content {
+			continue
+		}
+		saved, recorded := outcomes(messages[i+1:]), outcomes(turn[1:])
+		for outcome := range recorded {
+			if !saved[outcome] {
+				return false
+			}
+		}
+		return len(recorded) > 0
+	}
+	return false
 }
 
 // CheckForRecovery looks for any WAL files and offers recovery.

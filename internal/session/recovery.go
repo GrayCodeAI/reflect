@@ -2,6 +2,7 @@ package session
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -199,6 +200,32 @@ func classifyInterruption(messages []Message) (InterruptionType, string, string)
 	}
 
 	return InterruptionNone, "", ""
+}
+
+// RecoverInterrupted moves what crashed sessions left in their WALs into their
+// session files. It skips the session named by except and any session that is
+// open elsewhere, and keeps each WAL that it could not save.
+func RecoverInterrupted(except string) {
+	for _, id := range CheckForRecovery() {
+		if id == except {
+			continue
+		}
+		writer, err := AcquireLock(id)
+		if err != nil {
+			continue
+		}
+		s, err := RecoverFromWAL(id)
+		if err == nil && s != nil {
+			err = Save(s)
+			if err == nil {
+				err = os.Remove(filepath.Join(sessionsDir(), id+".wal"))
+			}
+		}
+		writer.Release()
+		if err != nil {
+			slog.Warn("session recovery failed; its WAL was kept", "session", id, "err", err)
+		}
+	}
 }
 
 // ResumeSession loads a session for resumption, cleaning up any orphaned state.
