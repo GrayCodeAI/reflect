@@ -1032,6 +1032,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "409":
+          description: Session is busy with a turn or open in another frontend. Retry after it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     delete:
       operationId: releaseSessionLease
       tags: [sessions]
@@ -1059,7 +1065,7 @@ paths:
                   released:
                     type: string
         "409":
-          description: Lease owned by another fence
+          description: Lease owned by another fence (`lease_owned`), or session busy (`session_locked`)
           content:
             application/json:
               schema:

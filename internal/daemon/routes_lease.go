@@ -23,6 +23,11 @@ func (s *Server) handleAcquireLease(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "lease token generation failed"})
 		return
 	}
+	unlock, ok := s.lockForLease(w, id)
+	if !ok {
+		return
+	}
+	defer unlock()
 	// Load-or-create an empty durable session so the fence persists.
 	sess, err := session.Load(id)
 	if err != nil && !errors.Is(err, session.ErrNotFound) {
@@ -48,19 +53,22 @@ func (s *Server) handleReleaseLease(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "invalid session id", Code: "invalid_id"})
 		return
 	}
-	presented := r.URL.Query().Get("fence")
-	current := session.FenceOf(id)
-	if current == "" {
+	if session.FenceOf(id) == "" {
 		writeJSON(w, http.StatusOK, map[string]string{"session_id": id, "released": "true"})
 		return
 	}
-	if presented == "" || presented != current {
-		writeJSON(w, http.StatusConflict, ErrorResponse{Error: "lease is owned by another fence", Code: "lease_owned"})
+	unlock, ok := s.lockForLease(w, id)
+	if !ok {
 		return
 	}
+	defer unlock()
 	sess, err := session.Load(id)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "failed to load session"})
+		return
+	}
+	if sess.Fence != "" && r.URL.Query().Get("fence") != sess.Fence {
+		writeJSON(w, http.StatusConflict, ErrorResponse{Error: "lease is owned by another fence", Code: "lease_owned"})
 		return
 	}
 	sess.SetFence("")
@@ -69,6 +77,30 @@ func (s *Server) handleReleaseLease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"session_id": id, "released": "true"})
+}
+
+// lockForLease takes the session's writer locks, or answers 409 when a turn or
+// another frontend holds them. They load the record, then write all of it back
+// at the end, so a lease changed in between would be lost or fail their save.
+func (s *Server) lockForLease(w http.ResponseWriter, id string) (unlock func(), ok bool) {
+	lock := s.sessionLock(id)
+	if lock.TryLock() {
+		writer, err := session.AcquireLock(id)
+		if err == nil {
+			return func() {
+				writer.Release()
+				lock.Unlock()
+			}, true
+		}
+		lock.Unlock()
+		var busy *session.SessionLockedError
+		if !errors.As(err, &busy) {
+			writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "failed to lock session"})
+			return nil, false
+		}
+	}
+	writeJSON(w, http.StatusConflict, ErrorResponse{Error: "session is busy. Retry after this turn.", Code: "session_locked"})
+	return nil, false
 }
 
 // newFenceToken returns a fresh random writer fence token.
