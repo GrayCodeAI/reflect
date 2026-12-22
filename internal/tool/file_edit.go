@@ -122,9 +122,10 @@ func (FileEditTool) Execute(ctx context.Context, input json.RawMessage) (string,
 		newStr = adjustIndentForLeadingWhitespace(originalOldStr, matchedStr, newStr)
 		oldStr = matchedStr
 		fuzzyNote = fmt.Sprintf(" (Applied via fuzzy match — %.0f%% similarity)", similarity*100)
-		count = 1
+		// The same text can also be part of another line.
+		count = strings.Count(content, oldStr)
 	}
-	if count > 1 {
+	if count != 1 {
 		return "", fmt.Errorf("old_str found %d times in %s — must be unique", count, path)
 	}
 	if cred := DetectCredentials(newStr); cred != "" {
@@ -295,7 +296,8 @@ func whitespaceNormalizedFind(content, oldStr string) (bool, string) {
 	origEnd := -1
 	inSpace := false
 	for i, r := range content {
-		if normBytePos == idx && origStart == -1 {
+		// Further blanks of a run belong to the one before the match.
+		if normBytePos == idx && origStart == -1 && !(inSpace && (r == ' ' || r == '\t')) {
 			origStart = i
 		}
 		if normBytePos == endNorm {
@@ -320,6 +322,11 @@ func whitespaceNormalizedFind(content, oldStr string) (bool, string) {
 	if origEnd == -1 {
 		// Match extends to end of content
 		origEnd = len(content)
+	}
+	// Take the indentation along, so that the replacement can be given the same.
+	lineStart := strings.LastIndexByte(content[:origStart], '\n') + 1
+	if strings.TrimLeft(content[lineStart:origStart], " \t") == "" {
+		origStart = lineStart
 	}
 
 	actual := content[origStart:origEnd]
@@ -422,9 +429,9 @@ func levenshteinBlockFind(content, oldStr string, threshold float64) (bool, stri
 }
 
 // adjustIndentForLeadingWhitespace re-indents newStr when matchedOld differs
-// from originalOld only by leading whitespace. It shifts every line by the
-// same base-indent delta, preserving the relative indentation inside newStr
-// (and leaving blank lines blank).
+// from originalOld only by blanks. It shifts every line by the same
+// base-indent delta, preserving the relative indentation inside newStr (and
+// leaving blank lines blank).
 func adjustIndentForLeadingWhitespace(originalOld, matchedOld, newStr string) string {
 	origLines := strings.Split(originalOld, "\n")
 	matchedLines := strings.Split(matchedOld, "\n")
@@ -432,7 +439,7 @@ func adjustIndentForLeadingWhitespace(originalOld, matchedOld, newStr string) st
 		return newStr
 	}
 	for i := range origLines {
-		if strings.TrimLeft(origLines[i], " \t") != strings.TrimLeft(matchedLines[i], " \t") {
+		if normalizeWhitespace(strings.TrimLeft(origLines[i], " \t")) != normalizeWhitespace(strings.TrimLeft(matchedLines[i], " \t")) {
 			return newStr
 		}
 	}
