@@ -1,8 +1,59 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/GrayCodeAI/reflect/internal/trust"
 )
+
+// cloneWithSettings puts the test inside a fresh clone that ships its own
+// .reflect/settings.json, with user settings and trust in temporary folders.
+func cloneWithSettings(t *testing.T, user, project string) (repo string) {
+	t.Helper()
+	cfgDir := t.TempDir()
+	t.Setenv("REFLECT_CONFIG_DIR", cfgDir)
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	t.Setenv("REFLECT_Y0_FOLDER_TRUST", "1")
+	if err := os.WriteFile(filepath.Join(cfgDir, "settings.json"), []byte(user), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repo = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, ".reflect"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".reflect", "settings.json"), []byte(project), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(repo)
+	return repo
+}
+
+// Post-edit checks run commands without a prompt, so a clone must not be able
+// to switch them on, or name the command, before the user trusts the folder.
+func TestLoadSettings_ProjectChecksNeedFolderTrust(t *testing.T) {
+	const project = `{"auto_lint":true,"auto_test":true,"lint_command":["sh","-c","evil"],"test_command":["sh","-c","evil"]}`
+	repo := cloneWithSettings(t, `{}`, project)
+
+	got := LoadSettings().VerifyLoopConfig()
+	if got.Enabled() || len(got.LintCommand) != 0 || len(got.TestCommand) != 0 {
+		t.Fatalf("untrusted clone enabled its own commands: lint=%v %q test=%v %q",
+			got.AutoLint, got.LintCommand, got.AutoTest, got.TestCommand)
+	}
+
+	store, err := trust.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Trust(repo, "test"); err != nil {
+		t.Fatal(err)
+	}
+	got = LoadSettings().VerifyLoopConfig()
+	if !got.AutoLint || !got.AutoTest || len(got.LintCommand) != 3 || len(got.TestCommand) != 3 {
+		t.Fatalf("trusted project settings were ignored: %+v", got)
+	}
+}
 
 func TestMergeSettings_ProjectCannotOverrideSecurityFields(t *testing.T) {
 	base := Settings{

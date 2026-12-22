@@ -19,6 +19,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/sandbox"
 	"github.com/GrayCodeAI/reflect/internal/smartrouting"
 	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/GrayCodeAI/reflect/internal/trust"
 
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
@@ -467,10 +468,17 @@ func LoadGlobalSettings() Settings {
 // directory looking for .reflect/settings.json.
 func LoadSettings() Settings {
 	s := LoadGlobalSettings()
-	if project := findProjectSettings(); project != nil {
+	if project, root := findProjectSettings(); project != nil {
 		// Project settings provide repository-safe defaults only. Private
 		// authority stays in the user profile or explicit runtime overrides.
-		s = MergeSettings(s, projectSafeSettings(*project))
+		safe := projectSafeSettings(*project)
+		// Post-edit checks run commands without a prompt, so they need the
+		// same folder trust as project hooks.
+		if trust.AllowProjectAutomation(root) != nil {
+			safe.AutoLint, safe.AutoTest = nil, nil
+			safe.LintCommand, safe.TestCommand = nil, nil
+		}
+		s = MergeSettings(s, safe)
 	}
 	migratePolicySettings(&s)
 	return s
@@ -514,13 +522,13 @@ func projectSafeSettings(project Settings) Settings {
 }
 
 // findProjectSettings walks up from the current working directory looking for
-// a .reflect/settings.json file. Returns nil if none is found. The nearest
-// ancestor wins (no recursive merge — a project settings file fully shadows
-// global settings for its fields).
-func findProjectSettings() *Settings {
+// a .reflect/settings.json file. Returns nil if none is found, else the settings
+// and the folder that holds .reflect. The nearest ancestor wins (no recursive
+// merge — a project settings file fully shadows global settings for its fields).
+func findProjectSettings() (*Settings, string) {
 	cwd, err := os.Getwd()
 	if err != nil {
-		return nil
+		return nil, ""
 	}
 	dir := cwd
 	for {
@@ -528,12 +536,12 @@ func findProjectSettings() *Settings {
 		if data, err := os.ReadFile(candidate); err == nil { // #nosec G304 -- path derived from cwd walk-up
 			var s Settings
 			if err := json.Unmarshal(data, &s); err == nil {
-				return &s
+				return &s, dir
 			}
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return nil // reached filesystem root
+			return nil, "" // reached filesystem root
 		}
 		dir = parent
 	}
