@@ -2,6 +2,8 @@ package oteltrace
 
 import (
 	"context"
+	"net/url"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -48,11 +50,21 @@ func InitOTelSDK(cfg TelemetryConfig) (*OTelProviders, error) {
 
 	// Build trace exporter
 	opts := []otlptracehttp.Option{}
-	if cfg.Endpoint != "" {
+	switch {
+	case cfg.Endpoint == "":
+	case strings.Contains(cfg.Endpoint, "://"):
+		// OTEL_EXPORTER_OTLP_ENDPOINT is a base URL. WithEndpoint takes a bare
+		// host, and WithEndpointURL uses its path as it is.
+		tracesURL, err := url.JoinPath(cfg.Endpoint, "v1", "traces")
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, otlptracehttp.WithEndpointURL(tracesURL))
+	default:
 		opts = append(opts, otlptracehttp.WithEndpoint(cfg.Endpoint))
 	}
-	for k, v := range cfg.Headers {
-		opts = append(opts, otlptracehttp.WithHeaders(map[string]string{k: v}))
+	if len(cfg.Headers) > 0 {
+		opts = append(opts, otlptracehttp.WithHeaders(cfg.Headers))
 	}
 
 	traceExporter, err := otlptracehttp.New(ctx, opts...)
