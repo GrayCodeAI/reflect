@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/storage"
 )
 
 // ContinuityTracker measures the effectiveness of memory across sessions.
@@ -47,7 +49,7 @@ type ContinuityReport struct {
 func NewContinuityTracker(projectDir string) *ContinuityTracker {
 	savePath := ""
 	if projectDir != "" {
-		savePath = filepath.Join(projectDir, ".reflect", "continuity.json")
+		savePath = filepath.Join(storage.ProjectStateDir(projectDir), "continuity.json")
 	}
 	ct := &ContinuityTracker{
 		sessions: make([]ContinuitySession, 0),

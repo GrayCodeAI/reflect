@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/storage"
 )
 
 // RetrievalMetrics tracks memory retrieval effectiveness in real-time.
@@ -45,7 +47,7 @@ type RetrievalReport struct {
 func NewRetrievalMetrics(projectDir string) *RetrievalMetrics {
 	savePath := ""
 	if projectDir != "" {
-		savePath = filepath.Join(projectDir, ".reflect", "retrieval_metrics.json")
+		savePath = filepath.Join(storage.ProjectStateDir(projectDir), "retrieval_metrics.json")
 	}
 	rm := &RetrievalMetrics{
 		entries:  make([]RetrievalEntry, 0, 256),
