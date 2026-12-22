@@ -21,14 +21,15 @@ import (
 // .reflect/worktrees; --all removes every non-main worktree.
 
 var (
-	worktreeCwd    string
-	worktreeBranch string
-	worktreeForce  string
-	worktreeDetach bool
-	worktreeQuiet  bool
-	worktreeAll    bool
-	worktreeDryRun bool
-	worktreeJSON   bool
+	worktreeCwd     string
+	worktreeBranch  string
+	worktreeForce   string
+	worktreeDetach  bool
+	worktreeQuiet   bool
+	worktreeAll     bool
+	worktreeDryRun  bool
+	worktreeJSON    bool
+	worktreeDiscard bool
 )
 
 var worktreeCmd = &cobra.Command{
@@ -40,9 +41,14 @@ var worktreeCmd = &cobra.Command{
   worktree            list all worktrees for this repository
   worktree list       same as above (--json for machine output)
   worktree add <path> create a worktree at <path>
-  worktree clear      remove worktrees under .reflect/worktrees
+  worktree clear      remove worktrees under .reflect/worktrees and their
+                      branches
   worktree clear --all remove every non-main worktree
   worktree clear -n   dry-run: print what would be removed
+
+clear keeps worktrees with uncommitted changes or unmerged commits
+unless --force is given. It never deletes the branch of a worktree
+outside .reflect/worktrees.
 
 add options: -b <branch> create a branch, -B <branch> create or reset
 it, -d detach HEAD, -C <dir> repository to add from.`,
@@ -58,6 +64,7 @@ func init() {
 	f.BoolVarP(&worktreeDetach, "detach", "d", false, "detach HEAD (add)")
 	f.BoolVarP(&worktreeQuiet, "quiet", "q", false, "suppress add output")
 	f.BoolVar(&worktreeAll, "all", false, "clear: remove every non-main worktree, including live entries")
+	f.BoolVar(&worktreeDiscard, "force", false, "clear: also remove worktrees with uncommitted changes or unmerged commits")
 	f.BoolVarP(&worktreeDryRun, "dry-run", "n", false, "clear: print what would be removed without touching the filesystem")
 	f.BoolVarP(&worktreeJSON, "json", "j", false, "emit machine-readable JSON")
 	rootCmd.AddCommand(worktreeCmd)
@@ -168,14 +175,12 @@ func listWorktreesPorcelain(ctx context.Context, repo string) ([]worktreeEntry, 
 	if err != nil {
 		return nil, fmt.Errorf("git worktree list: %w", err)
 	}
-	managedRoot := filepath.Join(repo, ".reflect", "worktrees")
+	managedRoot := string(filepath.Separator) + filepath.Join(".reflect", "worktrees") + string(filepath.Separator)
 	var entries []worktreeEntry
 	var cur *worktreeEntry
 	flush := func() {
 		if cur != nil {
-			if strings.HasPrefix(cur.Path, managedRoot+string(filepath.Separator)) {
-				cur.Managed = true
-			}
+			cur.Managed = strings.Contains(filepath.FromSlash(cur.Path), managedRoot)
 			entries = append(entries, *cur)
 			cur = nil
 		}
@@ -308,12 +313,10 @@ func runWorktreeClear(cmd *cobra.Command, ctx context.Context) error {
 		return err
 	}
 	var targets []worktreeEntry
-	for _, e := range entries {
-		if e.Bare {
-			continue
-		}
-		// Never remove the main worktree (first entry is the repo root).
-		if e.Path == repo {
+	for i, e := range entries {
+		// Git lists the main worktree first. It is never removed, nor is the
+		// worktree this runs in.
+		if i == 0 || e.Bare || e.Path == repo {
 			continue
 		}
 		if worktreeAll || e.Managed {
@@ -328,14 +331,14 @@ func runWorktreeClear(cmd *cobra.Command, ctx context.Context) error {
 	}
 	removed, failed := 0, 0
 	for _, e := range targets {
-		if err := gitworktree.RemoveWorktreeAndBranch(ctx, repo, e.Path, e.Branch, true); err != nil {
-			// Fall back to plain git worktree remove when the helper errors
-			// (e.g. branch already gone).
-			if out, rErr := exec.CommandContext(ctx, "git", "-C", repo, "worktree", "remove", "--force", e.Path).CombinedOutput(); rErr != nil { // #nosec G204 -- fixed git binary; branch/path validated above
-				failed++
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "failed to remove %s: %s\n", e.Path, strings.TrimSpace(string(out)))
-				continue
-			}
+		branch := e.Branch
+		if !e.Managed {
+			branch = "" // the user's own
+		}
+		if err := gitworktree.RemoveWorktreeAndBranch(ctx, repo, e.Path, branch, worktreeDiscard); err != nil {
+			failed++
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "failed to remove %s: %v\n", e.Path, err)
+			continue
 		}
 		removed++
 	}
