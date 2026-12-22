@@ -21,11 +21,13 @@ type stepClient struct {
 	summary  string // what it answers when asked for a summary
 	tokens   int    // the prompt size it reports
 	requests [][]types.RelayMessage
+	prompts  []string // what it was asked to summarize
 }
 
 func (c *stepClient) ManagesResilience() bool { return true }
 
-func (c *stepClient) Chat(context.Context, []types.RelayMessage, types.ChatOptions) (*types.RelayResponse, error) {
+func (c *stepClient) Chat(_ context.Context, messages []types.RelayMessage, _ types.ChatOptions) (*types.RelayResponse, error) {
+	c.prompts = append(c.prompts, messages[0].Content)
 	return &types.RelayResponse{Content: c.summary}, nil
 }
 
@@ -196,4 +198,38 @@ func TestCompactionSummarizesBelowTheEstimatedThreshold(t *testing.T) {
 	s.recordPressureSample(&types.RelayUsage{PromptTokens: 120_000})
 	strategy, _ = s.ManageContextBeforeTurn(t.Context())
 	check(s, strategy)
+}
+
+// All that is left of the start of a long conversation is the summary. The next
+// compaction must build on all of it.
+func TestCompactionKeepsTheEarlierSummary(t *testing.T) {
+	const fact = "The server listens on port 4711."
+	question := func(i int) types.RelayMessage {
+		return types.RelayMessage{Role: "user", Content: fmt.Sprintf("%d: how does part %d talk to the ledger, and why was it split?", i, i*7)}
+	}
+	for name, longResult := range map[string][2]bool{
+		"plain, then with a long result": {false, true},
+		"with a long result, then plain": {true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := &stepClient{summary: strings.Repeat("The agent read one more file. ", 40) + fact}
+			s := NewSessionWithClient(client, "test", "test-model", "", nil, false)
+			for _, long := range longResult {
+				client.prompts = nil
+				msgs := s.RawMessages()
+				for i := range 30 {
+					answer := fmt.Sprintf("Part %d posts to it through a queue, because of locking problems in release %d.", i*7, i)
+					if long && i == 28 {
+						answer = strings.Repeat("something else to know\n", 2000)
+					}
+					msgs = append(msgs, question(i), types.RelayMessage{Role: "assistant", Content: answer})
+				}
+				s.Persistence().SetRawMessages(msgs)
+				s.smartCompact(t.Context())
+			}
+			if !slices.ContainsFunc(client.prompts, func(p string) bool { return strings.Contains(p, fact) }) {
+				t.Errorf("the second summary was made without the end of the first one, from %.200q", client.prompts)
+			}
+		})
+	}
 }

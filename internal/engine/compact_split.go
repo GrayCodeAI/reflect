@@ -101,7 +101,7 @@ func (s *Session) splitTurnCompact(ctx context.Context) {
 	splitPoint, remaining := s.keptTail(raw, fromEnd)
 
 	// Phase 1: Summarize everything before the oversized turn
-	phase1Summary := s.generatePartialSummary(ctx, raw[:splitPoint])
+	phase1Summary := s.generateSummary(ctx, raw[:splitPoint])
 	if phase1Summary == "" {
 		s.compact(ctx) // fallback to boundary-aware truncation
 		return
@@ -125,9 +125,9 @@ func (s *Session) splitTurnCompact(ctx context.Context) {
 	oversized := &remaining[len(remaining)-fromEnd]
 	phase2Summary := s.summarizeOversizedTurn(ctx, *oversized)
 
-	// Build the combined summary
+	// Build the combined summary, marked as the one the next compaction extends
 	var combined strings.Builder
-	combined.WriteString("[Combined summary]\n")
+	combined.WriteString(compact.PriorSummaryPrefix + "\n")
 	combined.WriteString(phase1Summary)
 	combined.WriteString("\n\n[Oversized turn context]\n")
 	if phase2Summary != "" {
@@ -175,51 +175,6 @@ func secondHalfRunes(s string) string {
 	}
 	runes := []rune(s)
 	return string(runes[len(runes)/2:])
-}
-
-// generatePartialSummary generates an LLM summary for a subset of messages.
-func (s *Session) generatePartialSummary(ctx context.Context, messages []types.RelayMessage) string {
-	if len(messages) == 0 {
-		return ""
-	}
-
-	var summaryMsgs []types.RelayMessage
-	compactPrompt := compact.BuildCompactPrompt(compact.CompactPartial)
-	var content strings.Builder
-	content.WriteString(compactPrompt)
-	content.WriteString("\n\nConversation:\n")
-
-	for _, m := range messages {
-		if m.Role == "user" || m.Role == "assistant" {
-			c := truncateRunes(m.Content, 500)
-			content.WriteString(m.Role)
-			content.WriteString(": ")
-			content.WriteString(c)
-			content.WriteString("\n")
-		}
-	}
-
-	summaryMsgs = append(summaryMsgs, types.RelayMessage{
-		Role:    "user",
-		Content: content.String(),
-	})
-
-	if s.ChatLLM() == nil {
-		return ""
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
-	resp, err := s.ChatLLM().Chat(ctx, summaryMsgs, types.ChatOptions{
-		Provider:  s.ChatLLM().Provider(),
-		Model:     s.compactModel(),
-		MaxTokens: 1000,
-	})
-	if err != nil {
-		return ""
-	}
-	return compact.FormatCompactSummary(resp.Content)
 }
 
 // summarizeOversizedTurn summarizes the content of a single oversized message.
