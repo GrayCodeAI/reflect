@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/toolsafety"
+	"github.com/GrayCodeAI/reflect/internal/trust"
 )
 
 // SetupHookRelPath is the worktree setup hook (P1-6/G16), modelled on
@@ -40,7 +41,7 @@ const (
 	SetupFailed  = "failed"  // ran, non-zero exit or timeout
 	SetupSkipped = "skipped" // reserved: hook present but disabled by caller policy
 	SetupAbsent  = "absent"  // no hook file found
-	SetupBlocked = "blocked" // hook path escapes its root via symlink etc.
+	SetupBlocked = "blocked" // repository not trusted, or hook path escapes its root via symlink etc.
 )
 
 // SetupResult reports one hook attempt. Failure is data, not an error:
@@ -106,6 +107,18 @@ func RunWorktreeSetupHook(ctx context.Context, sourceRoot, worktreePath string, 
 		}
 	}
 	if chosen == nil {
+		return res, nil
+	}
+	// The script is repository content, so it needs the same folder trust as
+	// project hooks. A worktree is as trusted as the repository it came from.
+	trustRoot := sourceRoot
+	if trustRoot == "" {
+		trustRoot = wtAbs
+	}
+	if err := trust.AllowProjectAutomation(trustRoot); err != nil {
+		res.Outcome = SetupBlocked
+		res.Script = chosen.script
+		res.Detail = err.Error()
 		return res, nil
 	}
 	// The hook must live inside its discovery root: a symlinked .reflect

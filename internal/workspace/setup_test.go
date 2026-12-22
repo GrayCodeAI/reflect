@@ -5,15 +5,69 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/GrayCodeAI/reflect/internal/trust"
 )
+
+// trustFolder records dir in a throwaway trust store, as `reflect trust add`
+// would, so the test exercises the hook and not the trust gate.
+func trustFolder(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	store, err := trust.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Trust(dir, "test"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The script is repository content: in a clone the user never trusted, spawning
+// a worktree agent must not run it. A trusted repository keeps working, whether
+// the script is checked in or only in the main checkout.
+func TestWorktreeSetupHookNeedsFolderTrust(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup hook is a bash script")
+	}
+	for _, inWorktree := range []bool{true, false} {
+		t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+		t.Setenv("REFLECT_Y0_FOLDER_TRUST", "1")
+		source, wt := t.TempDir(), t.TempDir()
+		root := source
+		if inWorktree {
+			root = wt
+		}
+		writeFile(t, filepath.Join(root, ".reflect", "worktree.setup.sh"), "touch ran.txt\n")
+		marker := filepath.Join(wt, "ran.txt")
+
+		res, err := RunWorktreeSetupHook(context.Background(), source, wt, SetupOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, statErr := os.Stat(marker); statErr == nil {
+			t.Fatalf("inWorktree=%v: setup script of an untrusted repository ran (outcome=%s)", inWorktree, res.Outcome)
+		}
+		if res.Outcome != SetupBlocked || !strings.Contains(res.Detail, "not trusted") {
+			t.Fatalf("inWorktree=%v: outcome=%s detail=%q, want blocked with the trust reason", inWorktree, res.Outcome, res.Detail)
+		}
+
+		trustFolder(t, source)
+		if res, err = RunWorktreeSetupHook(context.Background(), source, wt, SetupOptions{}); err != nil || res.Outcome != SetupRan {
+			t.Fatalf("inWorktree=%v: trusted repository: outcome=%s detail=%q err=%v", inWorktree, res.Outcome, res.Detail, err)
+		}
+	}
+}
 
 func TestWorktreeSetupHookCreatesMarker(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("setup hook is a bash script")
 	}
 	source := t.TempDir()
+	trustFolder(t, source)
 	wt := t.TempDir()
 	// Script lives only in the source repo (uncommitted .reflect/), the
 	// fan-out/mission discovery fallback. It must run with cwd=worktree.
@@ -41,6 +95,7 @@ func TestWorktreeSetupHookCheckedInWinsAndFailureContinues(t *testing.T) {
 		t.Skip("setup hook is a bash script")
 	}
 	source := t.TempDir()
+	trustFolder(t, source)
 	wt := t.TempDir()
 	writeFile(t, filepath.Join(source, ".reflect", "worktree.setup.sh"), "echo source-script\n")
 	writeFile(t, filepath.Join(wt, ".reflect", "worktree.setup.sh"),
@@ -63,6 +118,7 @@ func TestWorktreeSetupHookAbsentAndSymlinkBlocked(t *testing.T) {
 		t.Skip("symlink creation needs privileges on windows")
 	}
 	source := t.TempDir()
+	trustFolder(t, source)
 	wt := t.TempDir()
 	res, err := RunWorktreeSetupHook(context.Background(), source, wt, SetupOptions{})
 	if err != nil || res.Outcome != SetupAbsent {
@@ -97,6 +153,7 @@ func TestWorktreeSetupHookTailCutStaysValidUTF8(t *testing.T) {
 		t.Skip("setup hook is a bash script")
 	}
 	source := t.TempDir()
+	trustFolder(t, source)
 	wt := t.TempDir()
 	// 10 a-bytes, a 4-byte astral rune, then 8189 b-bytes (8203 total):
 	// the tail window starts at byte 11, inside the rune.
