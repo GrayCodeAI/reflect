@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -37,5 +38,30 @@ func TestChangingASettingKeepsAFileWithATypo(t *testing.T) {
 				t.Fatalf("the user's settings were replaced by:\n%s", got)
 			}
 		})
+	}
+}
+
+// Keys this version does not know belong to the user or to a newer version.
+func TestChangingASettingKeepsUnknownKeys(t *testing.T) {
+	path := writeSettingsFile(t, `{"$schema": "settings.schema.json", "Theme": "light", "model": "old", "mcpServers": [{"name": "a"}], "from_a_newer_version": {"on": true}}`)
+	if err := SetGlobalSetting("theme", "dark"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("%v in:\n%s", err, data)
+	}
+	if string(got["$schema"]) != `"settings.schema.json"` || got["from_a_newer_version"] == nil {
+		t.Errorf("unknown keys were dropped:\n%s", data)
+	}
+	if string(got["theme"]) != `"dark"` || got["Theme"] != nil || got["model"] != nil || got["mcpServers"] != nil || got["mcp_servers"] == nil {
+		t.Errorf("known keys were not rewritten:\n%s", data)
+	}
+	if len(LoadGlobalSettings().MCPServers) != 1 {
+		t.Errorf("servers were lost:\n%s", data)
 	}
 }

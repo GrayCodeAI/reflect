@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -834,6 +837,30 @@ func mergeUsageLimitsConfig(base, override *UsageLimitsConfig) *UsageLimitsConfi
 	return &out
 }
 
+// unknownGlobalSettings returns the entries of the user's settings file that
+// are no setting of this version, such as "$schema" or a setting of a newer
+// Reflect. A save has to carry them over: Settings does not hold them.
+func unknownGlobalSettings() map[string]json.RawMessage {
+	data, err := readSettingsFileCached(globalSettingsPath())
+	if err != nil {
+		return nil
+	}
+	var unknown map[string]json.RawMessage
+	if json.Unmarshal(data, &unknown) != nil {
+		return nil
+	}
+	// The second spellings of UnmarshalJSON, then the names of the fields.
+	known := []string{"autoAllow", "maxBudgetUSD", "mcpServers", "allowed_tools", "disallowed_tools"}
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[Settings]()) {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		known = append(known, name)
+	}
+	maps.DeleteFunc(unknown, func(key string, _ json.RawMessage) bool {
+		return slices.ContainsFunc(known, func(name string) bool { return strings.EqualFold(name, key) })
+	})
+	return unknown
+}
+
 // SaveGlobal saves settings to the global config file. It leaves a file that
 // cannot be read alone: s then holds defaults instead of the user's settings.
 func SaveGlobal(s Settings) error {
@@ -843,13 +870,27 @@ func SaveGlobal(s Settings) error {
 	s = stripHostModelSelection(s)
 	dir := filepath.Dir(globalSettingsPath())
 	_ = os.MkdirAll(dir, 0o750)
-	data, err := json.MarshalIndent(s, "", "  ")
+	data, err := json.Marshal(s)
 	if err != nil {
+		return err
+	}
+	if unknown := unknownGlobalSettings(); len(unknown) > 0 {
+		rest, err := json.Marshal(unknown)
+		if err != nil {
+			return err
+		}
+		if string(data) != "{}" {
+			rest = append(append(data[:len(data)-1], ','), rest[1:]...)
+		}
+		data = rest
+	}
+	var out bytes.Buffer
+	if err := json.Indent(&out, data, "", "  "); err != nil {
 		return err
 	}
 	// safewrite keeps the previous 0600 mode (per-user config, unreadable to
 	// other local users) while making the write atomic and symlink-resistant.
-	if err := safewrite.WriteFile(globalSettingsPath(), data); err != nil {
+	if err := safewrite.WriteFile(globalSettingsPath(), out.Bytes()); err != nil {
 		return err
 	}
 	// Invalidate the in-process byte cache so subsequent loads within the
