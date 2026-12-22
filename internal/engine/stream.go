@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -48,6 +49,27 @@ type turnContext struct {
 	noTools     bool
 	lastUserMsg string
 	taskType    string
+}
+
+// fillToolCallIDs gives a new id to each call that has none or one that is
+// taken. Some models omit ids or reuse them in every answer, but hosts and
+// providers match a result to its call by the id.
+func (s *Session) fillToolCallIDs(calls []types.ToolCall) {
+	if len(calls) == 0 {
+		return
+	}
+	taken := map[string]bool{"": true}
+	for _, msg := range s.Persistence().RawMessagesView() {
+		for _, call := range msg.ToolUse {
+			taken[call.ID] = true
+		}
+	}
+	for i := range calls {
+		if taken[calls[i].ID] {
+			calls[i].ID = rand.Text()[:9] // Mistral takes exactly 9 letters and digits
+		}
+		taken[calls[i].ID] = true
+	}
 }
 
 // buildTurnOptions assembles the ChatOptions for a single agentic turn: base
@@ -930,9 +952,13 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			if len(inlineCalls) > 0 {
 				textContent.Reset()
 				textContent.WriteString(cleanText)
-				toolCalls = append(toolCalls, inlineCalls...)
+				for _, call := range inlineCalls {
+					call.ID = "" // the parser counts from zero in each answer
+					toolCalls = append(toolCalls, call)
+				}
 			}
 		}
+		s.fillToolCallIDs(toolCalls)
 		// Tool-free turns are authoritative even if a provider emits unsolicited
 		// tool calls. Do not inspect the repository or render tool activity just
 		// because a model returned tools that were not offered for this turn.
