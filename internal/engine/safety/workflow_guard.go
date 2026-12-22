@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/GrayCodeAI/reflect/internal/permissions"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 )
 
@@ -124,21 +125,18 @@ func (g SpecWorkflowGuard) denialReason(toolName string) string {
 	}
 }
 
-// isSafeTestCommand reports whether a Bash command is a safe test invocation
-// (read-only, non-destructive). Used to gate test runs during spec stage.
+// specTestRules are the commands AllowTests lets through before the
+// implementation is approved.
+var specTestRules = []string{
+	"go test*", "npm test*", "npm run test*", "pytest*", "cargo test*",
+	"mix test*", "bun test*", "deno test*", "npx jest*", "npx vitest*",
+	"make test*", "bundle exec rspec*",
+}
+
+// isSafeTestCommand reports whether a Bash line runs tests and nothing else.
+// Used to gate test runs during spec stage.
 func isSafeTestCommand(cmd string) bool {
-	trimmed := strings.TrimSpace(strings.ToLower(cmd))
-	safePrefixes := []string{
-		"go test", "npm test", "npm run test", "pytest", "cargo test",
-		"mix test", "bun test", "deno test", "npx jest", "npx vitest",
-		"make test", "bundle exec rspec",
-	}
-	for _, prefix := range safePrefixes {
-		if strings.HasPrefix(trimmed, prefix) {
-			return true
-		}
-	}
-	return false
+	return permissions.AllowRulesMatch("Bash", specTestRules, strings.ToLower(cmd))
 }
 
 func constitutionExistsForSlug(slug string) bool {
