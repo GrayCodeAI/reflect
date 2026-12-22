@@ -158,6 +158,32 @@ func TestPrepareSession_ContinueIncludesTheTurnACrashCutOff(t *testing.T) {
 	}
 }
 
+func TestPrepareSessionKeepsASessionThatHasTheRequestedID(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	oldResumeID, oldContinueFlag, oldSessionIDFlag := resumeID, continueFlag, sessionIDFlag
+	t.Cleanup(func() { resumeID, continueFlag, sessionIDFlag = oldResumeID, oldContinueFlag, oldSessionIDFlag })
+	resumeID, continueFlag, sessionIDFlag = "", false, "audit"
+
+	if err := session.Save(&session.Session{ID: "audit", Messages: []session.Message{{Role: "user", Content: "one"}, {Role: "assistant", Content: "two"}}}); err != nil {
+		t.Fatal(err)
+	}
+	sess := engine.NewSession("test-provider", "test-model", "system", nil)
+	id, _, err := prepareSession(sess)
+	if err == nil { // as print mode and the TUI go on
+		sess.AddUser("three")
+		saveRelaySession(id, sess)
+	} else if !strings.Contains(err.Error(), "--resume") {
+		t.Errorf("error does not say how to go on: %v", err)
+	}
+	saved, err := session.Load("audit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Messages) != 2 || saved.Messages[0].Content != "one" {
+		t.Fatalf("--session-id replaced the existing conversation with %+v", saved.Messages)
+	}
+}
+
 func TestPrepareSessionRejectsInvalidSessionID(t *testing.T) {
 	oldResumeID := resumeID
 	oldContinueFlag := continueFlag

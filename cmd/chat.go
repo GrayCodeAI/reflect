@@ -72,10 +72,9 @@ func prepareSession(sess *engine.Session) (string, *session.Session, error) {
 		if err := session.ValidateID(sessionIDFlag); err != nil {
 			return "", nil, fmt.Errorf("invalid --session-id: %w", err)
 		}
-		if existing, err := session.Load(sessionIDFlag); err == nil {
-			if err := existing.CheckWorkspace(nil); err != nil {
-				return "", nil, err
-			}
+		if _, err := session.Load(sessionIDFlag); err == nil {
+			// Saving the new conversation would replace the old one.
+			return "", nil, fmt.Errorf("session %q already exists; use --resume", sessionIDFlag)
 		} else if !errors.Is(err, session.ErrNotFound) {
 			return "", nil, err
 		}
