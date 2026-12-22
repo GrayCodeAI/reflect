@@ -90,6 +90,13 @@ func workerUsageAttribution(cfg Config, subagentID, workDir string) engine.Usage
 // in an isolated git worktree for each feature.
 func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
 	return func(ctx context.Context, feature *Feature, missionDir string, cfg Config) (*Handoff, error) {
+		// The branch of a failed attempt is deleted with its worktree. The one
+		// of a finished feature is its result, and a fix works on the branch
+		// that it repairs.
+		discardBranch := feature.Branch
+		if branchExists(ctx, cfg.RepoDir, feature.Branch) {
+			discardBranch = ""
+		}
 		// Create worktree for isolation
 		wtPath, err := createWorktree(ctx, cfg.RepoDir, cfg.BaseBranch, feature.Branch)
 		if err != nil {
@@ -98,10 +105,13 @@ func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
 		// Use a detached context for cleanup so that cancellation of the
 		// mission context (Ctrl-C, timeout) does not kill the cleanup
 		// command. Without this, git worktree remove is killed before it
-		// runs and the worktree leaks on disk permanently (C4 fix). The
-		// feature branch is deleted alongside so retries (H9) never collide
-		// with the previous attempt's branch.
-		defer removeWorktreeDetached(cfg.RepoDir, wtPath, feature.Branch)
+		// runs and the worktree leaks on disk permanently (C4 fix).
+		keepWorktree := false
+		defer func() {
+			if !keepWorktree {
+				removeWorktreeDetached(cfg.RepoDir, wtPath, discardBranch)
+			}
+		}()
 
 		// Worktree setup hook (.reflect/worktree.setup.sh, P1-6): run in the
 		// fresh worktree (copy env, install deps). Timeout-bounded inside;
@@ -221,7 +231,12 @@ func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
 			return nil, streamErr
 		}
 
-		// Check for commit
+		// The worktree goes away, so commit what the worker did not.
+		if _, err := engine.CommitWorktree(ctx, wtPath, fmt.Sprintf("mission(%s): %s", feature.ID, feature.Description)); err != nil {
+			keepWorktree = true
+			return nil, fmt.Errorf("worker left uncommitted changes in %s: %w", wtPath, err)
+		}
+		discardBranch = ""
 		commitID := getLastCommit(ctx, wtPath)
 		filesChanged := getChangedFiles(ctx, wtPath, cfg.BaseBranch)
 		testsPassed := runTests(ctx, wtPath)
@@ -311,16 +326,17 @@ func readOnlyWorkerTools() []tool.Tool {
 // the agent that writes the code is never the agent that signs off on it.
 func ReadOnlyValidationWorker(provider, model, systemPrompt string) WorkerFunc {
 	return func(ctx context.Context, feature *Feature, missionDir string, cfg Config) (*Handoff, error) {
-		wtPath, err := createWorktree(ctx, cfg.RepoDir, cfg.BaseBranch, feature.Branch)
+		// No branch: this judges the handed-off commit and leaves the
+		// feature's branch alone.
+		wtPath, err := createWorktree(ctx, cfg.RepoDir, cfg.BaseBranch, "")
 		if err != nil {
 			return nil, fmt.Errorf("worktree: %w", err)
 		}
 		// Detached-context cleanup (M6): the old `defer removeWorktree(ctx,...)`
 		// used the caller's cancellable context, so a cancelled mission killed
 		// `git worktree remove` before it ran and the worktree leaked on disk
-		// permanently. Also delete the branch so a subsequent validation or
-		// retry cannot collide with it.
-		defer removeWorktreeDetached(cfg.RepoDir, wtPath, feature.Branch)
+		// permanently.
+		defer removeWorktreeDetached(cfg.RepoDir, wtPath, "")
 
 		validationPrompt := fmt.Sprintf(
 			"You are validating the implementation of feature: %s\n\nDescription: %s\n\n"+
@@ -387,6 +403,8 @@ func ReadOnlyValidationWorker(provider, model, systemPrompt string) WorkerFunc {
 	}
 }
 
+// createWorktree checks out branch, created from baseBranch unless it exists, in
+// a temporary directory. Without a branch it checks out baseBranch detached.
 func createWorktree(ctx context.Context, repoDir, baseBranch, branch string) (string, error) {
 	dir, err := exec.CommandContext(ctx, "mktemp", "-d").Output()
 	if err != nil {
@@ -394,24 +412,19 @@ func createWorktree(ctx context.Context, repoDir, baseBranch, branch string) (st
 	}
 	wtPath := strings.TrimSpace(string(dir))
 
+	args := []string{"worktree", "add", "-b", branch, wtPath, baseBranch}
+	switch {
+	case branch == "":
+		args = []string{"worktree", "add", "--detach", wtPath, baseBranch}
+	case branchExists(ctx, repoDir, branch):
+		// A fix goes on where the branch ends, and a leaked branch must
+		// not make every retry fail (H9).
+		args = []string{"worktree", "add", wtPath, branch}
+	}
 	// #nosec G204 -- binary is the fixed string "git"; branch/wtPath/baseBranch come from internal mission state, not raw external input
-	cmd := exec.CommandContext(ctx, "git", "worktree", "add", "-b", branch, wtPath, baseBranch)
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = repoDir
 	if out, err := cmd.CombinedOutput(); err != nil {
-		// The branch already exists (retry with leaked branch, or a
-		// validation worker on the implementation worker's branch): fall
-		// back to checking out the existing branch instead of failing (H9).
-		if strings.Contains(string(out), "already exists") {
-			// #nosec G204 -- binary is the fixed string "git"; wtPath/branch come from internal mission state, not raw external input
-			fallback := exec.CommandContext(ctx, "git", "worktree", "add", wtPath, branch)
-			fallback.Dir = repoDir
-			if fout, ferr := fallback.CombinedOutput(); ferr == nil {
-				return wtPath, nil
-			} else if !strings.Contains(string(fout), "already") {
-				_ = os.RemoveAll(wtPath)
-				return "", fmt.Errorf("%s: %w", strings.TrimSpace(string(fout)), ferr)
-			}
-		}
 		// Clean up the temp directory created by mktemp so it doesn't
 		// leak on disk when git worktree add fails (C5 fix).
 		_ = os.RemoveAll(wtPath)
@@ -420,9 +433,15 @@ func createWorktree(ctx context.Context, repoDir, baseBranch, branch string) (st
 	return wtPath, nil
 }
 
+func branchExists(ctx context.Context, repoDir, branch string) bool {
+	cmd := exec.CommandContext(ctx, "git", "show-ref", "--verify", "--quiet", "refs/heads/"+branch) // #nosec G204 -- fixed git executable
+	cmd.Dir = repoDir
+	return cmd.Run() == nil
+}
+
 // removeWorktreeDetached removes a git worktree using a fresh, non-cancellable
 // context with a generous timeout. This ensures cleanup runs even when the
-// mission context was cancelled (C4 fix). The worktree's branch is deleted
+// mission context was cancelled (C4 fix). A non-empty branch is deleted
 // afterwards (best-effort) so retries never collide with a leaked branch (H9).
 // The original removeWorktree used the caller's context, which meant a
 // cancelled mission would kill the cleanup command before it could run,

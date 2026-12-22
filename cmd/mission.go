@@ -340,10 +340,9 @@ func missionVerifyFunc(m *mission.Mission, command string, validator mission.Wor
 		if strings.TrimSpace(command) != "" {
 			return missionRunVerifyCommand(ctx, command, m.Config.RepoDir, feature, handoff)
 		}
-		// The implementation worker removes its worktree (and branch) when
-		// it returns, but the commit stays in the object store: point the
-		// validator at the handed-off commit so it judges the change, not
-		// the base branch.
+		// The implementation worker removes its worktree when it returns:
+		// point the validator at the handed-off commit so it judges the
+		// change, not the base branch.
 		valCfg := m.Config
 		if handoff.CommitID != "" {
 			valCfg.BaseBranch = handoff.CommitID

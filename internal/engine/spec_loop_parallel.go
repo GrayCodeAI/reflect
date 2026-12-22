@@ -240,6 +240,12 @@ func canRunParallelGitWorktrees(ctx context.Context, repoDir string) bool {
 }
 
 func commitWorktreeSlice(ctx context.Context, wtPath, slug string, task spec.Task) (bool, error) {
+	return CommitWorktree(ctx, wtPath, fmt.Sprintf("spec(%s): %s", slug, strings.TrimSpace(task.Description)))
+}
+
+// CommitWorktree commits everything an agent left uncommitted in its worktree,
+// except .reflect, and reports whether there was anything to commit.
+func CommitWorktree(ctx context.Context, wtPath, message string) (bool, error) {
 	dirty, err := gitCmdOutput(ctx, wtPath, "status", "--porcelain", "--", ".", ":(exclude).reflect")
 	if err != nil {
 		return false, fmt.Errorf("worktree status: %w", err)
@@ -248,11 +254,10 @@ func commitWorktreeSlice(ctx context.Context, wtPath, slug string, task spec.Tas
 		return false, nil
 	}
 	if _, err := gitCmdOutput(ctx, wtPath, "add", "-A", "--", ".", ":(exclude).reflect"); err != nil {
-		return false, fmt.Errorf("stage slice changes: %w", err)
+		return false, fmt.Errorf("stage worktree changes: %w", err)
 	}
-	msg := fmt.Sprintf("spec(%s): %s", slug, strings.TrimSpace(task.Description))
-	if _, err := gitCmdWithIdentity(ctx, wtPath, "commit", "-m", msg); err != nil {
-		return false, fmt.Errorf("commit slice changes: %w", err)
+	if _, err := gitCmdWithIdentity(ctx, wtPath, "commit", "-m", message); err != nil {
+		return false, fmt.Errorf("commit worktree changes: %w", err)
 	}
 	return true, nil
 }
