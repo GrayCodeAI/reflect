@@ -184,6 +184,7 @@ func TestPrivateProviderIsNeverReplaced(t *testing.T) {
 	}{
 		{"private, no key", "my-box", false, true},
 		{"private, usable", "my-box", true, false},
+		{"local, no address", "ollama", false, true},
 		{"cloud, no key", "anthropic", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

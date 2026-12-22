@@ -231,27 +231,25 @@ func resolveSelection(settings reflectconfig.Settings) reflectconfig.Selection {
 	})
 }
 
-// checkPrivateProvider refuses a selection that would send prompts elsewhere
-// than the private provider the user chose. Relay replaces a chosen provider
-// it can't use (say, its key is missing) with any other configured one. From
-// one of custom_providers or Ollama, that could hand a cloud service what was
-// meant to stay on the user's own.
+// checkPrivateProvider refuses to start with a private provider (Ollama or one
+// of custom_providers) that isn't configured while another provider is. Relay up
+// to 1.2.0 then hands the prompt to that other one, which could be a cloud
+// service; later versions fail at the first request instead.
 func checkPrivateProvider(settings reflectconfig.Settings, selection reflectconfig.Selection) error {
 	if firstNonEmptyTrimmed(provider, settings.Provider) != "" {
 		return nil // an explicit choice is never replaced
 	}
-	stored := reflectconfig.ActiveProvider(context.Background())
+	ctx := context.Background()
+	stored := reflectconfig.ActiveProvider(ctx)
 	chosen := gateway.NormalizeProviderID(stored)
-	if chosen == "" || chosen == gateway.NormalizeProviderID(selection.Provider) {
+	if chosen == "" || (chosen != configProviderOllama && !isCustomProvider(settings, chosen)) {
 		return nil
 	}
-	if chosen != configProviderOllama && !isCustomProvider(settings, chosen) {
+	if chosen == gateway.NormalizeProviderID(selection.Provider) &&
+		(!selection.HasConfiguredDeployment || reflectconfig.ProviderConfigured(ctx, settings, chosen)) {
 		return nil
 	}
-	if selection.Provider == "" {
-		return fmt.Errorf("the selected provider %q can't be used: check its key and address with /config or reflect preflight", stored)
-	}
-	return fmt.Errorf("the selected provider %q can't be used, and Reflect won't send your prompt to %q instead: check its key and address with /config or reflect preflight, or choose another one with: reflect config provider NAME", stored, selection.Provider)
+	return fmt.Errorf("the selected provider %q can't be used, and Reflect won't send your prompt to another one instead: check its key and address with /config or reflect preflight, or choose another one with: reflect config provider NAME", stored)
 }
 
 // isCustomProvider reports whether id is one of the user's custom_providers.
