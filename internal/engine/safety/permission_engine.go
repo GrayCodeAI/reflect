@@ -364,7 +364,7 @@ func (pe *PermissionEngine) CheckTool(ctx context.Context, tc ToolCallInfo) (boo
 // the engine so remembered decisions and user approval keep their semantics.
 func (pe *PermissionEngine) CheckToolSnapshot(ctx context.Context, tc ToolCallInfo, snapshot PolicySnapshot) Decision {
 	// Spec-stage gate (proposal C): consulted for preview accuracy.
-	if d, handled := pe.specStageDecision(ctx, tc, canonicalToolName(tc.Name)); handled {
+	if d, handled := pe.SpecStageDecision(ctx, tc, canonicalToolName(tc.Name)); handled {
 		return pe.decorateDecision(tc, d, true)
 	}
 	// Build a fresh engine from the snapshot instead of copying *pe. Copying
@@ -431,7 +431,7 @@ func (pe *PermissionEngine) decorateDecision(tc ToolCallInfo, d Decision, record
 // CheckToolDecision remains the compatibility API that performs the prompt.
 func (pe *PermissionEngine) EvaluateTool(ctx context.Context, tc ToolCallInfo) Decision {
 	// Spec-stage gate (proposal C): consulted for preview accuracy.
-	if d, handled := pe.specStageDecision(ctx, tc, canonicalToolName(tc.Name)); handled {
+	if d, handled := pe.SpecStageDecision(ctx, tc, canonicalToolName(tc.Name)); handled {
 		return pe.decorateDecision(tc, d, false)
 	}
 	// Build a fresh engine with PromptFn nil (so it returns Ask instead of
@@ -894,12 +894,13 @@ func (pe *PermissionEngine) workflowGuard() SpecWorkflowGuard {
 
 // SpecStageDecision is the exported entry point used by the session/tool
 // execution layer. It delegates to the workflow-layer SpecWorkflowGuard.
+// It never prompts: DecisionAsk means that CheckTool has to ask the user.
 func (pe *PermissionEngine) SpecStageDecision(ctx context.Context, tc ToolCallInfo, toolName string) (Decision, bool) {
-	return pe.specStageDecision(ctx, tc, toolName)
-}
-
-func (pe *PermissionEngine) specStageDecision(ctx context.Context, tc ToolCallInfo, toolName string) (Decision, bool) {
-	return pe.workflowGuard().Evaluate(ctx, tc, toolName)
+	guard := pe.workflowGuard()
+	guard.Prompt = func(context.Context, ToolCallInfo, string) Decision {
+		return Decision{Outcome: DecisionAsk, Reason: ReasonUserPrompt, Message: "Permission approval required."}
+	}
+	return guard.Evaluate(ctx, tc, toolName)
 }
 
 func (pe *PermissionEngine) phaseGatesPass() bool {

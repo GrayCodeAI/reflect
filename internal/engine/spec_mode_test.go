@@ -170,6 +170,28 @@ func TestSpecMode_ApproveImplementationAlwaysPrompts(t *testing.T) {
 	}
 }
 
+// "Always" stores a rule before it answers, as the ACP server and the TUI do.
+func TestSpecMode_ApprovalCanBeAnsweredWithAlways(t *testing.T) {
+	s, _ := newSpecModeSession(true)
+	s.PermSvc().SetSpecStage(safety.SpecStageTasks)
+	prompts := 0
+	s.SetPermissionFn(func(req safety.PermissionRequest) {
+		prompts++
+		s.PermSvc().RememberSessionExact(req.ToolName, req.Identity, true)
+		req.Response <- true
+	})
+	done := make(chan toolExecResult, 1)
+	go func() { done <- runSpecTool(t, s, "ApproveImplementation", map[string]interface{}{}) }()
+	select {
+	case res := <-done:
+		if res.isErr || prompts != 1 {
+			t.Errorf("approved once, got error=%v after %d prompts: %q", res.isErr, prompts, res.output)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the session hangs on the answer")
+	}
+}
+
 func TestSpecMode_ApproveImplementationDeniedStaysGated(t *testing.T) {
 	s, _ := newSpecModeSession(false)
 	s.PermSvc().SetSpecStage(safety.SpecStageTasks)

@@ -921,7 +921,7 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 	// independent of the permission/autonomy engine. Blocks writes/exec during
 	// an active spec workflow until ApproveImplementation.
 	if s.deps.permissions != nil {
-		if d, handled := s.deps.permissions.SpecStageDecision(ctx, safety.ToolCallInfo{Name: tc.Name, ID: tc.ID, Args: tc.Arguments}, tc.Name); handled && d.Outcome != safety.DecisionAllow {
+		if d, handled := s.deps.permissions.SpecStageDecision(ctx, safety.ToolCallInfo{Name: tc.Name, ID: tc.ID, Args: tc.Arguments}, tc.Name); handled && d.Outcome == safety.DecisionDeny {
 			return finishDenied("denied", d.Message)
 		}
 	}

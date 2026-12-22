@@ -1070,12 +1070,11 @@ func (s *PermissionService) SpecStageDecision(ctx context.Context, tc safety.Too
 	if s == nil {
 		return safety.Decision{}, false
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.perm == nil {
+	perm := s.engineCopy()
+	if perm == nil {
 		return safety.Decision{}, false
 	}
-	return s.perm.SpecStageDecision(ctx, tc, toolName)
+	return perm.SpecStageDecision(ctx, tc, toolName)
 }
 
 // SpecPhaseProgress returns the current and total implementation phases.
