@@ -184,14 +184,14 @@ func (lt *LimitTracker) MaxBudgetUSD() float64 {
 	return lt.limits.MaxBudgetUSD
 }
 
+// SetMaxBudgetUSD configures the session budget. A positive budget also
+// replaces MaxCostUSD, so IsExceeded enforces the configured amount instead of
+// the default cap; 0 (nothing configured) leaves the default cap in place.
 func (lt *LimitTracker) SetMaxBudgetUSD(f float64) {
 	lt.mu.Lock()
 	defer lt.mu.Unlock()
 	lt.limits.MaxBudgetUSD = f
-	if lt.limits.MaxCostUSD == 0 {
-		// Honor the documented contract: MaxCostUSD defaults to MaxBudgetUSD.
-		// Keeps IsExceeded's cost guard consistent with the budget configured
-		// through Session.SetMaxBudgetUSD.
+	if f > 0 || lt.limits.MaxCostUSD == 0 {
 		lt.limits.MaxCostUSD = f
 	}
 }

@@ -236,6 +236,31 @@ func TestLimitTracker_SetMaxBudgetUSD_SyncsCostLimit(t *testing.T) {
 	}
 }
 
+// A configured budget replaces the default $10 cap in both directions: a larger
+// one must not stop early, and a smaller one must also count delegated spend.
+func TestLimitTracker_SetMaxBudgetUSD_ReplacesDefaultCap(t *testing.T) {
+	raised := NewLimitTracker(DefaultLimits())
+	raised.SetMaxBudgetUSD(50)
+	raised.SetCostUSD(12)
+	if exceeded, reason := raised.IsExceeded(); exceeded {
+		t.Errorf("stopped at $12 of a $50 budget: %s", reason)
+	}
+
+	lowered := NewLimitTracker(DefaultLimits())
+	lowered.SetMaxBudgetUSD(2)
+	lowered.Child(0).SetCostUSD(3)
+	if exceeded, _ := lowered.IsExceeded(); !exceeded {
+		t.Error("sub-agents spent $3 of a $2 budget and the session may continue")
+	}
+
+	unset := NewLimitTracker(DefaultLimits())
+	unset.SetMaxBudgetUSD(0)
+	unset.SetCostUSD(10)
+	if exceeded, _ := unset.IsExceeded(); !exceeded {
+		t.Error("no configured budget removed the default cap")
+	}
+}
+
 func TestChildLimitTrackerChargesAncestors(t *testing.T) {
 	root := NewLimitTracker(SafetyLimits{MaxTurns: 4, MaxBudgetUSD: 2})
 	first, second := root.Child(20), root.Child(3)
