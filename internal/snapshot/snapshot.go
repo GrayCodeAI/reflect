@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/filelock"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 )
 
@@ -52,12 +53,11 @@ func New(projectDir string) *Tracker {
 
 // Init initializes the shadow git repository if it doesn't exist.
 func (t *Tracker) Init() error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	if err := os.MkdirAll(t.shadowDir, 0o750); err != nil {
+	unlock, err := t.lock(context.Background())
+	if err != nil {
 		return err
 	}
+	defer unlock()
 
 	// Check if already initialized
 	if _, err := os.Stat(filepath.Join(t.shadowDir, ".git")); err == nil {
@@ -91,8 +91,11 @@ func (t *Tracker) Track(message string) (string, error) {
 // TrackCtx is like Track but respects ctx, allowing callers to bound slow
 // git operations (e.g., a hung filesystem) and avoid goroutine leaks.
 func (t *Tracker) TrackCtx(ctx context.Context, message string) (string, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	unlock, err := t.lock(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	return t.track(ctx, message)
 }
 
@@ -137,8 +140,11 @@ func (t *Tracker) track(ctx context.Context, message string) (string, error) {
 // the files are now, with all edits made since the last snapshot, becomes the
 // newest snapshot first, so nothing is lost.
 func (t *Tracker) Restore(hash string) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	unlock, err := t.lock(context.Background())
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	if _, err := t.track(context.Background(), "before restoring "+hash); err != nil {
 		return fmt.Errorf("save the current files: %w", err)
@@ -228,8 +234,11 @@ func (t *Tracker) History(limit int) ([]Patch, error) {
 
 // Cleanup runs garbage collection on the shadow repo.
 func (t *Tracker) Cleanup(maxAge time.Duration) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	unlock, err := t.lock(context.Background())
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	cutoff := time.Now().Add(-maxAge).Format(time.RFC3339)
 	if err := t.gitWork("reflog", "expire", "--expire="+cutoff, "--all"); err != nil {
 		return fmt.Errorf("reflog expire: %w", err)
@@ -245,7 +254,6 @@ func (t *Tracker) gitWork(args ...string) error {
 }
 
 func (t *Tracker) gitWorkCtx(ctx context.Context, args ...string) error {
-	t.clearStaleIndexLock()
 	args = append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)
 	cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- fixed git executable
 	cmd.Dir = t.shadowDir
@@ -266,7 +274,6 @@ func (t *Tracker) gitWorkOutput(args ...string) (string, error) {
 }
 
 func (t *Tracker) gitWorkOutputCtx(ctx context.Context, args ...string) (string, error) {
-	t.clearStaleIndexLock()
 	args = append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)
 	cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- fixed git executable
 	cmd.Dir = t.shadowDir
@@ -279,9 +286,24 @@ func (t *Tracker) gitWorkOutputCtx(ctx context.Context, args ...string) (string,
 	return string(out), err
 }
 
-// clearStaleIndexLock removes a leftover index.lock from a git process that
-// was killed mid-operation. Without this, every later snapshot fails with
-// "Unable to create .../index.lock: File exists".
-func (t *Tracker) clearStaleIndexLock() {
+// lock keeps other goroutines and other Reflect processes from changing the
+// shadow repository until the returned function is called.
+func (t *Tracker) lock(ctx context.Context) (func(), error) {
+	t.mu.Lock()
+	unlock, locked, err := filelock.TryLockContext(ctx, filepath.Join(t.shadowDir, "lock"), 0)
+	if err == nil && !locked {
+		err = ctx.Err()
+	}
+	if err != nil {
+		t.mu.Unlock()
+		return nil, err
+	}
+	// No git process is running, so this one was left by one that was killed.
+	// Without this, every later snapshot fails with
+	// "Unable to create .../index.lock: File exists".
 	_ = os.Remove(filepath.Join(t.shadowDir, ".git", "index.lock"))
+	return func() {
+		unlock()
+		t.mu.Unlock()
+	}, nil
 }

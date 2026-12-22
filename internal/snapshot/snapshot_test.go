@@ -2,10 +2,12 @@ package snapshot
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func setupTestProject(t *testing.T) string {
@@ -214,6 +216,60 @@ func TestTracker_RestoreLosesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(map[string]string{"main.go": "package main // by hand\n", "agent.go": "package agent\n", "notes.txt": "by hand\n"})
+}
+
+// The agent takes snapshots in the background. Meanwhile /snapshot looks at the
+// history, and another window works on the same project.
+func TestTracker_LeavesARunningSnapshotAlone(t *testing.T) {
+	dir := setupTestProject(t)
+	first, second := New(dir), New(dir)
+	if err := first.Init(); err != nil {
+		t.Fatal(err)
+	}
+	// Git runs the filter in the middle of a snapshot.
+	started, finish := filepath.Join(t.TempDir(), "started"), filepath.Join(t.TempDir(), "finish")
+	filter := fmt.Sprintf("touch '%s'; until test -e '%s'; do sleep 0.05; done; cat", started, finish)
+	if err := first.gitWork("config", "filter.wait.clean", filter); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{".gitattributes": "*.txt filter=wait\n", "a.txt": "a\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	firstDone, secondDone := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := first.Track("first")
+		firstDone <- err
+	}()
+	for start := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		} else if time.Since(start) > 30*time.Second {
+			t.Fatal("the first snapshot did not start")
+		}
+	}
+
+	if _, err := second.History(1); err != nil {
+		t.Errorf("history during a snapshot: %v", err)
+	}
+	go func() {
+		_, err := second.Track("second")
+		secondDone <- err
+	}()
+	time.Sleep(200 * time.Millisecond)
+	if err := os.WriteFile(finish, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-firstDone; err != nil {
+		t.Errorf("first snapshot: %v", err)
+	}
+	if err := <-secondDone; err != nil {
+		t.Errorf("second snapshot: %v", err)
+	}
+	if _, err := first.Track("third"); err != nil {
+		t.Errorf("a later snapshot: %v", err)
+	}
 }
 
 func TestTracker_Diff(t *testing.T) {
