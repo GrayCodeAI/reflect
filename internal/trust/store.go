@@ -180,12 +180,19 @@ func IsProjectPath(path string) bool {
 // Generic temp dirs used in tests are not gated — only well-known project
 // automation roots like <repo>/.reflect/plugins.
 func RequiresFolderTrust(path string) bool {
+	_, required := folderToTrust(path)
+	return required
+}
+
+// folderToTrust returns the folder whose trust decides whether path may load,
+// and whether trust is needed at all.
+func folderToTrust(path string) (string, bool) {
 	abs, err := canonicalize(path)
 	if err != nil {
-		return true
+		return path, true
 	}
 	if !IsProjectPath(abs) {
-		return false
+		return "", false
 	}
 	sep := string(filepath.Separator)
 	markers := []string{
@@ -206,14 +213,32 @@ func RequiresFolderTrust(path string) bool {
 	}
 	for _, m := range markers {
 		if strings.Contains(abs, m) || strings.HasSuffix(abs, m) {
-			return true
+			return abs, true
 		}
 		// also when path ends with .reflect/plugins etc.
 		if strings.HasSuffix(abs, filepath.FromSlash(strings.TrimPrefix(m, sep))) {
-			return true
+			return abs, true
 		}
 	}
-	return false
+	// A repository can ship .reflect/hooks as a symlink to a folder with an
+	// ordinary name. Judge the path as written too: the repository that holds
+	// the link must be trusted, wherever the link points. A link in the user's
+	// own Reflect folders (a dotfiles checkout, say) needs no trust.
+	written, err := filepath.Abs(path)
+	if err != nil {
+		return path, true
+	}
+	for _, root := range []string{storage.ConfigDir(), storage.StateDir(), storage.CacheDir()} {
+		if own, err := filepath.Abs(root); err == nil && hasPathPrefix(written, own) {
+			return "", false
+		}
+	}
+	for _, m := range markers {
+		if i := strings.Index(written, m); i >= 0 {
+			return written[:i] + sep, true
+		}
+	}
+	return "", false
 }
 
 // AllowLoadPath gates loading automation from path.
@@ -223,10 +248,11 @@ func AllowLoadPath(path string) error {
 	if !Enabled() {
 		return nil
 	}
-	if !RequiresFolderTrust(path) {
+	folder, required := folderToTrust(path)
+	if !required {
 		return nil
 	}
-	return AllowProjectAutomation(path)
+	return AllowProjectAutomation(folder)
 }
 
 func canonicalize(path string) (string, error) {

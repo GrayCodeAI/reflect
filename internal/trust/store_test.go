@@ -100,3 +100,81 @@ func TestAllowLoadPathProjectPlugins(t *testing.T) {
 		}
 	}
 }
+
+// Git can store a symlink, so a clone may ship .reflect/hooks as a link to a
+// folder with an ordinary name. The gate must judge the path Reflect loads
+// from, not only where the link points.
+func TestAllowLoadPathSymlinkedAutomationFolder(t *testing.T) {
+	flags.ResetForTest()
+	t.Cleanup(flags.ResetForTest)
+	flags.SetForTest(flags.EnvFolderTrust, true)
+
+	outside := t.TempDir()
+	for _, tc := range []struct {
+		name, link, target string
+	}{
+		{"hooks folder inside the repository", ".reflect/hooks", "automation"},
+		{"hooks folder outside the repository", ".claude/hooks", outside},
+		{"whole .reflect folder", ".reflect", "automation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+			t.Setenv("REFLECT_CONFIG_DIR", t.TempDir())
+			repo := t.TempDir()
+			target := tc.target
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(repo, target)
+			}
+			if err := os.MkdirAll(filepath.Join(target, "hooks"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(repo, filepath.FromSlash(tc.link))
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+			hooks := link
+			if filepath.Base(link) == ".reflect" {
+				hooks = filepath.Join(link, "hooks")
+			}
+
+			if err := AllowLoadPath(hooks); err == nil {
+				t.Fatalf("%s -> %s loads from an untrusted repository", tc.link, tc.target)
+			}
+
+			store, err := Open("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Trust(repo, "test"); err != nil {
+				t.Fatal(err)
+			}
+			if err := AllowLoadPath(hooks); err != nil {
+				t.Fatalf("trusted repository: %v", err)
+			}
+		})
+	}
+}
+
+// A user may keep ~/.reflect/hooks as a link into a dotfiles checkout. That is
+// the user's own folder and needs no trust.
+func TestAllowLoadPathSymlinkedUserFolder(t *testing.T) {
+	flags.ResetForTest()
+	t.Cleanup(flags.ResetForTest)
+	flags.SetForTest(flags.EnvFolderTrust, true)
+
+	cfg := filepath.Join(t.TempDir(), ".reflect")
+	t.Setenv("REFLECT_CONFIG_DIR", cfg)
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	if err := os.MkdirAll(cfg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(cfg, "hooks")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if err := AllowLoadPath(filepath.Join(cfg, "hooks")); err != nil {
+		t.Fatalf("the user's own hooks folder was refused: %v", err)
+	}
+}
