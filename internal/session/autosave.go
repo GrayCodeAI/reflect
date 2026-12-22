@@ -104,10 +104,11 @@ type LockFile struct {
 	fl   *flock.Flock
 }
 
-// AcquireExistingLock takes the writer lock for a continuation. Since lock
-// files live past release, first verify the session before creating its first
-// lock file. A request for an unknown ID must not leave permanent files.
-// Callers load the current session after acquiring the lock.
+// AcquireExistingLock takes the writer lock for a continuation and moves what a
+// crash left in the WAL into the session file. Since lock files live past
+// release, first verify the session before creating its first lock file. A
+// request for an unknown ID must not leave permanent files. Callers load the
+// current session after acquiring the lock.
 func AcquireExistingLock(id string) (*LockFile, error) {
 	if err := ValidateID(id); err != nil {
 		return nil, err
@@ -117,7 +118,15 @@ func AcquireExistingLock(id string) (*LockFile, error) {
 			return nil, err
 		}
 	}
-	return AcquireLock(id)
+	writer, err := AcquireLock(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := foldWAL(id); err != nil {
+		writer.Release()
+		return nil, err
+	}
+	return writer, nil
 }
 
 // AcquireLock takes the session lock. Returns a *SessionLockedError if

@@ -99,6 +99,7 @@ func prepareSession(sess *engine.Session) (string, *session.Session, error) {
 		// /recover command handles listing; here we just need the session.
 	} else {
 		cwd, _ := os.Getwd()
+		session.RecoverInterrupted("") // the latest session may have crashed
 		saved, err = session.LoadLatestForCWD(cwd)
 	}
 	if err != nil {

@@ -239,6 +239,34 @@ func TestResumeRestoresWithoutReplay(t *testing.T) {
 	}
 }
 
+func TestLoadIncludesTheTurnACrashCutOff(t *testing.T) {
+	srv := durableServer(t, nil)
+	cwd := t.TempDir()
+	save(t, &session.Session{ID: "crashed", CWD: cwd, Messages: []session.Message{{Role: "user", Content: "one"}, {Role: "assistant", Content: "two"}}})
+	wal, err := session.NewWAL("crashed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wal.Append(session.Message{Role: "user", Content: "three"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := wal.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	msgs := runServerWith(t, srv, []string{request(1, "session/load", map[string]any{"sessionId": "crashed", "cwd": cwd, "mcpServers": []any{}})})
+	if reply := replyTo(t, msgs, 1); reply.Error != nil {
+		t.Fatalf("load: %+v", reply.Error)
+	}
+	var got []string
+	for _, u := range updates(t, msgs) {
+		got = append(got, textOf(u))
+	}
+	if want := []string{"one", "two", "three"}; !slices.Equal(got, want) {
+		t.Fatalf("replayed %q, want %q", got, want)
+	}
+}
+
 // The client says where it shows the session. Working anywhere else would edit
 // files the user isn't looking at.
 func TestLoadWorksInTheFolderTheClientNames(t *testing.T) {

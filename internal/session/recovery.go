@@ -98,14 +98,9 @@ func ScanForRecovery() []RecoveryCandidate {
 
 // analyzeSessionForRecovery loads a session and checks for interruption signs.
 func analyzeSessionForRecovery(id string, now time.Time) *RecoveryCandidate {
-	// Try loading from JSONL first
-	s, err := Load(id)
+	s, _, err := loadWithWAL(id)
 	if err != nil {
-		// Try recovering from WAL
-		s, err = RecoverFromWAL(id)
-		if err != nil || s == nil {
-			return nil
-		}
+		return nil
 	}
 
 	if len(s.Messages) == 0 {
@@ -214,32 +209,52 @@ func RecoverInterrupted(except string) {
 		if err != nil {
 			continue
 		}
-		s, err := RecoverFromWAL(id)
-		if err == nil && s != nil {
-			err = Save(s)
-			if err == nil {
-				err = os.Remove(filepath.Join(sessionsDir(), id+".wal"))
-			}
-		}
-		writer.Release()
-		if err != nil {
+		if err := foldWAL(id); err != nil {
 			slog.Warn("session recovery failed; its WAL was kept", "session", id, "err", err)
 		}
+		writer.Release()
 	}
+}
+
+// foldWAL moves what a crash left in the WAL into the session file. The caller
+// holds the session's lock.
+func foldWAL(id string) error {
+	path := filepath.Join(sessionsDir(), id+".wal")
+	s, err := RecoverFromWAL(id)
+	if err != nil || s == nil {
+		return err
+	}
+	crashed, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if err := Save(s); err != nil {
+		return err
+	}
+	// The latest session is the one with the newest file. Recovery is not use.
+	for _, compressed := range []bool{false, true} {
+		_ = os.Chtimes(jsonlPathForCompressed(id, compressed), crashed.ModTime(), crashed.ModTime())
+	}
+	return os.Remove(path)
+}
+
+// loadWithWAL loads a session including what a crash left in its WAL, and
+// reports whether there was any.
+func loadWithWAL(id string) (s *Session, recovered bool, err error) {
+	s, err = RecoverFromWAL(id)
+	if err != nil || s != nil {
+		return s, s != nil, err
+	}
+	s, err = Load(id)
+	return s, false, err
 }
 
 // ResumeSession loads a session for resumption, cleaning up any orphaned state.
 // Returns the session, a summary of what was recovered, and any errors.
 func ResumeSession(sessionID string) (*Session, string, error) {
-	recoveredFromWAL := false
-	s, err := Load(sessionID)
+	s, recoveredFromWAL, err := loadWithWAL(sessionID)
 	if err != nil {
-		// Try WAL recovery
-		s, err = RecoverFromWAL(sessionID)
-		if err != nil || s == nil {
-			return nil, "", fmt.Errorf("cannot load session %s: %w", sessionID, err)
-		}
-		recoveredFromWAL = true
+		return nil, "", fmt.Errorf("cannot load session %s: %w", sessionID, err)
 	}
 
 	if len(s.Messages) == 0 {
@@ -269,10 +284,10 @@ func ResumeSession(sessionID string) (*Session, string, error) {
 		}
 	}
 
-	// Clean up the WAL if it exists. When the session was rebuilt from the WAL,
-	// the JSONL file does not yet contain these messages, so persist them first:
-	// removing the WAL before a durable save would lose the only on-disk copy if
-	// the process crashes before the next autosave.
+	// Clean up the WAL if it exists. When it held messages, the JSONL file may
+	// not contain them yet, so persist them first: removing the WAL before a
+	// durable save would lose the only on-disk copy if the process crashes
+	// before the next autosave.
 	walPath := filepath.Join(sessionsDir(), sessionID+".wal")
 	if _, statErr := os.Stat(walPath); statErr == nil {
 		if recoveredFromWAL {
@@ -285,7 +300,7 @@ func ResumeSession(sessionID string) (*Session, string, error) {
 				recoveryNotes = append(recoveryNotes, "Recovered from WAL and removed stale WAL file")
 			}
 		} else {
-			// Loaded from the session file, which has everything — WAL is redundant.
+			// The WAL holds no messages.
 			_ = os.Remove(walPath)
 			recoveryNotes = append(recoveryNotes, "Cleaned up stale WAL file")
 		}

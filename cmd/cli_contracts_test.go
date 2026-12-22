@@ -127,6 +127,37 @@ func TestPrepareSession_ResumeUsesRecoveryPath(t *testing.T) {
 	}
 }
 
+func TestPrepareSession_ContinueIncludesTheTurnACrashCutOff(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	t.Chdir(t.TempDir())
+	oldResumeID, oldContinueFlag := resumeID, continueFlag
+	t.Cleanup(func() { resumeID, continueFlag = oldResumeID, oldContinueFlag })
+	resumeID, continueFlag = "", true
+
+	if err := session.Save(&session.Session{ID: "crashed", Messages: []session.Message{{Role: "user", Content: "one"}, {Role: "assistant", Content: "two"}}}); err != nil {
+		t.Fatal(err)
+	}
+	wal, err := session.NewWAL("crashed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wal.Append(session.Message{Role: "user", Content: "three"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := wal.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	sess := engine.NewSession("test-provider", "test-model", "system", nil)
+	if _, _, err := prepareSession(sess); err != nil {
+		t.Fatal(err)
+	}
+	messages := sess.RawMessages()
+	if len(messages) != 3 || messages[2].Content != "three" {
+		t.Fatalf("continued conversation = %+v, want all three messages", messages)
+	}
+}
+
 func TestPrepareSessionRejectsInvalidSessionID(t *testing.T) {
 	oldResumeID := resumeID
 	oldContinueFlag := continueFlag

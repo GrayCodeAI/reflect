@@ -650,7 +650,7 @@ func (s *Server) openSession(msg rpcMessage, replay bool) {
 	}
 	var lock *session.LockFile
 	if s.workspaceFactory != nil {
-		l, err := lockSession(p.SessionID)
+		l, err := session.AcquireExistingLock(p.SessionID)
 		if err != nil {
 			s.writeError(msg.ID, errCodeInvalidParams, err.Error())
 			return

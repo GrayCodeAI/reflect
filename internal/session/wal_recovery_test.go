@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 )
 
 // crashedWAL leaves behind the WAL of a process that died after records.
@@ -137,5 +138,83 @@ func TestRecoverInterruptedKeepsWALItCannotSave(t *testing.T) {
 	}
 	if _, err := os.Stat(wal); err != nil {
 		t.Errorf("the only copy of the crashed turn was removed: %v", err)
+	}
+}
+
+func TestResumeSessionAddsUnsavedTurn(t *testing.T) {
+	setTestSessionsDir(t, t.TempDir())
+	if err := Save(&Session{ID: "crashed", Messages: []Message{{Role: "user", Content: "one"}, {Role: "assistant", Content: "two"}}}); err != nil {
+		t.Fatal(err)
+	}
+	wal := crashedWAL(t, "crashed", Message{Role: "user", Content: "three"}, Message{Role: "assistant", Content: "four"})
+
+	got, _, err := ResumeSession("crashed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"user: one", "assistant: two", "user: three", "assistant: four"}
+	if have := contents(got.Messages); !slices.Equal(have, want) {
+		t.Errorf("resumed messages = %q, want %q", have, want)
+	}
+	stored, err := Load("crashed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if have := contents(stored.Messages); !slices.Equal(have, want) {
+		t.Errorf("session file = %q, want %q", have, want)
+	}
+	if _, err := os.Stat(wal); !os.IsNotExist(err) {
+		t.Errorf("resumed WAL still exists: %v", err)
+	}
+}
+
+// Every frontend that continues a session takes its lock through this call and
+// then loads it. Its next turn must not go in front of the one the crash cut off.
+func TestAcquireExistingLockAddsUnsavedTurn(t *testing.T) {
+	setTestSessionsDir(t, t.TempDir())
+	if err := Save(&Session{ID: "crashed", Messages: []Message{{Role: "user", Content: "one"}, {Role: "assistant", Content: "two"}}}); err != nil {
+		t.Fatal(err)
+	}
+	crashedWAL(t, "crashed", Message{Role: "user", Content: "three"}, Message{Role: "assistant", Content: "four"})
+
+	writer, err := AcquireExistingLock("crashed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Release()
+	got, err := Load("crashed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if have, want := contents(got.Messages), []string{"user: one", "assistant: two", "user: three", "assistant: four"}; !slices.Equal(have, want) {
+		t.Errorf("messages after taking over the session = %q, want %q", have, want)
+	}
+}
+
+func TestRecoveryDoesNotMakeASessionTheLatest(t *testing.T) {
+	dir := setTestSessionsDir(t, t.TempDir())
+	cwd := t.TempDir()
+	if err := Save(&Session{ID: "crashed", CWD: cwd, Messages: []Message{{Role: "user", Content: "one"}}}); err != nil {
+		t.Fatal(err)
+	}
+	wal := crashedWAL(t, "crashed", Message{Role: "user", Content: "two"})
+	lastWeek := time.Now().Add(-7 * 24 * time.Hour)
+	for _, path := range []string{wal, filepath.Join(dir, "crashed.jsonl")} {
+		if err := os.Chtimes(path, lastWeek, lastWeek); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Save(&Session{ID: "yesterday", CWD: cwd, Messages: []Message{{Role: "user", Content: "three"}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	RecoverInterrupted("")
+
+	latest, err := LoadLatestForCWD(cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if latest.ID != "yesterday" {
+		t.Errorf("latest session = %s, want yesterday", latest.ID)
 	}
 }
