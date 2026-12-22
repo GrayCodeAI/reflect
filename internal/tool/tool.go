@@ -398,6 +398,24 @@ func GetToolContext(ctx context.Context) *ToolContext {
 	return nil
 }
 
+type runCtxKey struct{}
+
+// WithRunContext records the context of the agent run that a tool call is part
+// of.
+func WithRunContext(ctx, run context.Context) context.Context {
+	return context.WithValue(ctx, runCtxKey{}, run)
+}
+
+// RunContext returns the context for work that outlives the tool call starting
+// it: a call's own context is cancelled when the call returns, this one when
+// the agent run ends. Outside a run it is ctx itself.
+func RunContext(ctx context.Context) context.Context {
+	if run, ok := ctx.Value(runCtxKey{}).(context.Context); ok {
+		return run
+	}
+	return ctx
+}
+
 // ReadOnlyTools is the canonical allowlist of tool names whose execution is
 // side-effect-free and therefore safe to run in parallel with each other
 // within a single agent turn. Consumers (engine/stream.go classifyToolCalls,

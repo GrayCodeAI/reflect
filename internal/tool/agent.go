@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,10 +20,12 @@ const (
 	// will fan out to, bounding goroutine and memory growth from an
 	// LLM-supplied tasks array.
 	maxParallelAgentTasks = 32
-	// maxConcurrentAgentTasks bounds how many sub-agents run at once in the
-	// synchronous MultiAgent path so we don't fire dozens of LLM calls
-	// simultaneously.
+	// maxConcurrentAgentTasks bounds how many sub-agents of one MultiAgent call
+	// run at once so we don't fire dozens of LLM calls simultaneously.
 	maxConcurrentAgentTasks = 8
+	// backgroundAgentHint tells the model how a background sub-agent's answer
+	// reaches it.
+	backgroundAgentHint = "Read the answer with WaitTasks before you finish: background sub-agents stop when your turn ends."
 )
 
 type AgentTool struct{}
@@ -73,7 +76,7 @@ func (AgentTool) Schema() ToolSchema {
 			"thoroughness":      {Type: "string", Enum: []interface{}{"quick", "medium", "very-thorough"}, Description: "Explore only: quick | medium | very-thorough."},
 			"cwd":               {Type: "string", Description: "Working directory for the sub-agent. Mutually exclusive with isolation=worktree."},
 			"model":             {Type: "string", Description: "Optional model override for the sub-agent."},
-			"run_in_background": {Type: "boolean", Description: "If true, spawn asynchronously — results are collected when the main turn ends."},
+			"run_in_background": {Type: "boolean", Description: "If true, spawn asynchronously and return an id. " + backgroundAgentHint},
 			"agent_id":          {Type: "string", Description: "ID of a previous sub-agent to query status/result (legacy resume lookup)."},
 			"resume_from":       {Type: "string", Description: "Child session ID to resume with full transcript and preserved worktree."},
 			"retry_of":          {Type: "string", Description: "ID of a failed sub-agent to retry. Spawns a new agent with the same request."},
@@ -114,7 +117,11 @@ func (AgentTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 		}
 		result, ok := tc.BackgroundManager.GetResult(p.AgentID)
 		if ok {
-			return agentEnvelopeWithID(p.AgentID, "completed", result.Output), nil
+			out := result.Output
+			if result.Err != nil {
+				out = strings.TrimSpace(result.Err.Error() + "\n" + out)
+			}
+			return agentEnvelopeWithID(p.AgentID, result.Result.Status, out), nil
 		}
 		if tc.BackgroundManager.IsRunning(p.AgentID) {
 			elapsed := tc.BackgroundManager.Elapsed(p.AgentID)
@@ -138,8 +145,8 @@ func (AgentTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 		}
 		id := fmt.Sprintf("retry-%d", time.Now().UnixNano())
 		req.Background = true
-		tc.BackgroundManager.Spawn(ctx, id, req, tc.AgentSpawnFn)
-		return fmt.Sprintf(`{"agent":"%s","retry_of":"%s","status":"running","message":"Retrying failed agent."}`, id, p.RetryOf), nil
+		tc.BackgroundManager.Spawn(RunContext(ctx), id, req, tc.AgentSpawnFn)
+		return fmt.Sprintf(`{"agent":"%s","retry_of":"%s","status":"running","message":"Retrying failed agent. %s"}`, id, p.RetryOf, backgroundAgentHint), nil
 	}
 
 	req := agentcontracts.SpawnRequest{
@@ -169,8 +176,8 @@ func (AgentTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 			return "", fmt.Errorf("background agent manager not configured")
 		}
 		id := fmt.Sprintf("bg-%d", time.Now().UnixNano())
-		tc.BackgroundManager.Spawn(ctx, id, req, tc.AgentSpawnFn)
-		return fmt.Sprintf(`{"agent":"%s","status":"running","message":"Sub-agent spawned in background. Results will be injected when the main turn ends."}`, id), nil
+		tc.BackgroundManager.Spawn(RunContext(ctx), id, req, tc.AgentSpawnFn)
+		return fmt.Sprintf(`{"agent":"%s","status":"running","message":"Sub-agent spawned in background. %s"}`, id, backgroundAgentHint), nil
 	}
 
 	res, err := tc.AgentSpawnFn(ctx, req)
@@ -284,7 +291,7 @@ func (MultiAgentTool) Schema() ToolSchema {
 					},
 				},
 			},
-			"run_in_background": {Type: "boolean", Description: "If true, spawn all sub-agents in the background."},
+			"run_in_background": {Type: "boolean", Description: "If true, spawn all sub-agents in the background and return their ids. " + backgroundAgentHint},
 		},
 		Required: []string{"tasks"},
 	}
@@ -326,6 +333,17 @@ func (MultiAgentTool) Execute(ctx context.Context, input json.RawMessage) (strin
 		return "", fmt.Errorf("agent spawning not configured")
 	}
 
+	sem := make(chan struct{}, maxConcurrentAgentTasks)
+	spawn := func(ctx context.Context, r agentcontracts.SpawnRequest) (agentcontracts.SpawnResult, error) {
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-ctx.Done():
+			return agentcontracts.SpawnResult{}, ctx.Err()
+		}
+		return tc.AgentSpawnFn(ctx, r)
+	}
+
 	if p.RunInBackground {
 		if tc.BackgroundManager == nil {
 			return "", fmt.Errorf("background agent manager not configured")
@@ -334,11 +352,11 @@ func (MultiAgentTool) Execute(ctx context.Context, input json.RawMessage) (strin
 		for i, req := range reqs {
 			id := fmt.Sprintf("bg-%d-%d", time.Now().UnixNano(), i)
 			req.Background = true
-			tc.BackgroundManager.Spawn(ctx, id, req, tc.AgentSpawnFn)
+			tc.BackgroundManager.Spawn(RunContext(ctx), id, req, spawn)
 			ids[i] = id
 		}
 		b, _ := json.Marshal(ids)
-		return fmt.Sprintf(`{"agents":%s,"status":"running","message":"%d sub-agents spawned in background."}`, string(b), len(ids)), nil
+		return fmt.Sprintf(`{"agents":%s,"status":"running","message":"%d sub-agents spawned in background. %s"}`, string(b), len(ids), backgroundAgentHint), nil
 	}
 
 	type result struct {
@@ -348,14 +366,11 @@ func (MultiAgentTool) Execute(ctx context.Context, input json.RawMessage) (strin
 	}
 	results := make([]result, len(reqs))
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, maxConcurrentAgentTasks)
 	for i, req := range reqs {
 		wg.Add(1)
 		go func(idx int, r agentcontracts.SpawnRequest) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			res, err := tc.AgentSpawnFn(ctx, r)
+			res, err := spawn(ctx, r)
 			results[idx] = result{idx: idx, res: res, err: err}
 		}(i, req)
 	}

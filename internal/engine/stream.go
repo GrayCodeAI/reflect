@@ -247,6 +247,10 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		case <-ctx.Done():
 		}
 	}
+	// A sub-agent started in the background outlives its tool call but not the
+	// run: nothing reads its answer afterwards.
+	background, stopBackground := context.WithCancel(ctx)
+	defer stopBackground()
 	sessionStart := time.Now()
 	// Each Stream handles a new user request, including all of its model/tool
 	// iterations. Earlier requests must not consume this request's allowance.
@@ -1188,7 +1192,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		}
 		// If the process dies while a tool runs, the call must not be unknown.
 		s.Persistence().logUnsaved(call)
-		results := s.Tools().ExecuteAll(ctx, toolCalls, ch, turnCount, textContent.String())
+		results := s.Tools().ExecuteAll(tool.WithRunContext(ctx, background), toolCalls, ch, turnCount, textContent.String())
 		if journal != nil {
 			for _, result := range results {
 				journal.Append(eventlog.ToolWorkflowEnd, eventlog.ToolWorkflowBounds{Turn: journalTurn, CallID: result.tc.ID, Tool: result.tc.Name, Status: string(result.state)})

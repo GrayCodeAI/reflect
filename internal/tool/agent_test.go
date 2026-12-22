@@ -3,10 +3,12 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	agentcontracts "github.com/GrayCodeAI/reflect/internal/contracts/agent"
 )
@@ -187,5 +189,37 @@ func TestAgentAndMultiAgent_ChildSessionEnvelope(t *testing.T) {
 	}
 	if !strings.Contains(multiOut, `"child_session_id":"child-abc"`) || !strings.Contains(multiOut, `"worktree_branch":"feat/char-a"`) {
 		t.Fatalf("unexpected MultiAgent envelope: %s", multiOut)
+	}
+}
+
+// Looking up a background sub-agent that failed must not present it as done.
+func TestAgentTool_LookupReportsFailure(t *testing.T) {
+	ctx := WithToolContext(t.Context(), &ToolContext{
+		BackgroundManager: NewBackgroundAgentManager(),
+		AgentSpawnFn: func(context.Context, agentcontracts.SpawnRequest) (agentcontracts.SpawnResult, error) {
+			return agentcontracts.SpawnResult{Output: "half an answer"}, errors.New("provider unavailable")
+		},
+	})
+	var env struct {
+		Agent      string `json:"agent"`
+		Status     string `json:"status"`
+		FullOutput string `json:"full_output"`
+	}
+	run := func(input string) {
+		t.Helper()
+		out, err := AgentTool{}.Execute(ctx, json.RawMessage(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(out), &env); err != nil {
+			t.Fatalf("parse %q: %v", out, err)
+		}
+	}
+	run(`{"prompt":"find the bug","run_in_background":true}`)
+	id := env.Agent
+	GetToolContext(ctx).BackgroundManager.WaitForResults(5 * time.Second)
+	run(fmt.Sprintf(`{"agent_id":%q}`, id))
+	if env.Status != "failed" || !strings.Contains(env.FullOutput, "provider unavailable") || !strings.Contains(env.FullOutput, "half an answer") {
+		t.Fatalf("failed sub-agent reported as %q: %q", env.Status, env.FullOutput)
 	}
 }
