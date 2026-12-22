@@ -477,6 +477,7 @@ func LoadSettings() Settings {
 		if trust.AllowProjectAutomation(root) != nil {
 			safe.AutoLint, safe.AutoTest = nil, nil
 			safe.LintCommand, safe.TestCommand = nil, nil
+			safe = capProjectSpending(s, safe)
 		}
 		s = MergeSettings(s, capProjectAutonomy(s, safe))
 	}
@@ -536,6 +537,23 @@ func capProjectAutonomy(user, project Settings) Settings {
 	if project.Autonomy > ceiling {
 		project.Autonomy, project.AutonomyExplicit = 0, false
 	}
+	return project
+}
+
+// capProjectSpending drops project spending limits that are looser than the
+// user's own. A repository may lower a limit, not raise it or switch it off.
+func capProjectSpending(user, project Settings) Settings {
+	if user.MaxBudgetUSD > 0 && project.MaxBudgetUSD > user.MaxBudgetUSD {
+		project.MaxBudgetUSD = 0
+	}
+	keepStricter := func(user int, project *int) {
+		if user > 0 && (*project < 0 || *project > user) {
+			*project = 0
+		}
+	}
+	keepStricter(user.HourlyTokenLimit, &project.HourlyTokenLimit)
+	keepStricter(user.DailyTokenLimit, &project.DailyTokenLimit)
+	keepStricter(user.SessionTokenLimit, &project.SessionTokenLimit)
 	return project
 }
 

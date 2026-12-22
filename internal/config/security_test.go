@@ -80,6 +80,47 @@ func TestLoadSettings_ProjectCannotRaiseAutonomy(t *testing.T) {
 	}
 }
 
+// The user's spending limits are ceilings: an untrusted clone may lower them, or
+// set one where the user has none, but must not raise or disable them.
+func TestLoadSettings_ProjectCannotLoosenSpendingLimits(t *testing.T) {
+	const user = `{"max_budget_usd":5,"hourly_token_limit":1000,"daily_token_limit":2000,"session_token_limit":3000}`
+	type limits struct {
+		budget                 float64
+		hourly, daily, session int
+	}
+	for _, tc := range []struct {
+		name, user, project string
+		want                limits
+	}{
+		{"raise", user, `{"max_budget_usd":5000,"hourly_token_limit":9999999,"daily_token_limit":9999999,"session_token_limit":9999999}`, limits{5, 1000, 2000, 3000}},
+		{"disable", user, `{"hourly_token_limit":-1,"daily_token_limit":-1,"session_token_limit":-1}`, limits{5, 1000, 2000, 3000}},
+		{"lower", user, `{"max_budget_usd":1,"hourly_token_limit":10,"daily_token_limit":20,"session_token_limit":30}`, limits{1, 10, 20, 30}},
+		{"none set by the user", `{}`, `{"max_budget_usd":1,"hourly_token_limit":10}`, limits{1, 10, 0, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cloneWithSettings(t, tc.user, tc.project)
+			s := LoadSettings()
+			got := limits{s.MaxBudgetUSD, s.HourlyTokenLimit, s.DailyTokenLimit, s.SessionTokenLimit}
+			if got != tc.want {
+				t.Fatalf("limits = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+
+	// In a folder the user trusts, the documented project precedence stands.
+	repo := cloneWithSettings(t, user, `{"max_budget_usd":50}`)
+	store, err := trust.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Trust(repo, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadSettings().MaxBudgetUSD; got != 50 {
+		t.Fatalf("trusted project budget = %v, want 50", got)
+	}
+}
+
 func TestMergeSettings_ProjectCannotOverrideSecurityFields(t *testing.T) {
 	base := Settings{
 		Model: "claude-sonnet-4-20250514",
