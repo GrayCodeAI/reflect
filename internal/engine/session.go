@@ -180,6 +180,9 @@ type Session struct {
 	//   Tracer         -> legacy field; oteltrace.NewTracer() for new code
 	// Backtrack and limits are owned by LifecycleService.
 
+	// runPrompt is the request the current run works on. Compaction keeps the
+	// message word for word.
+	runPrompt string
 	// lastCompactionMsgDelta captures the message count pruned by the most
 	// recent compaction pass, emitted as compaction.prune in recordCompaction.
 	// Set by callers that know the before/after bounds (e.g. smartCompact).

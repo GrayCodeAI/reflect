@@ -72,7 +72,7 @@ func AdjustIndexToPreserveAPIInvariants(msgs []types.RelayMessage, startIdx int)
 			needed := 0
 			for j := idx + 1; j < len(msgs) && needed < resultCount; j++ {
 				if len(msgs[j].ToolResults) > 0 {
-					needed++
+					needed += len(msgs[j].ToolResults)
 				} else {
 					break
 				}

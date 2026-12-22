@@ -100,7 +100,11 @@ func (s *Session) smartCompactBody(ctx context.Context) {
 		s.Persistence().SetFiles(compact.NewFileTracker())
 	}
 	files := s.Persistence().Files()
-	compactedMsgs := raw[:len(raw)-keepEnd]
+	start, tail := s.keptTail(raw, keepEnd)
+	if start < 2 {
+		return // a summary would be longer than what it replaces
+	}
+	compactedMsgs := raw[:start]
 	files.ExtractFromMessages(compactedMsgs)
 	// Also parse any previous tracked-files from existing summary
 	if len(compactedMsgs) > 0 && strings.Contains(compactedMsgs[0].Content, "<tracked-files>") {
@@ -127,7 +131,6 @@ func (s *Session) smartCompactBody(ctx context.Context) {
 	// segment_ids pointer emission is gated, and it now defaults on.
 	s.persistCompactionSegment(compactedMsgs)
 
-	tail := raw[len(raw)-keepEnd:]
 	keep := make([]types.RelayMessage, 0, len(tail)+2)
 	keep = append(keep, types.RelayMessage{
 		Role:    "user",

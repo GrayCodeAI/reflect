@@ -254,6 +254,10 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 	if limits := s.LifecycleSvc().Limits(); limits != nil && ctx.Err() == nil {
 		limits.BeginRequest()
 	}
+	prompt := lastPrompt(s.Persistence().RawMessagesView())
+	s.mu.Lock()
+	s.runPrompt = prompt
+	s.mu.Unlock()
 	// P1-4: fresh agent patch set + shadow baseline per turn; opt-in
 	// auto-ship (default off) runs when this loop returns.
 	if s.tools != nil {

@@ -49,11 +49,7 @@ func (s *ProviderNativeCompactStrategy) Compact(ctx context.Context, sess *Sessi
 		return nil, err
 	}
 
-	keepEnd := 6
-	if keepEnd > len(messagesBefore) {
-		keepEnd = len(messagesBefore)
-	}
-	tail := append([]types.RelayMessage(nil), messagesBefore[len(messagesBefore)-keepEnd:]...)
+	_, tail := sess.keptTail(messagesBefore, 6)
 	messages := append([]types.RelayMessage{{Role: "user", Content: compact.FormatCompactSummary(summary)}}, tail...)
 	compact := &compact.CompactResult{
 		Messages:     messages,

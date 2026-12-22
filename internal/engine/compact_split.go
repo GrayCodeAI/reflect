@@ -84,7 +84,7 @@ func (s *Session) splitTurnCompact(ctx context.Context) {
 
 	oversizedIdx := -1
 	for i, msg := range tail {
-		if token.EstimateMessageTokens(msg) > budget {
+		if token.EstimateMessageTokens(msg) > budget && !s.isRunPrompt(msg) {
 			oversizedIdx = i
 			break
 		}
@@ -96,9 +96,16 @@ func (s *Session) splitTurnCompact(ctx context.Context) {
 		return
 	}
 
-	// Split point in the full message array
-	tailStart := len(raw) - keepEnd
-	splitPoint := tailStart + oversizedIdx
+	// Split before the oversized message, or before the call it answers.
+	fromEnd := keepEnd - oversizedIdx
+	splitPoint, remaining := s.keptTail(raw, fromEnd)
+
+	// Phase 1: Summarize everything before the oversized turn
+	phase1Summary := s.generatePartialSummary(ctx, raw[:splitPoint])
+	if phase1Summary == "" {
+		s.compact(ctx) // fallback to boundary-aware truncation
+		return
+	}
 
 	// Extract file tracking before compaction
 	if s.Persistence().Files() == nil {
@@ -114,19 +121,14 @@ func (s *Session) splitTurnCompact(ctx context.Context) {
 		s.persistCompactionSegment(raw[:splitPoint])
 	}
 
-	// Phase 1: Summarize everything before the oversized turn
-	phase1Summary := s.generatePartialSummary(ctx, raw[:splitPoint])
-
 	// Phase 2: Summarize the first half of the oversized turn's content
-	oversizedMsg := raw[splitPoint]
-	phase2Summary := s.summarizeOversizedTurn(ctx, oversizedMsg)
+	oversized := &remaining[len(remaining)-fromEnd]
+	phase2Summary := s.summarizeOversizedTurn(ctx, *oversized)
 
 	// Build the combined summary
 	var combined strings.Builder
 	combined.WriteString("[Combined summary]\n")
-	if phase1Summary != "" {
-		combined.WriteString(phase1Summary)
-	}
+	combined.WriteString(phase1Summary)
 	combined.WriteString("\n\n[Oversized turn context]\n")
 	if phase2Summary != "" {
 		combined.WriteString(phase2Summary)
@@ -142,14 +144,9 @@ func (s *Session) splitTurnCompact(ctx context.Context) {
 	// Reconstruct messages: summary + tail from oversized turn onward
 	// Keep the second half of the oversized message + everything after
 	// (its first half is covered by phase2Summary above).
-	remaining := append([]types.RelayMessage(nil), raw[splitPoint:]...)
-	if len(remaining) > 0 {
-		first := remaining[0]
-		first.Content = secondHalfRunes(first.Content)
-		for i := range first.ToolResults {
-			first.ToolResults[i].Content = secondHalfRunes(first.ToolResults[i].Content)
-		}
-		remaining[0] = first
+	oversized.Content = secondHalfRunes(oversized.Content)
+	for i := range oversized.ToolResults {
+		oversized.ToolResults[i].Content = secondHalfRunes(oversized.ToolResults[i].Content)
 	}
 
 	keep := make([]types.RelayMessage, 0, len(remaining)+2)
@@ -160,7 +157,7 @@ func (s *Session) splitTurnCompact(ctx context.Context) {
 	// Only emit the assistant ack when the remaining tail starts with a user
 	// message; adjacent assistant messages are rejected by OpenAI-compat
 	// providers.
-	if len(remaining) == 0 || remaining[0].Role != "assistant" {
+	if remaining[0].Role != "assistant" {
 		keep = append(keep, types.RelayMessage{
 			Role:    "assistant",
 			Content: "Understood. I have the context from the summary above. Continuing.",

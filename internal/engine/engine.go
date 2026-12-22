@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 
+	"github.com/GrayCodeAI/reflect/internal/engine/compact"
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
@@ -51,58 +52,17 @@ func (s *Session) compact(ctx context.Context) {
 	// calls deep-clone each time (O(n²) on long transcripts) and can observe
 	// different states while a concurrent AddUser appends (TOCTOU).
 	raw := s.Persistence().RawMessages()
-	if len(raw) <= keepEnd+4 {
+	if len(raw) <= keepEnd+4 || ctx.Err() != nil {
 		return
 	}
-	// Keep first 4 and last keepEnd, but ensure we don't break tool pairs.
+	// Keep the first 4 messages, and all results of the last call among them.
 	cutStart := 4
-	cutEnd := len(raw) - keepEnd
-
-	// Ensure cutEnd doesn't land in the middle of a tool_use/tool_result pair.
-	// A tool_result (user msg with ToolResult) must follow its tool_use (assistant msg with ToolUse).
-	// Walk cutEnd forward until we're at a clean boundary.
-	for cutEnd < len(raw) {
-		if ctx.Err() != nil {
-			return
-		}
-		msg := raw[cutEnd]
-		if len(msg.ToolResults) > 0 {
-			// This is a tool_result — we'd orphan it. Include it.
-			cutEnd++
-			continue
-		}
-		if msg.Role == "assistant" && len(msg.ToolUse) > 0 {
-			// This is a tool_use — we need its results too. Skip past them.
-			cutEnd++
-			continue
-		}
-		break
+	for cutStart < len(raw) && len(raw[cutStart].ToolResults) > 0 {
+		cutStart++
 	}
-
-	// Also walk cutStart forward to not orphan pairs at the beginning
-	for cutStart < cutEnd {
-		if ctx.Err() != nil {
-			return
-		}
-		msg := raw[cutStart]
-		if len(msg.ToolResults) > 0 {
-			// A tool_result at the boundary: its tool_use is earlier in the
-			// kept head, so include it too (keeps the pair complete).
-			cutStart++
-			continue
-		}
-		if msg.Role == "assistant" && len(msg.ToolUse) > 0 {
-			// Include the tool results that follow
-			cutStart++
-			for cutStart < cutEnd && len(raw[cutStart].ToolResults) > 0 {
-				cutStart++
-			}
-			continue
-		}
-		break
-	}
-
-	if cutStart >= cutEnd {
+	rest := raw[cutStart:]
+	cut, tail := s.keptTail(rest, keepEnd)
+	if cut == 0 {
 		return // nothing to compact
 	}
 
@@ -110,17 +70,55 @@ func (s *Session) compact(ctx context.Context) {
 	// REFLECT_COMPACTION_TOMBSTONE=0 opts out (default on), matching the
 	// smart path's pointer emission.
 	if CompactionTombstoneEnabled() {
-		s.persistCompactionSegment(raw[cutStart:cutEnd])
+		s.persistCompactionSegment(rest[:cut])
 	}
 
-	keep := make([]types.RelayMessage, 0, len(raw)-(cutEnd-cutStart)+1)
+	keep := make([]types.RelayMessage, 0, cutStart+1+len(tail))
 	keep = append(keep, raw[:cutStart]...)
 	keep = append(keep, types.RelayMessage{
 		Role:    "user",
 		Content: "[Earlier conversation compacted to save context.]",
 	})
-	keep = append(keep, raw[cutEnd:]...)
+	keep = append(keep, tail...)
 	s.Persistence().ApplyCompaction(keep, len(raw))
+}
+
+// keptTail returns the messages compaction leaves as they are, and the index
+// they start at: the last keep messages, and more if those start with tool
+// results, since providers reject a result without its call. An older request
+// that the agent still works on goes first. A summary of a task is not the task.
+func (s *Session) keptTail(raw []types.RelayMessage, keep int) (int, []types.RelayMessage) {
+	start := compact.AdjustIndexToPreserveAPIInvariants(raw, len(raw)-keep)
+	tail := raw[start:]
+	for i := len(raw) - 1; i >= 0; i-- {
+		if s.isRunPrompt(raw[i]) {
+			if i < start {
+				tail = append([]types.RelayMessage{raw[i]}, tail...)
+			}
+			break
+		}
+	}
+	return start, tail
+}
+
+// isRunPrompt reports whether msg is the request the agent works on.
+func (s *Session) isRunPrompt(msg types.RelayMessage) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.runPrompt != "" && isPrompt(msg) && msg.Content == s.runPrompt
+}
+
+func isPrompt(msg types.RelayMessage) bool {
+	return msg.Role == "user" && len(msg.ToolResults) == 0
+}
+
+func lastPrompt(raw []types.RelayMessage) string {
+	for i := len(raw) - 1; i >= 0; i-- {
+		if isPrompt(raw[i]) {
+			return raw[i].Content
+		}
+	}
+	return ""
 }
 
 // readFileContent reads a file from disk and returns its content as a string.
