@@ -321,46 +321,44 @@ func List() ([]InstalledPackage, error) {
 // Link exposes a package's declared contents into the standard discovery
 // directories by symlinking them. This is the bridge between package
 // installation and the existing extension/skill/template/theme loaders.
+// Whatever cannot be linked is reported, and the rest is linked.
 func (p InstalledPackage) Link() error {
 	m := p.Manifest
 	if m.Name == "" {
 		return errors.New("package has no name")
 	}
-	// Extensions → ~/.reflect/extensions/<name>
-	for _, rel := range m.Extensions {
-		src := filepath.Join(p.Dir, rel)
-		dst := filepath.Join(storage.ConfigDir(), "extensions", filepath.Base(rel))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err == nil {
-			_ = os.Remove(dst)
-			_ = os.Symlink(src, dst)
+	var errs []error
+	for _, kind := range []struct {
+		dir     string // under ~/.reflect
+		entries []string
+	}{
+		{"extensions", m.Extensions},
+		{"skills", m.Skills},
+		{"prompts", m.Prompts},
+		{"themes", m.Themes},
+	} {
+		for _, rel := range kind.entries {
+			dst := filepath.Join(storage.ConfigDir(), kind.dir, filepath.Base(rel))
+			errs = append(errs, linkEntry(filepath.Join(p.Dir, rel), dst))
 		}
 	}
-	// Skills → ~/.reflect/skills/<name>
-	for _, rel := range m.Skills {
-		src := filepath.Join(p.Dir, rel)
-		dst := filepath.Join(storage.ConfigDir(), "skills", filepath.Base(rel))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err == nil {
-			_ = os.Remove(dst)
-			_ = os.Symlink(src, dst)
+	return errors.Join(errs...)
+}
+
+// linkEntry links dst to src. It replaces a link into the packages directory,
+// which an earlier install left there, but nothing the user made.
+func linkEntry(src, dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(dst); err == nil {
+		target, _ := os.Readlink(dst)
+		if !strings.HasPrefix(target, Root()+string(os.PathSeparator)) {
+			return fmt.Errorf("%s is your own and was kept; rename it to use the package's", dst)
+		}
+		if err := os.Remove(dst); err != nil {
+			return err
 		}
 	}
-	// Prompts → ~/.reflect/prompts/<basename>
-	for _, rel := range m.Prompts {
-		src := filepath.Join(p.Dir, rel)
-		dst := filepath.Join(storage.ConfigDir(), "prompts", filepath.Base(rel))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err == nil {
-			_ = os.Remove(dst)
-			_ = os.Symlink(src, dst)
-		}
-	}
-	// Themes → ~/.reflect/themes/<basename>
-	for _, rel := range m.Themes {
-		src := filepath.Join(p.Dir, rel)
-		dst := filepath.Join(storage.ConfigDir(), "themes", filepath.Base(rel))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err == nil {
-			_ = os.Remove(dst)
-			_ = os.Symlink(src, dst)
-		}
-	}
-	return nil
+	return os.Symlink(src, dst)
 }

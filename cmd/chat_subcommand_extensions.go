@@ -126,7 +126,11 @@ func (m *chatModel) extensionsInstall(spec string) *chatModel {
 	// through a thin local call to avoid a cmd→packages cycle in tests.
 	pkg, err := installPackage(ctx, spec)
 	if err != nil {
-		m.messages = append(m.messages, displayMsg{role: "error", content: "install: " + err.Error()})
+		what := "install: "
+		if pkg.Name != "" {
+			what = "Installed " + pkg.Name + ", but not all of it: "
+		}
+		m.messages = append(m.messages, displayMsg{role: "error", content: what + err.Error()})
 		return m
 	}
 	m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Installed %s %s — run /extensions load to activate", pkg.Name, pkg.Version)})

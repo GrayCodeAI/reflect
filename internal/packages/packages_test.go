@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/GrayCodeAI/reflect/internal/storage"
@@ -245,5 +246,51 @@ func TestResolveSourceEmptySpec(t *testing.T) {
 	}
 	if _, _, err := resolveSource(context.Background(), "./nonexistent-path-xyz"); err == nil {
 		t.Fatal("expected error for nonexistent local path")
+	}
+}
+
+// Installing a package must never replace what the user put there, be it a
+// file or a link to their dotfiles. Links that an earlier install of the
+// package made are replaced as before.
+func TestLinkKeepsTheUsersOwnFiles(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("REFLECT_CONFIG_DIR", cfg)
+	src := makePkg(t, map[string]string{
+		"package.json":      `{"name":"bundle","prompts":["prompts/review.md","prompts/extra.md"],"themes":["themes/dark.json"]}`,
+		"prompts/review.md": "from the package",
+		"prompts/extra.md":  "from the package",
+		"themes/dark.json":  "from the package",
+	})
+	prompt, theme := filepath.Join(cfg, "prompts", "review.md"), filepath.Join(cfg, "themes", "dark.json")
+	dotfile := filepath.Join(makePkg(t, map[string]string{"dark.json": "my own"}), "dark.json")
+	for _, dir := range []string{filepath.Dir(prompt), filepath.Dir(theme)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(prompt, []byte("my own"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dotfile, theme); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []string{"install", "install again"} {
+		p, err := Install(context.Background(), src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linkErr := p.Link()
+		for _, mine := range []string{prompt, theme} {
+			if got := mustRead(t, mine); got != "my own" {
+				t.Errorf("%s: the user's %s was replaced: %q", step, filepath.Base(mine), got)
+			}
+			if linkErr == nil || !strings.Contains(linkErr.Error(), mine) {
+				t.Errorf("%s: err = %v, want it to name %s", step, linkErr, mine)
+			}
+		}
+		// The rest of the package still works.
+		if got := mustRead(t, filepath.Join(cfg, "prompts", "extra.md")); got != "from the package" {
+			t.Errorf("%s: extra prompt = %q", step, got)
+		}
 	}
 }
