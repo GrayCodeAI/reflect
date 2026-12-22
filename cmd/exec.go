@@ -234,7 +234,7 @@ func runExec(command *cobra.Command, args []string) error {
 			return fmt.Errorf("worktree: %w", wtErr)
 		}
 		wtBranch = branch
-		defer cleanupExecWorktree(cwd, wtPath)
+		defer cleanupExecWorktree(cwd, wtPath, branch)
 		if chdirErr := os.Chdir(wtPath); chdirErr != nil {
 			return fmt.Errorf("chdir worktree: %w", chdirErr)
 		}
@@ -926,13 +926,18 @@ func createExecWorktree(repoDir, baseBranch, branch string) (string, error) {
 	return wtPath, nil
 }
 
-func cleanupExecWorktree(repoDir, wtPath string) {
+// cleanupExecWorktree removes the run's worktree unless it holds uncommitted
+// work, which exists nowhere else. Without --force git makes that check.
+// Commits stay on the branch either way.
+func cleanupExecWorktree(repoDir, wtPath, branch string) {
 	if wtPath == "" {
 		return
 	}
-	cmd := exec.CommandContext(context.Background(), "git", "worktree", "remove", "--force", wtPath) // #nosec G204 -- fixed git executable
+	cmd := exec.CommandContext(context.Background(), "git", "worktree", "remove", wtPath) // #nosec G204 -- fixed git executable
 	cmd.Dir = repoDir
-	_ = cmd.Run()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "reflect: kept worktree %s (branch %s): %s\n", wtPath, branch, strings.TrimSpace(string(out)))
+	}
 }
 
 // randomHex returns a hex-encoded string of n random bytes.
