@@ -3,6 +3,9 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -140,4 +143,85 @@ func splitFields(s string) []string {
 		out = append(out, cur)
 	}
 	return out
+}
+
+func startMonitor(t *testing.T, dir, command string, maxRuntimeSec int) (string, error) {
+	t.Helper()
+	input, _ := json.Marshal(map[string]any{"command": command, "max_runtime_sec": maxRuntimeSec})
+	ctx := WithToolContext(context.Background(), &ToolContext{WorkingDir: dir})
+	out, err := (MonitorTool{}).Execute(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	_, id, _ := strings.Cut(out, "task_id=")
+	return strings.Fields(id)[0], nil
+}
+
+// The commands are harmless on purpose: without the check they would run.
+func TestMonitorRefusesWhatBashRefuses(t *testing.T) {
+	for _, command := range []string{"eval true", "echo $(true)"} {
+		if err := validateShellCommand(context.Background(), command); err == nil {
+			t.Fatalf("Bash accepts %q", command)
+		}
+		if _, err := startMonitor(t, t.TempDir(), command, 1); err == nil {
+			t.Errorf("Monitor ran %q", command)
+		}
+	}
+}
+
+func TestMonitorHidesProviderKeys(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "made-up-key")
+	id, err := startMonitor(t, t.TempDir(), `[ -z "$ANTHROPIC_API_KEY" ] && echo clean || echo leaked`, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskruntime.Default.WaitIDs([]string{id}, 10*time.Second)
+	if task, _ := taskruntime.Default.Get(id); strings.TrimSpace(task.Output) != "clean" {
+		t.Fatalf("output = %q, want clean", task.Output)
+	}
+}
+
+func TestMonitorStopsTheWholeCommandAndKeepsItsOutput(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		maxRuntimeSec int
+		stop          func(id string) error
+	}{
+		{"killed", 60, func(id string) error { return killTask(context.Background(), id) }},
+		{"out of time", 1, func(string) error { return nil }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			beat := filepath.Join(dir, "beat")
+			t.Cleanup(func() {
+				_ = os.WriteFile(filepath.Join(dir, "stop"), nil, 0o600)
+				time.Sleep(200 * time.Millisecond)
+			})
+			id, err := startMonitor(t, dir, "echo ready; while [ ! -e stop ] && [ $SECONDS -lt 60 ]; do echo x >> beat; sleep 0.05; done | cat", tt.maxRuntimeSec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				if _, err := os.Stat(beat); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("command did not start")
+				}
+			}
+			if err := tt.stop(id); err != nil {
+				t.Fatal(err)
+			}
+			taskruntime.Default.WaitIDs([]string{id}, 10*time.Second)
+			task, _ := taskruntime.Default.Get(id)
+			if task.Status != taskruntime.StatusKilled || !strings.Contains(task.Output, "ready") {
+				t.Errorf("status=%s output=%q, want killed with the output so far", task.Status, task.Output)
+			}
+			before, _ := os.ReadFile(beat)
+			time.Sleep(500 * time.Millisecond)
+			if after, _ := os.ReadFile(beat); len(after) != len(before) {
+				t.Error("the command is still running")
+			}
+		})
+	}
 }
