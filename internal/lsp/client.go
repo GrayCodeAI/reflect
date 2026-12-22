@@ -189,6 +189,15 @@ func NewLSPClient(ctx context.Context, lang string, cfg ServerConfig) (*LSPClien
 // errServerExited is the error of a call whose server is gone.
 var errServerExited = errors.New("lsp: language server exited")
 
+// ResponseError is a server's refusal to answer a request, such as a method it
+// does not support. The server itself is fine.
+type ResponseError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *ResponseError) Error() string { return fmt.Sprintf("%s (code %d)", e.Message, e.Code) }
+
 // alive reports whether the server can still answer.
 func (c *LSPClient) alive() bool {
 	select {
@@ -251,11 +260,8 @@ func (c *LSPClient) readLoop() {
 		}
 
 		var msg struct {
-			ID     interface{}     `json:"id"`
-			Method string          `json:"method,omitempty"`
-			Result json.RawMessage `json:"result,omitempty"`
-			Error  json.RawMessage `json:"error,omitempty"`
-			Params json.RawMessage `json:"params,omitempty"`
+			ID     interface{} `json:"id"`
+			Method string      `json:"method,omitempty"`
 		}
 		if err := json.Unmarshal(body, &msg); err != nil {
 			continue
@@ -278,11 +284,7 @@ func (c *LSPClient) readLoop() {
 			}
 			c.mu.Unlock()
 			if ok {
-				if msg.Error != nil {
-					ch <- msg.Error
-				} else {
-					ch <- msg.Result
-				}
+				ch <- body
 			}
 			continue
 		}
@@ -344,11 +346,21 @@ func (c *LSPClient) call(ctx context.Context, method string, params interface{})
 		delete(c.pending, id)
 		c.mu.Unlock()
 		return nil, ctx.Err()
-	case result, ok := <-ch:
+	case body, ok := <-ch:
 		if !ok {
 			return nil, errServerExited
 		}
-		return result, nil
+		var response struct {
+			Result json.RawMessage `json:"result"`
+			Error  *ResponseError  `json:"error"`
+		}
+		if err := json.Unmarshal(body, &response); err != nil {
+			return nil, fmt.Errorf("lsp: %s: %w", method, err)
+		}
+		if response.Error != nil {
+			return nil, fmt.Errorf("lsp: %s: %w", method, response.Error)
+		}
+		return response.Result, nil
 	}
 }
 
@@ -499,6 +511,9 @@ func (c *LSPClient) PrepareRename(ctx context.Context, uri string, line, char in
 		"textDocument": map[string]interface{}{"uri": uri},
 		"position":     map[string]interface{}{"line": line, "character": char},
 	})
+	if refused := (*ResponseError)(nil); errors.As(err, &refused) {
+		return nil, nil // not renamable, or no prepareRename support
+	}
 	if err != nil {
 		return nil, err
 	}

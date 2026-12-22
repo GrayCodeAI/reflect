@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -212,6 +213,9 @@ func (m *LSPManager) executeWithRetry(ctx context.Context, lang string, readOnly
 	defer mc.release()
 
 	err = fn(mc.client)
+	if refused := (*ResponseError)(nil); errors.As(err, &refused) {
+		return err // a new server would say the same
+	}
 	if err != nil && readOnly && allowRetry {
 		// Crash recovery: close and retry once
 		slog.Warn("lsp: retrying after error", "language", lang, "error", err)

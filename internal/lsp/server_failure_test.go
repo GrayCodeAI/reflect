@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -140,5 +141,29 @@ func TestServerThatCannotStartFailsAtOnce(t *testing.T) {
 	_, err := serverPID(flakyManager(t, "cannot start"), true)
 	if err == nil || errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v after %s", err, time.Since(start).Round(time.Second))
+	}
+}
+
+func diagnosticsFrom(t *testing.T, mode string) ([]Diagnostic, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	var items []Diagnostic
+	err := flakyManager(t, mode).Execute(ctx, "go", true, func(client *LSPClient) (err error) {
+		items, err = client.Diagnostics(ctx, "file:///a.go")
+		return err
+	})
+	return items, err
+}
+
+// "No diagnostics" tells the agent that the file is fine, so it may only come
+// from a server that said so.
+func TestServerErrorIsNotNoDiagnostics(t *testing.T) {
+	items, err := diagnosticsFrom(t, "no pull diagnostics")
+	if err == nil {
+		t.Fatalf("a refused request was reported as %d diagnostics", len(items))
+	}
+	if !strings.Contains(err.Error(), "Unhandled method") {
+		t.Errorf("the server's reason is missing: %v", err)
 	}
 }
