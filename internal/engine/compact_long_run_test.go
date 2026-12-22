@@ -233,3 +233,30 @@ func TestCompactionKeepsTheEarlierSummary(t *testing.T) {
 		})
 	}
 }
+
+// Running the same command again and again makes a conversation that needs no
+// model to become short. What is left must be the conversation, and not what
+// the model would have been told.
+func TestSummaryOfARepetitiveRun(t *testing.T) {
+	const request, answer = "Make the tests pass, but leave the parser alone.", "The user wants the tests to pass."
+	for name, warnings := range map[string]int{"short": 1, "long": 20} {
+		t.Run(name, func(t *testing.T) {
+			s := NewSessionWithClient(&stepClient{summary: answer}, "test", "test-model", "", nil, false)
+			msgs := []types.RelayMessage{{Role: "user", Content: request}}
+			output := strings.Repeat("warning: unused variable: `x`\n  --> src/main.rs:10:9\n", warnings) + "error: test failed, to rerun pass `--lib`"
+			for i := range 60 {
+				id := fmt.Sprintf("call-%d", i)
+				msgs = append(msgs,
+					types.RelayMessage{Role: "assistant", Content: "Let me run the tests again.", ToolUse: []types.ToolCall{{ID: id, Name: "Bash"}}},
+					types.RelayMessage{Role: "user", Content: output, ToolResults: []types.ToolResult{{ToolUseID: id, Content: output}}})
+			}
+			summary := s.generateSummary(t.Context(), msgs)
+			if strings.Contains(summary, "Do NOT call any tools") {
+				t.Errorf("the summary forbids the agent to use tools: %.120q", summary)
+			}
+			if summary != answer && !strings.Contains(summary, request) {
+				t.Errorf("the summary does not have the request: %.120q", summary)
+			}
+		})
+	}
+}

@@ -170,16 +170,8 @@ func (s *Session) generateSummary(ctx context.Context, raw []types.RelayMessage)
 		}
 	}
 
-	// Build a compact version of the conversation for summarization
-	// using the structured compaction prompt from compact_prompt.go
-	var summaryMsgs []types.RelayMessage
-	compactPrompt := compact.BuildIncrementalCompactPrompt(prior)
-	summaryMsgs = append(summaryMsgs, types.RelayMessage{
-		Role:    "user",
-		Content: compactPrompt + "\n\nConversation:\n",
-	})
-
-	// Add a condensed version of messages, capped at a bounded total size
+	// Build a condensed version of the messages, capped at a bounded total size
+	var conversation strings.Builder
 	budget := summaryInputRuneCap
 	for _, m := range newMsgs {
 		if m.Role != "user" && m.Role != "assistant" {
@@ -193,24 +185,21 @@ func (s *Session) generateSummary(ctx context.Context, raw []types.RelayMessage)
 			part = truncateRunes(part, budget)
 		}
 		budget -= len([]rune(part))
-		summaryMsgs[0].Content += part
+		conversation.WriteString(part)
 	}
 
 	// Try token-engine compression first as a fast, zero-cost alternative
-	conversationText := summaryMsgs[0].Content
+	conversationText := conversation.String()
+	if prior != "" {
+		conversationText = prior + "\n" + conversationText
+	}
 	targetBudget := 1000 // Keep summary under 1K tokens
 	compressed, stats := token.Compress(conversationText, targetBudget)
 	s.recordCompressionObservation(conversationText, "context-compaction", stats)
-	// Only accept the token-engine path when the reduction is structural — a
-	// budget-enforcer hard truncation (HardTruncated) would return the head
-	// of the conversation cut mid-stream, which is not a summary.
-	if stats.OriginalTokens > targetBudget*2 && !stats.HardTruncated() {
-		reductionRatio := float64(stats.FinalTokens) / float64(stats.OriginalTokens)
-		if reductionRatio < 0.5 {
-			// The token engine achieved >50% reduction; use compressed output
-			// directly and extract key facts for the summary format.
-			return extractSummaryFromCompressed(compressed)
-		}
+	// Only accept the token-engine path when it left out nothing but
+	// repetitions. A text that the budget enforcer cut is not a summary.
+	if stats.OriginalTokens > targetBudget*2 && stats.Layers["budget"].TokensSaved == 0 {
+		return compressed
 	}
 
 	// Fall back to LLM-based summarization if token compression is insufficient
@@ -220,7 +209,10 @@ func (s *Session) generateSummary(ctx context.Context, raw []types.RelayMessage)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	resp, err := s.ChatLLM().Chat(ctx, summaryMsgs, types.ChatOptions{
+	resp, err := s.ChatLLM().Chat(ctx, []types.RelayMessage{{
+		Role:    "user",
+		Content: compact.BuildIncrementalCompactPrompt(prior) + "\n\nConversation:\n" + conversation.String(),
+	}}, types.ChatOptions{
 		Provider:  s.ChatLLM().Provider(),
 		Model:     s.compactModel(),
 		MaxTokens: 1000,
@@ -230,35 +222,6 @@ func (s *Session) generateSummary(ctx context.Context, raw []types.RelayMessage)
 	}
 	// Extract structured summary, stripping analysis block
 	return compact.FormatCompactSummary(resp.Content)
-}
-
-// extractSummaryFromCompressed pulls key information from token-compressed text
-// to create a usable summary for the conversation context.
-func extractSummaryFromCompressed(compressed string) string {
-	// A meta-token digest ([META:...]) means the pipeline replaced content
-	// with placeholders rather than summarizing it — never treat that as a
-	// summary (defense in depth; the gate on HardTruncated already rejects
-	// budget-only reductions).
-	if strings.HasPrefix(compressed, "[META:") {
-		return ""
-	}
-	// Token compression preserves semantic meaning; extract an actionable summary
-	lines := strings.Split(compressed, "\n")
-	var keyPoints []string
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" || len(line) < 20 {
-			continue
-		}
-		// Keep lines that look like substantive content
-		if strings.Contains(line, ":") || strings.Contains(line, ".") || strings.Contains(line, "function") || strings.Contains(line, "error") {
-			keyPoints = append(keyPoints, line)
-		}
-	}
-	if len(keyPoints) == 0 {
-		return ""
-	}
-	return strings.Join(keyPoints, "\n")
 }
 
 // truncateRunes truncates s to at most max runes, appending "..." when it was
