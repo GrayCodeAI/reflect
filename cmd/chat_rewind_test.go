@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -217,6 +218,23 @@ func TestRewindLastConfirmsAndUndoesExchange(t *testing.T) {
 	}
 	if last := rewindLastMessage(t, &done); last.content != "Rewound last exchange." {
 		t.Fatalf("result message = %q", last.content)
+	}
+}
+
+// An exchange with tool calls has more than two messages.
+func TestDropRemovesWholeExchanges(t *testing.T) {
+	m := rewindTestModel(t)
+	next, _ := m.handleSessionCommand("/drop", []string{"/drop", "2"}, "/drop 2")
+	cm := requireChatModel(t, next)
+	if raw := cm.session.RawMessages(); len(raw) != 2 || raw[1].Content != "hi there" {
+		t.Errorf("raw after /drop 2 = %+v, want only the first exchange", raw)
+	}
+	var shown []string
+	for _, msg := range cm.messages {
+		shown = append(shown, msg.content)
+	}
+	if want := []string{"welcome", "hello", "hi there", "Dropped 2 exchange(s)."}; !slices.Equal(shown, want) {
+		t.Errorf("shown after /drop 2 = %q, want %q", shown, want)
 	}
 }
 

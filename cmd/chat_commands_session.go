@@ -620,15 +620,11 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 			m.messages = append(m.messages, displayMsg{role: "system", content: "Nothing to drop."})
 			return m, nil
 		}
-		dropped := 0
-		if m.session.MessageCount() > 2 {
-			if msgs, removed := sessionfeature.RemoveLastExchanges(m.session.RawMessages(), n); removed > 0 {
-				m.session.LoadMessages(msgs)
-				dropped = removed
-			}
-		}
-		for i := 0; i < dropped && len(m.messages) >= 2; i++ {
-			m.messages = m.messages[:len(m.messages)-2]
+		raw := m.session.RawMessages()
+		msgs, dropped := sessionfeature.RemoveLastExchanges(raw, n)
+		if dropped > 0 {
+			m.session.LoadMessages(msgs)
+			m.trimDisplayForRewind(sessionfeature.DisplayCountForMessages(raw[len(msgs):]))
 		}
 		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Dropped %d exchange(s).", dropped)})
 		m.invalidateViewportCache()
@@ -637,12 +633,10 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 
 	case "/retry":
 		if last, ok := m.history.Last(); ok {
-			if m.session.MessageCount() > 2 {
-				if msgs, removed := sessionfeature.RemoveLastExchanges(m.session.RawMessages(), 1); removed > 0 {
+			if raw := m.session.RawMessages(); len(raw) > 2 {
+				if msgs, removed := sessionfeature.RemoveLastExchanges(raw, 1); removed > 0 {
 					m.session.LoadMessages(msgs)
-				}
-				if len(m.messages) >= 2 {
-					m.messages = m.messages[:len(m.messages)-2]
+					m.trimDisplayForRewind(sessionfeature.DisplayCountForMessages(raw[len(msgs):]))
 				}
 			}
 			m.messages = append(m.messages, displayMsg{role: "user", content: last})
