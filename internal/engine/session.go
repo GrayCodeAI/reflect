@@ -1128,9 +1128,15 @@ func (s *Session) ForkConversation(nodeID string) (string, error) {
 	if graph == nil {
 		return "", nil
 	}
+	atHead := nodeID == s.ConvoHead()
 	fork, err := graph.Fork(nodeID)
 	if err != nil {
 		return "", err
+	}
+	if atHead {
+		// The branch starts with the whole conversation. The graph holds only
+		// part of it: the agent's own answers and tool calls are not recorded.
+		return fork.ID, nil
 	}
 	// Rebuild messages from the forked branch.
 	history, err := graph.History(fork.ID)
