@@ -42,7 +42,8 @@ import (
 
 const maxRequestBodyBytes = 1 << 20
 
-// sseWriteTimeout is the per-frame write deadline applied to SSE responses.
+// sseWriteTimeout is the per-frame write deadline applied to SSE responses,
+// and the time allowed to write the single answer of a buffered JSON run.
 // It is far shorter than the server's absolute WriteTimeout so a client that
 // stops reading releases the handler (and its concurrency slot) quickly,
 // while still being generous enough for slow-but-alive clients of agentic
@@ -1510,6 +1511,10 @@ func writeJSONResponse(genCtx context.Context, s *Server, w http.ResponseWriter,
 			}
 		}
 	}
+
+	// http.Server.WriteTimeout counts from the start of the request, so by now
+	// it may be over and the finished answer would be lost. Start it again.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(sseWriteTimeout))
 
 	if saveErr := persistDaemonSession(req, sess, saved); saveErr != nil {
 		slog.Error("persist session failed", "err", saveErr, "session_id", sessionID)
