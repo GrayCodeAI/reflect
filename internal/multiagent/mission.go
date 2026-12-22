@@ -672,7 +672,23 @@ func (m *Mission) RunStaged(ctx context.Context, workerFn WorkerFunc, opts ...St
 			return err
 		}
 		if sc.fixFn != nil {
-			if err := m.Fix(ctx, sc.fixFn); err != nil {
+			// A fix only counts once it passes the verification that asked
+			// for it. Otherwise the next attempt goes on from its result.
+			fix := func(ctx context.Context, feature *Feature, result string, handoff *Handoff) (*Handoff, error) {
+				fixed, err := sc.fixFn(ctx, feature, result, handoff)
+				if err != nil || fixed == nil {
+					return nil, err
+				}
+				passed, result, err := sc.verifyFn(ctx, feature, fixed)
+				if err != nil || passed {
+					return fixed, err
+				}
+				m.mu.Lock()
+				feature.Handoff, feature.VerificationResult = fixed, result
+				m.mu.Unlock()
+				return nil, errors.New("the fix did not pass verification")
+			}
+			if err := m.Fix(ctx, fix); err != nil {
 				return err
 			}
 		}

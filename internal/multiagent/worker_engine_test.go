@@ -111,3 +111,82 @@ func TestMissionKeepsFinishedWorkOnItsBranch(t *testing.T) {
 		})
 	}
 }
+
+// A retry works in a fresh worktree. A model that is shown the failed attempt's
+// edits takes them for done, so the retry must begin a new conversation.
+func TestMissionRetryDoesNotTrustDiscardedWork(t *testing.T) {
+	failed := false
+	m, git := missionWithModel(t, func(messages []types.RelayMessage) []types.RelayStreamEvent {
+		for _, msg := range messages {
+			if len(msg.ToolUse) == 0 {
+				continue
+			}
+			if !failed {
+				failed = true
+				return []types.RelayStreamEvent{{Type: "error", Error: "connection lost"}}
+			}
+			return say("The greeting is already written.")
+		}
+		return bash("echo hello > greeting.txt")
+	})
+	if err := m.Run(t.Context(), EngineWorker("test", "test-model", "system")); err != nil {
+		t.Fatal(err)
+	}
+	feat := m.Features[0]
+	if feat.Status != FeatureCompleted || feat.RetryCount != 1 {
+		t.Fatalf("feature = %+v", feat)
+	}
+	if got := git("ls-tree", "--name-only", feat.Handoff.CommitID); got != "greeting.txt" {
+		t.Fatalf("retry reported success without doing the work: files = %q", got)
+	}
+}
+
+// A feature that failed verification may only become completed by a fix that
+// was carried out and passes the same verification.
+func TestMissionFixMustPassVerification(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fixed    string
+		status   Status
+		attempts int
+	}{
+		"fix works":     {fixed: "hello", status: StatusCompleted, attempts: 1},
+		"fix is no fix": {fixed: "hullo", status: StatusFailed, attempts: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, git := missionWithModel(t, func(messages []types.RelayMessage) []types.RelayStreamEvent {
+				text := "helo"
+				if strings.Contains(messages[len(messages)-1].Content, "greeting reads") {
+					text = tc.fixed
+				}
+				return runCommandThenFinish("echo " + text + " > greeting.txt && git add greeting.txt && git commit -qm greeting")(messages)
+			})
+			m.Config.EnableVerifyPhase = true
+			m.Config.MaxFixAttempts = 2
+			worker := EngineWorker("test", "test-model", "system")
+			err := m.RunStaged(
+				t.Context(), worker,
+				WithVerify(func(_ context.Context, _ *Feature, handoff *Handoff) (bool, string, error) {
+					text := git("show", handoff.CommitID+":greeting.txt")
+					return text == "hello", "greeting reads " + text, nil
+				}),
+				WithFix(func(ctx context.Context, feature *Feature, result string, handoff *Handoff) (*Handoff, error) {
+					cfg := m.Config
+					cfg.BaseBranch = handoff.CommitID
+					feature.ExpectedBehavior = result
+					return worker(ctx, feature, m.Dir, cfg)
+				}),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			feat := m.Features[0]
+			text := git("show", feat.Handoff.CommitID+":greeting.txt")
+			if m.Status != tc.status || feat.FixAttempts != tc.attempts || text != tc.fixed {
+				t.Fatalf("mission %s after %d fix(es) with greeting %q, want %s after %d with %q", m.Status, feat.FixAttempts, text, tc.status, tc.attempts, tc.fixed)
+			}
+			if got := git("show", feat.Branch+":greeting.txt"); got != tc.fixed {
+				t.Fatalf("greeting.txt on %s = %q", feat.Branch, got)
+			}
+		})
+	}
+}

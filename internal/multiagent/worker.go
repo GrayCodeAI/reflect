@@ -135,14 +135,6 @@ func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
 			feature.ID, feature.Description, feature.ExpectedBehavior, wtPath,
 		)
 
-		// Transcript resume: check for an existing transcript for this feature.
-		tpath := TranscriptPath(missionDir, feature.ID)
-		existingHandoff := checkExistingTranscript(tpath)
-		if existingHandoff != nil {
-			// Already completed in a previous run — reuse the handoff.
-			return existingHandoff, nil
-		}
-
 		// Create engine session with tools
 		sess, err := cfg.newWorkerSession(ctx, provider, model, systemPrompt, wtPath, baseWorkerTools())
 		if err != nil {
@@ -183,14 +175,10 @@ func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
 			}
 		})
 
-		// Transcript resume: if an incomplete transcript exists, load its
-		// messages so the session continues from where it left off.
-		if resumeMsgs, ok := incompleteTranscriptMessages(tpath); ok && len(resumeMsgs) > 0 {
-			sess.LoadMessages(resumeMsgs)
-		}
-
-		// Set up transcript persistence for this run.
-		writer, err := NewPersistWriter(tpath)
+		// Record the transcript. It is never loaded into a later attempt or
+		// fix: that worker starts in a fresh worktree, where the edits the
+		// transcript tells of may not exist.
+		writer, err := NewPersistWriter(TranscriptPath(missionDir, feature.ID))
 		if err != nil {
 			return nil, fmt.Errorf("transcript writer: %w", err)
 		}
@@ -261,31 +249,6 @@ func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
 		_ = writer.MarkComplete(handoff)
 		return handoff, nil
 	}
-}
-
-// checkExistingTranscript returns the handoff from a completed transcript, or
-// nil if the transcript does not exist or is incomplete.
-func checkExistingTranscript(path string) *Handoff {
-	_, handoff, complete, err := LoadTranscript(path)
-	if err != nil || !complete || handoff == nil {
-		return nil
-	}
-	return handoff
-}
-
-// incompleteTranscriptMessages returns the messages from an incomplete
-// transcript (one without a completion marker). Returns false if the transcript
-// is missing or complete.
-func incompleteTranscriptMessages(path string) ([]types.RelayMessage, bool) {
-	exists, complete, err := IsTranscriptComplete(path)
-	if err != nil || !exists || complete {
-		return nil, false
-	}
-	msgs, _, _, err := LoadTranscript(path)
-	if err != nil {
-		return nil, false
-	}
-	return msgs, true
 }
 
 func baseWorkerTools() []tool.Tool {
