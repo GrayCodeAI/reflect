@@ -1,14 +1,18 @@
 package session
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/eventlog"
 )
 
 // ExportFormat defines the output format for session exports.
@@ -752,7 +756,7 @@ var secretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{22,}`),
 	regexp.MustCompile(`xox[baprs]-[A-Za-z0-9\-]{10,}`),
 	regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
-	regexp.MustCompile(`-----BEGIN (RSA |EC |DSA )?PRIVATE KEY-----`),
+	regexp.MustCompile(`-----BEGIN ([A-Z]+ )?PRIVATE KEY-----[\s\S]*?(-----END ([A-Z]+ )?PRIVATE KEY-----|\z)`),
 }
 
 // RedactSensitive returns a copy of the session with sensitive values replaced by [REDACTED].
@@ -893,8 +897,13 @@ func RedactSecrets(text string) string {
 	return redactString(text)
 }
 
+// redactSessionMessages returns a copy of s without the secrets in its
+// messages, in its titles, which quote them, and in its events, which repeat
+// them.
 func redactSessionMessages(s *Session) *Session {
 	cp := *s
+	cp.Name, cp.BranchSummary = redactString(s.Name), redactString(s.BranchSummary)
+	cp.Events = redactEvents(s.Events)
 	cp.Messages = make([]Message, len(s.Messages))
 	for i, msg := range s.Messages {
 		cp.Messages[i] = Message{
@@ -923,6 +932,26 @@ func redactSessionMessages(s *Session) *Session {
 		}
 	}
 	return &cp
+}
+
+// redactEvents works on the decoded data: escaped quotes and line breaks hide
+// secrets from the patterns.
+func redactEvents(events []eventlog.WireEvent) []eventlog.WireEvent {
+	out := slices.Clone(events)
+	for i := range out {
+		if len(out[i].Data) == 0 {
+			continue
+		}
+		dec := json.NewDecoder(bytes.NewReader(out[i].Data))
+		dec.UseNumber()
+		var data interface{}
+		if err := dec.Decode(&data); err == nil {
+			out[i].Data, _ = json.Marshal(redactValue(data))
+		} else {
+			out[i].Data = nil // cannot be checked
+		}
+	}
+	return out
 }
 
 func redactToolArguments(args map[string]interface{}) map[string]interface{} {

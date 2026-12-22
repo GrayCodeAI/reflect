@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -123,10 +124,12 @@ func ConvertSessionForExport(sess *Session) *ExportedSession {
 func serializeSessionJSONL(sess *Session, redact bool) ([]byte, error) {
 	var out bytes.Buffer
 	cp := *sess
+	events := sess.Events
 	cp.Messages = nil
 	cp.Events = nil
 	if redact {
-		cp.BranchSummary = redactSecretString(cp.BranchSummary)
+		cp.Name, cp.BranchSummary = redactSecretString(cp.Name), redactSecretString(cp.BranchSummary)
+		events = redactEvents(events)
 	}
 	hdr, err := json.Marshal(cp)
 	if err != nil {
@@ -140,6 +143,14 @@ func serializeSessionJSONL(sess *Session, redact bool) ([]byte, error) {
 		if redact {
 			mc.Content = redactSecretString(mc.Content)
 			mc.Thinking = redactSecretString(mc.Thinking)
+			mc.ContentParts = slices.Clone(mc.ContentParts)
+			for i := range mc.ContentParts {
+				mc.ContentParts[i].Text = redactSecretString(mc.ContentParts[i].Text)
+			}
+			mc.ToolUse = slices.Clone(mc.ToolUse)
+			for i := range mc.ToolUse {
+				mc.ToolUse[i].Arguments = redactToolArguments(mc.ToolUse[i].Arguments)
+			}
 			if len(mc.ToolResults) > 0 {
 				trs := make([]ToolResult, len(mc.ToolResults))
 				for i, tr := range mc.ToolResults {
@@ -156,17 +167,12 @@ func serializeSessionJSONL(sess *Session, redact bool) ([]byte, error) {
 		out.Write(line)
 		out.WriteByte('\n')
 	}
-	for _, ev := range sess.Events {
+	for _, ev := range events {
 		line, err := json.Marshal(ev)
 		if err != nil {
 			return nil, err
 		}
-		if redact {
-			redacted := redactSecretString(string(line))
-			out.WriteString(redacted)
-		} else {
-			out.Write(line)
-		}
+		out.Write(line)
 		out.WriteByte('\n')
 	}
 	return out.Bytes(), nil
