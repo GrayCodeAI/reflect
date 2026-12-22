@@ -293,13 +293,9 @@ func executeStrReplaceReplace(ctx context.Context, path string, oldStr, newStr *
 	if err != nil {
 		return "", fmt.Errorf("read %s: %w", path, err)
 	}
-	lineEnding := "\n"
-	if strings.Contains(string(raw), "\r\n") {
-		lineEnding = "\r\n"
-	}
-	normContent := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	normOld := strings.ReplaceAll(*oldStr, "\r\n", "\n")
-	normNew := strings.ReplaceAll(*newStr, "\r\n", "\n")
+	normContent := unixLineEndings(string(raw))
+	normOld := unixLineEndings(*oldStr)
+	normNew := unixLineEndings(*newStr)
 
 	occLines := occurrenceLineNumbers(normContent, normOld)
 	if len(occLines) == 0 {
@@ -314,10 +310,7 @@ func executeStrReplaceReplace(ctx context.Context, path string, oldStr, newStr *
 	}
 
 	updatedNorm := strings.Replace(normContent, normOld, normNew, 1)
-	diskContent := updatedNorm
-	if lineEnding == "\r\n" {
-		diskContent = strings.ReplaceAll(updatedNorm, "\n", "\r\n")
-	}
+	diskContent := replaceSpan(string(raw), strings.Index(normContent, normOld), len(normOld), normNew)
 	mode := info.Mode().Perm()
 	if mode == 0 {
 		mode = 0o644
@@ -370,11 +363,7 @@ func executeStrReplaceInsert(ctx context.Context, path string, insertLine *int, 
 	if err != nil {
 		return "", fmt.Errorf("read %s: %w", path, err)
 	}
-	lineEnding := "\n"
-	if strings.Contains(string(raw), "\r\n") {
-		lineEnding = "\r\n"
-	}
-	normContent := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	normContent := unixLineEndings(string(raw))
 	lines := strings.Split(normContent, "\n")
 	idx := *insertLine
 	if idx < 0 || idx > len(lines) {
@@ -385,12 +374,13 @@ func executeStrReplaceInsert(ctx context.Context, path string, insertLine *int, 
 		return "", fmt.Errorf("backup failed (refusing destructive write): %w", backupErr)
 	}
 
-	insertLines := strings.Split(strings.ReplaceAll(*newStr, "\r\n", "\n"), "\n")
+	insertLines := strings.Split(unixLineEndings(*newStr), "\n")
 	merged := slices.Concat(lines[:idx], insertLines, lines[idx:])
-	updatedNorm := strings.Join(merged, "\n")
-	diskContent := updatedNorm
-	if lineEnding == "\r\n" {
-		diskContent = strings.ReplaceAll(updatedNorm, "\n", "\r\n")
+	var diskContent string
+	if before := strings.Join(lines[:idx], "\n"); idx == len(lines) {
+		diskContent = replaceSpan(string(raw), len(before), 0, "\n"+strings.Join(insertLines, "\n"))
+	} else {
+		diskContent = replaceSpan(string(raw), len(before)+min(idx, 1), 0, strings.Join(insertLines, "\n")+"\n")
 	}
 	mode := info.Mode().Perm()
 	if mode == 0 {

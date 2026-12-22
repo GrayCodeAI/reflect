@@ -102,13 +102,9 @@ func (FileEditTool) Execute(ctx context.Context, input json.RawMessage) (string,
 	if err != nil {
 		return "", fmt.Errorf("read %s: %w", path, err)
 	}
-	content := string(data)
-
-	// Detect line endings
-	lineEnding := "\n"
-	if strings.Contains(content, "\r\n") {
-		lineEnding = "\r\n"
-	}
+	// Match on "\n" line ends: the model does not see which ones the file has.
+	content := unixLineEndings(string(data))
+	oldStr = unixLineEndings(oldStr)
 
 	count := strings.Count(content, oldStr)
 	fuzzyNote := ""
@@ -132,15 +128,9 @@ func (FileEditTool) Execute(ctx context.Context, input json.RawMessage) (string,
 		return "", fmt.Errorf("new_str contains a credential (%s) — refusing to edit", cred)
 	}
 
-	result := strings.Replace(content, oldStr, newStr, 1)
+	result := replaceSpan(string(data), strings.Index(content, oldStr), len(oldStr), newStr)
 	if _, backupErr := BackupFile(path); backupErr != nil {
 		return "", fmt.Errorf("backup failed (refusing destructive write): %w", backupErr)
-	}
-
-	// Preserve line endings
-	if lineEnding == "\r\n" {
-		result = strings.ReplaceAll(result, "\r\n", "\n")
-		result = strings.ReplaceAll(result, "\n", "\r\n")
 	}
 
 	if err := writeGuardedFile(ctx, path, []byte(result), info.Mode()); err != nil {

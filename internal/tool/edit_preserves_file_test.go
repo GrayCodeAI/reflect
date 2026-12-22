@@ -61,3 +61,32 @@ func TestEditFuzzyMatchChangesOnlyTheMatchedText(t *testing.T) {
 		}
 	}
 }
+
+func TestEditKeepsTheLineEndingsOfTheFile(t *testing.T) {
+	replace := func(oldStr, newStr string) map[string]any {
+		return map[string]any{"command": "str_replace", "old_str": oldStr, "new_str": newStr}
+	}
+	tests := []struct {
+		name          string
+		content       string
+		args          map[string]any
+		want          string
+		onlyStrEditor bool
+	}{
+		{"one CRLF in an LF file", "#!/bin/sh\necho a\nprintf 'x\r\n'\necho b\n", replace("echo a", "echo c\necho d"), "#!/bin/sh\necho c\necho d\nprintf 'x\r\n'\necho b\n", false},
+		{"one LF in a CRLF file", "a\r\nb\nc\r\nd\r\n", replace("c", "x\ny"), "a\r\nb\nx\r\ny\r\nd\r\n", false},
+		{"several lines in a CRLF file", "{\r\n a\r\n}\r\nb\r\n", replace("{\n a\n}", "{\n c\n d\n}"), "{\r\n c\r\n d\r\n}\r\nb\r\n", false},
+		{"CRLF asked for in an LF file", "a\nb\n", replace("a", "x\r"), "x\r\nb\n", false},
+		{"insert into a mixed file", "a\nb\r\nc\n", map[string]any{"command": "insert", "insert_line": 1, "new_str": "x"}, "a\nx\nb\r\nc\n", true},
+	}
+	for _, tt := range tests {
+		for _, edit := range []Tool{FileEditTool{}, StrReplaceEditorTool{}} {
+			if tt.onlyStrEditor && edit.Name() != "StrReplaceEditor" {
+				continue
+			}
+			if got, err := editFile(t, edit, tt.content, tt.args); err != nil || got != tt.want {
+				t.Errorf("%s, %s: err=%v\n got %q\nwant %q", edit.Name(), tt.name, err, got, tt.want)
+			}
+		}
+	}
+}
