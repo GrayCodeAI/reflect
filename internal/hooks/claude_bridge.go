@@ -383,19 +383,18 @@ func DiscoverBridgeHookFiles(projectDir string) []BridgeHookFile {
 			Dialect: DialectClaudeCode,
 		})
 	}
-	if strings.TrimSpace(projectDir) != "" {
-		projectFiles := []BridgeHookFile{
-			{Path: filepath.Join(projectDir, ".reflect", "hooks.json"), Dialect: DialectClaudeCode},
-			{Path: filepath.Join(projectDir, ".claude", "settings.json"), Dialect: DialectClaudeCode},
-			{Path: filepath.Join(projectDir, ".claude", "settings.local.json"), Dialect: DialectClaudeCode},
-			{Path: filepath.Join(projectDir, ".claude", "hooks.json"), Dialect: DialectClaudeCode},
-			{Path: filepath.Join(projectDir, ".codex", "hooks.json"), Dialect: DialectCodex},
-		}
-		for _, pf := range projectFiles {
-			if trust.AllowLoadPath(filepath.Dir(pf.Path)) == nil {
-				candidates = append(candidates, pf)
-			}
-		}
+	// These files run shell commands, so the project itself must be trusted.
+	// AllowLoadPath is not enough: it only knows automation directories such as
+	// .claude/hooks and lets any other path through.
+	if strings.TrimSpace(projectDir) != "" && trust.AllowProjectAutomation(projectDir) == nil {
+		candidates = append(
+			candidates,
+			BridgeHookFile{Path: filepath.Join(projectDir, ".reflect", "hooks.json"), Dialect: DialectClaudeCode},
+			BridgeHookFile{Path: filepath.Join(projectDir, ".claude", "settings.json"), Dialect: DialectClaudeCode},
+			BridgeHookFile{Path: filepath.Join(projectDir, ".claude", "settings.local.json"), Dialect: DialectClaudeCode},
+			BridgeHookFile{Path: filepath.Join(projectDir, ".claude", "hooks.json"), Dialect: DialectClaudeCode},
+			BridgeHookFile{Path: filepath.Join(projectDir, ".codex", "hooks.json"), Dialect: DialectCodex},
+		)
 	}
 
 	var found []BridgeHookFile

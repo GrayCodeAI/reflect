@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/GrayCodeAI/reflect/internal/trust"
 )
 
 func TestParseAndMergeBridgeHooks_ClaudeAndCodexDialects(t *testing.T) {
@@ -80,5 +82,48 @@ func TestHookBridgeSet_ExecuteRealShellCommand(t *testing.T) {
 	})
 	if out.Decision != "deny" || !strings.Contains(out.Reason, "policy rejected") {
 		t.Fatalf("expected deny from live command hook, got %+v", out)
+	}
+}
+
+// A cloned repository can commit any of these files. None may contribute a
+// hook command until the user trusts the folder, and all must work afterwards.
+func TestLoadHookBridgeSet_ProjectHooksNeedFolderTrust(t *testing.T) {
+	const hookJSON = `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"true"}]}]}}`
+	for _, rel := range []string{
+		".reflect/hooks.json",
+		".claude/settings.json",
+		".claude/settings.local.json",
+		".claude/hooks.json",
+		".codex/hooks.json",
+	} {
+		t.Run(rel, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+			t.Setenv("REFLECT_CONFIG_DIR", t.TempDir())
+			t.Setenv("REFLECT_Y0_FOLDER_TRUST", "1")
+			repo := t.TempDir()
+			path := filepath.Join(repo, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(hookJSON), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if LoadHookBridgeSet(repo).HasHooks("PreToolUse") {
+				t.Fatalf("%s from an untrusted repository was loaded", rel)
+			}
+
+			store, err := trust.Open("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Trust(repo, "test"); err != nil {
+				t.Fatal(err)
+			}
+			if !LoadHookBridgeSet(repo).HasHooks("PreToolUse") {
+				t.Fatalf("%s from a trusted repository was not loaded", rel)
+			}
+		})
 	}
 }
