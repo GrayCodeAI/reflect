@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GrayCodeAI/reflect/internal/engine/compact"
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
@@ -165,4 +166,34 @@ func resultsWithoutCall(msgs []types.RelayMessage) []string {
 		}
 	}
 	return ids
+}
+
+// The estimate leaves out the system prompt and the tools, so a context that is
+// full by the provider's count, or that the user wants compacted, may seem small.
+func TestCompactionSummarizesBelowTheEstimatedThreshold(t *testing.T) {
+	const summary = "The user asked for a page. The agent looked at many files."
+	newSession := func() *Session {
+		s := NewSessionWithClient(&stepClient{summary: summary}, "test", "test-model", "", nil, false)
+		s.SetContextWindowCached(128_000)
+		s.Persistence().SetRawMessages(makeMessages(40))
+		return s
+	}
+	check := func(s *Session, strategy string) {
+		t.Helper()
+		if first := s.RawMessages()[0].Content; strategy != "smart" || !strings.HasPrefix(first, compact.PriorSummaryPrefix) {
+			t.Errorf("strategy = %s, first message = %.60q, want a summary", strategy, first)
+		}
+	}
+
+	s := newSession()
+	strategy, _, _, err := s.CompactConversation(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(s, strategy)
+
+	s = newSession()
+	s.recordPressureSample(&types.RelayUsage{PromptTokens: 120_000})
+	strategy, _ = s.ManageContextBeforeTurn(t.Context())
+	check(s, strategy)
 }

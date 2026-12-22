@@ -122,12 +122,16 @@ func (ac *AutoCompactor) RunCompaction(ctx context.Context, sess *Session) (stri
 	// Snapshot the registry under the mutex: Configure() swaps the field, and
 	// reading it lock-free races with that write.
 	ac.mu.Lock()
-	registry := ac.registry
+	registry, threshold := ac.registry, ac.GetAutoCompactThreshold()
 	ac.mu.Unlock()
 
 	messages := sess.Persistence().RawMessages()
 	tokenCount := token.EstimateTokens(messages)
-	strategy := registry.SelectStrategy(sess, messages, tokenCount)
+	// Whoever calls this wants a compaction: the user, or a turn that is over
+	// the threshold by the provider's count. The estimate can still be below it,
+	// as it leaves out the system prompt and the tools. That is no reason to
+	// drop messages without a summary.
+	strategy := registry.SelectStrategy(sess, messages, max(tokenCount, threshold))
 	if strategy == nil {
 		return "", errors.New("no compaction strategy available")
 	}
