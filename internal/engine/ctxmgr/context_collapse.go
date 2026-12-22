@@ -8,10 +8,16 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
+// repeatedOutput replaces a tool result that says the same as an earlier one.
+const repeatedOutput = "[Output is the same as that of the first of these calls]"
+
 // CollapseRepeatedMessages finds and collapses similar consecutive messages to
 // save context tokens. It collapses:
-//   - 3+ consecutive tool_results with similar content into a summary
+//   - 3+ consecutive tool_results with similar content into three messages
 //   - Repeated error messages into a count
+//
+// Every tool call keeps its own result: providers reject a conversation with a
+// call or a result that has no counterpart, and similar is not the same.
 func CollapseRepeatedMessages(msgs []types.RelayMessage) []types.RelayMessage {
 	if len(msgs) < 3 {
 		return msgs
@@ -31,10 +37,11 @@ func CollapseRepeatedMessages(msgs []types.RelayMessage) []types.RelayMessage {
 			runLen := j - i
 			if runLen >= 2 {
 				errText := extractErrorText(msgs[i])
+				first := msgs[i].ToolResults
 				result = append(result, types.RelayMessage{
 					Role:        msgs[i].Role,
 					Content:     fmt.Sprintf("[Error repeated %d times: %s]", runLen, errText),
-					ToolResults: msgs[i].ToolResults,
+					ToolResults: append(first[:len(first):len(first)], laterResults(msgs[i+1:j], errText)...),
 				})
 				i = j
 				continue
@@ -54,12 +61,9 @@ func CollapseRepeatedMessages(msgs []types.RelayMessage) []types.RelayMessage {
 				toolName := toolResultSource(msgs[i])
 				collapsed := runLen - 2
 				result = append(result, types.RelayMessage{
-					Role:    "user",
-					Content: fmt.Sprintf("[Similar output from %s — %d results collapsed]", toolName, collapsed),
-					ToolResults: []types.ToolResult{{
-						ToolUseID: "collapsed",
-						Content:   fmt.Sprintf("[Similar output from %s — %d results collapsed]", toolName, collapsed),
-					}},
+					Role:        "user",
+					Content:     fmt.Sprintf("[Similar output from %s — %d results collapsed]", toolName, collapsed),
+					ToolResults: laterResults(msgs[i+1:j-1], msgs[i].ToolResults[0].Content),
 				})
 				result = append(result, msgs[j-1])
 				i = j
@@ -72,6 +76,21 @@ func CollapseRepeatedMessages(msgs []types.RelayMessage) []types.RelayMessage {
 	}
 
 	return result
+}
+
+// laterResults returns all tool results of msgs. Those that only repeat first
+// are shortened.
+func laterResults(msgs []types.RelayMessage, first string) []types.ToolResult {
+	var results []types.ToolResult
+	for _, msg := range msgs {
+		for _, tr := range msg.ToolResults {
+			if tr.Content == first && len(first) > len(repeatedOutput) {
+				tr.Content = repeatedOutput
+			}
+			results = append(results, tr)
+		}
+	}
+	return results
 }
 
 // isSimilarToolResult checks whether two tool_result messages are similar
