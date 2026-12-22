@@ -32,28 +32,40 @@ func (s *RelevancePruneStrategy) ShouldTrigger(msgs []types.RelayMessage, tokenC
 }
 
 func (s *RelevancePruneStrategy) Compact(ctx context.Context, sess *Session) (*compact.CompactResult, error) {
-	tokensBefore := token.EstimateTokens(sess.Persistence().RawMessages())
 	raw := sess.Persistence().RawMessages()
 
-	taskContext := lastUserText(raw)
+	// Pruning goes by groups of a tool call and its results, so the recent tail
+	// must start with a whole group too.
+	recent := compact.AdjustIndexToPreserveAPIInvariants(raw, len(raw)-relevanceprune.DefaultCompactTailTurns)
 	pruned := relevanceprune.PruneByRelevance(
 		toPruneMessages(raw, time.Now()),
 		relevanceprune.Options{
 			TargetTokens:   s.TargetTokens,
-			TaskContext:    taskContext,
-			PreserveRecent: relevanceprune.DefaultCompactTailTurns,
+			TaskContext:    lastPrompt(raw),
+			PreserveRecent: len(raw) - recent,
 			PreserveTools:  true,
 			PreserveErrors: true,
 		},
 	)
 
-	out := toRelayMessages(pruned)
-	sess.Persistence().SetMessages(out)
-	tokensAfter := token.EstimateTokens(sess.Persistence().RawMessages())
+	if len(pruned) < len(raw) {
+		kept := make(map[int]bool, len(pruned))
+		for _, m := range pruned {
+			kept[m.Index] = true
+		}
+		out := []types.RelayMessage{{Role: "user", Content: "[Earlier conversation compacted to save context.]"}}
+		for i, m := range raw {
+			if kept[i] || sess.isRunPrompt(m) {
+				out = append(out, m)
+			}
+		}
+		sess.Persistence().ApplyCompaction(out, len(raw))
+	}
+	messages := sess.Persistence().RawMessages()
 	return &compact.CompactResult{
-		Messages:     out,
-		TokensBefore: tokensBefore,
-		TokensAfter:  tokensAfter,
+		Messages:     messages,
+		TokensBefore: token.EstimateTokens(raw),
+		TokensAfter:  token.EstimateTokens(messages),
 		Strategy:     "relevance",
 	}, nil
 }
@@ -63,20 +75,13 @@ func toPruneMessages(raw []types.RelayMessage, now time.Time) []relevanceprune.M
 	out := make([]relevanceprune.Message, len(raw))
 	for i, m := range raw {
 		out[i] = relevanceprune.Message{
+			Index:       i,
 			Role:        m.Role,
 			Content:     m.Content,
-			Timestamp:   now,
+			Timestamp:   now.Add(time.Duration(i)),
 			HasToolCall: len(m.ToolUse) > 0 || len(m.ToolResults) > 0,
 			IsError:     hasErrorResult(m),
 		}
-	}
-	return out
-}
-
-func toRelayMessages(msgs []relevanceprune.Message) []types.RelayMessage {
-	out := make([]types.RelayMessage, len(msgs))
-	for i, m := range msgs {
-		out[i] = types.RelayMessage{Role: m.Role, Content: m.Content}
 	}
 	return out
 }
@@ -88,13 +93,4 @@ func hasErrorResult(m types.RelayMessage) bool {
 		}
 	}
 	return false
-}
-
-func lastUserText(raw []types.RelayMessage) string {
-	for i := len(raw) - 1; i >= 0; i-- {
-		if raw[i].Role == "user" {
-			return raw[i].Content
-		}
-	}
-	return ""
 }

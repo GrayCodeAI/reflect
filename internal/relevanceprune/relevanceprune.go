@@ -28,6 +28,7 @@ func NormalizeCompactTailTurns(value int) int {
 
 // Message is a minimal conversation message the pruner understands.
 type Message struct {
+	Index       int    // position in the caller's transcript
 	Role        string // "user", "assistant", or "system"
 	Content     string
 	Timestamp   time.Time

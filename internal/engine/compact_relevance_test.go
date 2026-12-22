@@ -2,6 +2,9 @@ package engine
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,6 +53,57 @@ func TestRelevancePruneStrategy_Compact(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("task-context user message was dropped")
+	}
+}
+
+// Automatic compaction prunes by relevance when the context is full at exactly
+// twenty messages. What is left must be a conversation providers accept.
+func TestRelevancePruningKeepsWholeToolStepsInOrder(t *testing.T) {
+	s := NewSessionWithClient(&stepClient{}, "test", "test-model", "", nil, false)
+	s.SetContextWindowCached(16_000)
+	raw := []types.RelayMessage{{Role: "user", Content: "Fix the login page."}}
+	for i := range 9 {
+		id, output := fmt.Sprintf("call-%d", i), strings.Repeat(fmt.Sprintf("line of file %d\n", i), 1000)
+		raw = append(raw,
+			types.RelayMessage{Role: "assistant", ToolUse: []types.ToolCall{{ID: id, Name: "Bash", Arguments: map[string]any{"command": "cat " + id}}}},
+			types.RelayMessage{Role: "user", Content: output, ToolResults: []types.ToolResult{{ToolUseID: id, Content: output}}})
+	}
+	raw = append(raw, types.RelayMessage{Role: "user", Content: "Now fix the logout page too."})
+	s.Persistence().SetRawMessages(raw)
+
+	if strategy, _ := s.ManageContextBeforeTurn(t.Context()); strategy != "relevance" {
+		t.Fatalf("strategy = %q, want relevance", strategy)
+	}
+	after := s.RawMessages()
+	if ids := resultsWithoutCall(after); len(ids) > 0 {
+		t.Errorf("results without a call: %v", ids)
+	}
+	describe := func(msg types.RelayMessage) string {
+		text := fmt.Sprintf("%s %.20q", msg.Role, msg.Content)
+		for _, call := range msg.ToolUse {
+			text += " calls " + call.ID
+		}
+		for _, result := range msg.ToolResults {
+			text += " answers " + result.ToolUseID
+		}
+		return text
+	}
+	var got, all []string
+	for _, msg := range after[1:] { // the first one says that something is missing
+		got = append(got, describe(msg))
+	}
+	next := 0
+	for _, msg := range raw {
+		all = append(all, describe(msg))
+		if next < len(got) && got[next] == describe(msg) {
+			next++
+		}
+	}
+	if next < len(got) {
+		t.Fatalf("message %q is changed or out of order", got[next])
+	}
+	if newest := all[len(all)-3:]; len(got) < 3 || !slices.Equal(got[len(got)-3:], newest) {
+		t.Errorf("left %q, want at least %q", got, newest)
 	}
 }
 
