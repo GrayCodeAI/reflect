@@ -202,6 +202,10 @@ func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
 			switch ev.Type {
 			case "error":
 				streamErr = fmt.Errorf("worker model turn: %s", ev.Content)
+			case "done":
+				if err := ev.Incomplete(); err != nil {
+					streamErr = fmt.Errorf("worker model turn: %w", err)
+				}
 			case "content":
 				response.WriteString(ev.Content)
 				_ = writer.Write(types.RelayMessage{Role: "assistant", Content: ev.Content})
@@ -366,6 +370,10 @@ func ReadOnlyValidationWorker(provider, model, systemPrompt string) WorkerFunc {
 				response.WriteString(ev.Content)
 			case "error":
 				streamErr = fmt.Errorf("validation model turn: %s", ev.Content)
+			case "done":
+				if err := ev.Incomplete(); err != nil {
+					streamErr = fmt.Errorf("validation model turn: %w", err)
+				}
 			}
 		}
 		if streamErr != nil {

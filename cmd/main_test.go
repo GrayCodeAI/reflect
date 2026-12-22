@@ -9,6 +9,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv(childEnv) != "" {
+		runAsCLI()
+	}
 	cleanupStorage, err := testutil.InstallHermeticStorage()
 	if err != nil {
 		os.Exit(1)

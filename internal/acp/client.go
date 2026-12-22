@@ -273,11 +273,15 @@ type LoadSessionResult struct {
 }
 
 // SessionSummary represents a session entry returned by ListSessions.
+// SessionID, CWD, Title and UpdatedAt are ACP v1's SessionInfo; the rest
+// predates it.
 type SessionSummary struct {
+	SessionID string `json:"sessionId"`
+	Title     string `json:"title,omitempty"`
 	Name      string `json:"name,omitempty"`
 	ID        string `json:"id"`
 	Preview   string `json:"preview,omitempty"`
-	CWD       string `json:"cwd,omitempty"`
+	CWD       string `json:"cwd"`
 	UpdatedAt string `json:"updatedAt,omitempty"`
 }
 

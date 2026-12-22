@@ -449,6 +449,11 @@ func LoadMCPToolsWithOptions(ctx context.Context, name, command string, opts MCP
 	return buildMCPTools(name, winner.client, mcpTools, opts), nil
 }
 
+// MCPToolPrefix is what the names of all of server's tools start with.
+func MCPToolPrefix(server string) string {
+	return fmt.Sprintf("mcp__%s__", normalizeNameForMCP(server))
+}
+
 // buildMCPTools wraps a server's tool list as reflect tools bound to
 // client, applying this load's include/exclude filter and per-tool
 // options (timeout, approval category).

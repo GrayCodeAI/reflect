@@ -224,8 +224,13 @@ func (s *Server) runPrompt(ctx context.Context, message, cwd string) {
 		s.write(record{Type: "agent_error", Error: &rpcError{Message: err.Error()}})
 		return
 	}
+	settled := map[string]any{"session_id": sess.SessionID()}
 	for ev := range events {
 		switch ev.Type {
+		case "done":
+			if ev.StopReason != "" {
+				settled["stop_reason"] = ev.StopReason
+			}
 		case "content":
 			if ev.Content != "" {
 				s.write(record{Type: "message_update", Data: map[string]any{"delta": ev.Content}})
@@ -251,7 +256,7 @@ func (s *Server) runPrompt(ctx context.Context, message, cwd string) {
 			s.write(record{Type: "agent_error", Error: &rpcError{Message: ev.Content}})
 		}
 	}
-	s.write(record{Type: "agent_settled", Data: map[string]any{"session_id": sess.SessionID()}})
+	s.write(record{Type: "agent_settled", Data: settled})
 }
 
 // ServeStdioWithSignals wires SIGINT/SIGTERM to orderly shutdown.

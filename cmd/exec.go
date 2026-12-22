@@ -79,6 +79,10 @@ type ExecResult struct {
 	Model      string `json:"model,omitempty"`
 	Worktree   string `json:"worktree,omitempty"`
 	Branch     string `json:"branch,omitempty"`
+	// Error says why ExitCode isn't 0; StopReason is set when the run ended
+	// before the task was finished (engine.StopReason).
+	Error      string `json:"error,omitempty"`
+	StopReason string `json:"stop_reason,omitempty"`
 }
 
 var execCmd = &cobra.Command{
@@ -371,7 +375,7 @@ func runExec(command *cobra.Command, args []string) error {
 	// Collect response
 	var response strings.Builder
 	var totalIn, totalOut, turns, cacheRead, cacheWrite int
-	var execErr string
+	var execErr, stopReason string
 	jsonEnc := json.NewEncoder(os.Stdout)
 
 	// G38 NDJSON contract: typed events, one JSON object per line on stdout.
@@ -452,10 +456,17 @@ func runExec(command *cobra.Command, args []string) error {
 				})
 			}
 		case "done":
+			// A run stopped by a limit is not a completed task, and scripts
+			// only have the exit code to tell.
+			if err := ev.Incomplete(); err != nil && execErr == "" {
+				execErr, stopReason = err.Error(), string(ev.StopReason)
+			}
 			if execOutputFormat == "stream-json" {
-				_ = jsonEnc.Encode(map[string]interface{}{
-					"type": "done",
-				})
+				done := map[string]interface{}{"type": "done"}
+				if ev.StopReason != "" {
+					done["stop_reason"] = ev.StopReason
+				}
+				_ = jsonEnc.Encode(done)
 			}
 		}
 	}
@@ -478,6 +489,8 @@ func runExec(command *cobra.Command, args []string) error {
 			Model:      effectiveModel,
 			Worktree:   wtPath,
 			Branch:     wtBranch,
+			Error:      execErr,
+			StopReason: stopReason,
 		}, response.String())
 	}
 
@@ -544,6 +557,8 @@ func runExec(command *cobra.Command, args []string) error {
 			Model:      effectiveModel,
 			Worktree:   wtPath,
 			Branch:     wtBranch,
+			Error:      execErr,
+			StopReason: stopReason,
 		}
 		if execOutputFormat == "stream-json" {
 			_ = jsonEnc.Encode(map[string]interface{}{
@@ -554,12 +569,14 @@ func runExec(command *cobra.Command, args []string) error {
 		if execOutputFormat == "json" {
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
-			return enc.Encode(result)
+			if err := enc.Encode(result); err != nil {
+				return err
+			}
 		}
 	}
 
 	if exitCode != 0 {
-		return &ExitCodeError{Code: exitCode}
+		return &ExitCodeError{Code: exitCode, Err: fmt.Errorf("exec failed: %s", execErr)}
 	}
 	return nil
 }
@@ -1147,7 +1164,7 @@ func execOnceInWorktree(prompt string, attemptIdx int) (*ExecResult, error) {
 
 	var response strings.Builder
 	var totalIn, totalOut, turns int
-	var execErr string
+	var execErr, stopReason string
 	for ev := range events {
 		switch ev.Type {
 		case "content":
@@ -1160,6 +1177,10 @@ func execOnceInWorktree(prompt string, attemptIdx int) (*ExecResult, error) {
 			}
 		case "error":
 			execErr = ev.Content
+		case "done":
+			if err := ev.Incomplete(); err != nil && execErr == "" {
+				execErr, stopReason = err.Error(), string(ev.StopReason)
+			}
 		}
 	}
 
@@ -1181,5 +1202,7 @@ func execOnceInWorktree(prompt string, attemptIdx int) (*ExecResult, error) {
 		TurnsTaken: turns,
 		Duration:   time.Since(time.Now()).Round(time.Millisecond).String(),
 		Model:      effectiveModel,
+		Error:      execErr,
+		StopReason: stopReason,
 	}, nil
 }

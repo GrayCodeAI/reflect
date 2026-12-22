@@ -460,7 +460,7 @@ func (s *Session) emitUsageLimitExceeded(ch chan<- StreamEvent, err error) {
 	}
 	ch <- StreamEvent{Type: "content", Content: content}
 	s.recordUsageAudit("usage_limit_exceeded", err.Error())
-	ch <- StreamEvent{Type: "done"}
+	ch <- StreamEvent{Type: "done", StopReason: StopUsageLimit}
 }
 
 // recordUsageAudit appends a usage-limit/quota event to the session's

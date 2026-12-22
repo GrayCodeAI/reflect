@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -536,14 +537,11 @@ func planWithLLM(ctx context.Context, prompt, provider, model string, settings r
 		return nil, err
 	}
 
-	var response strings.Builder
-	for ev := range events {
-		if ev.Type == "content" {
-			response.WriteString(ev.Content)
-		}
+	text, err := collectPlanning(events)
+	if err != nil {
+		return nil, err
 	}
-
-	return parseFeatures(response.String()), nil
+	return parseFeatures(text), nil
 }
 
 // prdWithLLM generates a product requirements document for one feature via a
@@ -575,14 +573,26 @@ func prdWithLLM(ctx context.Context, feature *mission.Feature, provider, model s
 		return "", err
 	}
 
-	var response strings.Builder
+	text, err := collectPlanning(events)
+	return strings.TrimSpace(text), err
+}
+
+// collectPlanning returns the text of a single planning turn. A failed or
+// cut-off answer is an error: half a feature list still parses as features.
+func collectPlanning(events <-chan engine.StreamEvent) (string, error) {
+	var text strings.Builder
+	var failed error
 	for ev := range events {
-		if ev.Type == "content" {
-			response.WriteString(ev.Content)
+		switch {
+		case ev.Type == "content":
+			text.WriteString(ev.Content)
+		case ev.Type == "error":
+			failed = errors.New(ev.Content)
+		case ev.Type == "done" && ev.StopReason == engine.StopMaxTokens:
+			failed = ev.Incomplete()
 		}
 	}
-
-	return strings.TrimSpace(response.String()), nil
+	return text.String(), failed
 }
 
 func parseFeatures(text string) []mission.Feature {

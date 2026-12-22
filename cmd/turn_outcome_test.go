@@ -1,0 +1,221 @@
+package cmd
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
+	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/provider/gateway"
+	"github.com/GrayCodeAI/reflect/internal/tool"
+)
+
+// childEnv makes the test binary run the command line it is given, so that
+// runs are separate processes with an exit code.
+const childEnv = "REFLECT_TEST_RUN_AS_CLI"
+
+func runAsCLI() {
+	if err := Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+// scriptedProvider is an OpenAI-compatible server. The prompt picks the
+// answer.
+func scriptedProvider(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content any    `json:"content"`
+			} `json:"messages"`
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil {
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"fake-model","object":"model"}]}`))
+			return
+		}
+		ask := ""
+		for _, m := range req.Messages {
+			if m.Role == "user" {
+				ask += fmt.Sprint(m.Content)
+			}
+		}
+		if strings.Contains(ask, "FAIL") {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"invalid key","type":"authentication_error"}}`))
+			return
+		}
+		delta, finish := `{"content":"All done."}`, "stop"
+		switch {
+		case strings.Contains(ask, "LOOP"):
+			finish = "tool_calls"
+			delta = fmt.Sprintf(`{"tool_calls":[{"index":0,"id":"c%d","type":"function","function":{"name":"Read","arguments":"{\"file_path\":\"note.txt\"}"}}]}`, len(req.Messages))
+		case strings.Contains(ask, "CUT"):
+			finish = "length"
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":%q}]}\n\ndata: [DONE]\n\n", delta, finish)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// A script that checks the exit code must not take a failed or unfinished run
+// for a finished one.
+func TestHeadlessExitCodeTellsWhetherTheTaskFinished(t *testing.T) {
+	provider := scriptedProvider(t)
+	for _, tc := range []struct {
+		name, want string
+		ok         bool
+		args       []string
+	}{
+		{"exec", "All done.", true, []string{"exec", "say done"}},
+		{"exec json", "All done.", true, []string{"exec", "--output-format", "json", "say done"}},
+		{"exec, turn limit", "turn_limit", false, []string{"exec", "--output-format", "json", "--max-turns", "2", "LOOP please"}},
+		{"exec, cut off", "max_tokens", false, []string{"exec", "--output-format", "json", "CUT please"}},
+		{"exec, provider failure", "invalid key", false, []string{"exec", "--output-format", "json", "FAIL please"}},
+		{"print", "All done.", true, []string{"-p", "say done"}},
+		{"print, turn limit", "turn limit", false, []string{"-p", "--output-format", "json", "--max-turns", "2", "LOOP please"}},
+		{"print, provider failure", "invalid key", false, []string{"-p", "--output-format", "json", "FAIL please"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			dirs := map[string]string{}
+			for _, name := range []string{"config", "state", "cache", "project"} {
+				dirs[name] = filepath.Join(home, name)
+				if err := os.Mkdir(dirs[name], 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			settings := fmt.Sprintf(`{"custom_providers":[{"name":"fake","base_url":"%s/v1","model":"fake-model","tools":true}]}`, provider)
+			if err := os.WriteFile(filepath.Join(dirs["config"], "settings.json"), []byte(settings), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dirs["project"], "note.txt"), []byte("a note"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+			defer cancel()
+			run := func(args ...string) (string, error) {
+				cmd := exec.CommandContext(ctx, os.Args[0], args...)
+				cmd.Dir = dirs["project"]
+				// Nothing is inherited: no real keys, no real settings.
+				cmd.Env = []string{
+					childEnv + "=1", "PATH=" + os.Getenv("PATH"), "HOME=" + home,
+					"REFLECT_CONFIG_DIR=" + dirs["config"], "REFLECT_STATE_DIR=" + dirs["state"], "REFLECT_CACHE_DIR=" + dirs["cache"],
+					"RELAY_STATE_DIR=" + dirs["state"], "REFLECT_AUTO_REFRESH_CATALOG=0", "DBUS_SESSION_BUS_ADDRESS=disabled:",
+				}
+				out, err := cmd.CombinedOutput()
+				return string(out), err
+			}
+			if out, err := run("trust", "add", dirs["project"]); err != nil {
+				t.Fatalf("trust: %v\n%s", err, out)
+			}
+			out, err := run(tc.args...)
+			if (err == nil) != tc.ok || !strings.Contains(out, tc.want) {
+				t.Fatalf("err = %v, want success = %v and %q in:\n%s", err, tc.ok, tc.want, out)
+			}
+		})
+	}
+}
+
+func TestCollectPlanningRejectsAPartialPlan(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		last engine.StreamEvent
+		ok   bool
+	}{
+		{"complete", engine.StreamEvent{Type: "done", StopReason: engine.StopEndTurn}, true},
+		{"cut off", engine.StreamEvent{Type: "done", StopReason: engine.StopMaxTokens}, false},
+		{"failed", engine.StreamEvent{Type: "error", Content: "no key"}, false},
+	} {
+		events := make(chan engine.StreamEvent, 2)
+		events <- engine.StreamEvent{Type: "content", Content: "- one feature"}
+		events <- tc.last
+		close(events)
+		text, err := collectPlanning(events)
+		if (err == nil) != tc.ok || text != "- one feature" {
+			t.Errorf("%s: %q, %v", tc.name, text, err)
+		}
+	}
+}
+
+func TestUsingCustomProvider(t *testing.T) {
+	previousStore, previousFlag := gateway.DefaultStore(), settingsFlag
+	t.Cleanup(func() {
+		gateway.SetDefaultStore(previousStore)
+		settingsFlag = previousFlag
+	})
+	store := &gateway.MapStore{}
+	gateway.SetDefaultStore(store)
+	if err := store.Set(t.Context(), gateway.AccountForEnv("OPENAI_API_KEY"), "synthetic-openai-key-1234567890"); err != nil {
+		t.Fatal(err)
+	}
+	for provider, want := range map[string]bool{"My-Box": true, "openai": false} {
+		settingsFlag = fmt.Sprintf(`{"provider":%q,"model":"m","custom_providers":[{"name":"my-box","base_url":"http://127.0.0.1:1/v1","model":"m"}]}`, provider)
+		if got := usingCustomProvider(); got != want {
+			t.Errorf("provider %s: %v, want %v", provider, got, want)
+		}
+	}
+}
+
+// Prompts for a private provider must not reach a cloud one because the
+// private one's key is missing.
+func TestPrivateProviderIsNeverReplaced(t *testing.T) {
+	previousStore := gateway.DefaultStore()
+	t.Cleanup(func() { gateway.SetDefaultStore(previousStore) })
+	for _, tc := range []struct {
+		name, chosen string
+		boxKey       bool
+		refused      bool
+	}{
+		{"private, no key", "my-box", false, true},
+		{"private, usable", "my-box", true, false},
+		{"cloud, no key", "anthropic", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			store := &gateway.MapStore{}
+			gateway.SetDefaultStore(store)
+			keys := []string{"OPENAI_API_KEY"}
+			if tc.boxKey {
+				keys = append(keys, "MY_BOX_KEY")
+			}
+			for _, name := range keys {
+				if err := store.Set(t.Context(), gateway.AccountForEnv(name), "synthetic-key-1234567890-abcdef"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := reflectconfig.SetActiveProvider(t.Context(), tc.chosen); err != nil {
+				t.Fatal(err)
+			}
+			settings := reflectconfig.Settings{CustomProviders: []reflectconfig.CustomProviderConfig{
+				{Name: "my-box", BaseURL: "http://127.0.0.1:1/v1", Model: "m", APIKeyEnv: "MY_BOX_KEY"},
+			}}
+			selection := resolveSelection(settings)
+			t.Logf("chosen %s, effective %s", tc.chosen, selection.Provider)
+			err := checkPrivateProvider(settings, selection)
+			if (err != nil) != tc.refused {
+				t.Fatalf("err = %v, want refused = %v", err, tc.refused)
+			}
+			_, sessionErr := newConfiguredReflectSession(settings, "", "", "test", tool.NewRegistry(), nil)
+			if (sessionErr != nil) != tc.refused {
+				t.Fatalf("session err = %v, want refused = %v", sessionErr, tc.refused)
+			}
+		})
+	}
+}

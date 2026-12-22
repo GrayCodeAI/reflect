@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/observability/logger"
 	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/spf13/cobra"
 )
 
@@ -70,5 +72,17 @@ func runACP(cmd *cobra.Command, _ []string) error {
 	effectiveModel, _ := effectiveModelAndProvider(settings)
 	srv.SetAttachmentStore(store, engine.ModelSupportsVision(effectiveModel))
 
+	if plan, err := activeHarnessPlan(); err == nil && plan.Choice("tools") == "tools.standard" {
+		srv.SetMCPLoader(loadClientMCP)
+	}
+
 	return srv.ServeStdio(ctx)
+}
+
+// loadClientMCP connects to an MCP server the ACP client supplied.
+func loadClientMCP(ctx context.Context, server acp.MCPServer) ([]tool.Tool, error) {
+	if server.URL != "" {
+		return defaultRegistryLoadRemoteMCPTools(ctx, server.Name, server.Type, server.URL, server.Headers, tool.MCPToolOptions{})
+	}
+	return defaultRegistryLoadMCPTools(ctx, server.Name, server.Command, tool.MCPToolOptions{Env: server.Env}, server.Args...)
 }

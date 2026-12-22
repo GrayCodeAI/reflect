@@ -97,7 +97,12 @@ func BuildCustomGateways(providers []CustomProviderConfig) []relayengine.CustomG
 			CredentialEnv: provider.APIKeyEnv, DefaultModel: provider.Model,
 		}
 		if provider.Tools != nil {
-			custom.Capabilities = &relayengine.CustomGatewayCapabilities{Tools: *provider.Tools}
+			// Relay refuses a request that needs a capability declared
+			// false. The setting is only about tools, so nothing else may
+			// become a refusal, least of all streaming.
+			custom.Capabilities = &relayengine.CustomGatewayCapabilities{
+				Streaming: true, Tools: *provider.Tools, Vision: true, StructuredJSON: true, Reasoning: true,
+			}
 		}
 		gateways = append(gateways, custom)
 	}

@@ -22,24 +22,24 @@ const gracefulExhaustionEnv = "REFLECT_GRACEFUL_EXHAUSTION"
 // On first-stage loop detection, injects a break-loop message and continues.
 func (s *Session) checkGuardConditions(ctx context.Context, ch chan<- StreamEvent, turnCount int, snowball *branching.SnowballDetector, loopDet *control.LoopDetector) bool {
 	if ctx.Err() != nil {
-		msg := "Request cancelled."
+		msg, reason := "Request cancelled.", StopCancelled
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			msg = "Time budget exhausted."
+			msg, reason = "Time budget exhausted.", StopTimeout
 		}
 		ch <- StreamEvent{Type: "content", Content: "\n\n" + msg}
-		ch <- StreamEvent{Type: "done"}
+		ch <- StreamEvent{Type: "done", StopReason: reason}
 		return false
 	}
 
 	if snowball.ShouldAbort() {
 		ch <- StreamEvent{Type: "content", Content: "\n\nStopped: " + snowball.StopReason() + " Send a follow-up to continue from this conversation."}
-		ch <- StreamEvent{Type: "done"}
+		ch <- StreamEvent{Type: "done", StopReason: StopLoop}
 		return false
 	}
 
 	if loopDet.IsDoomLoop() {
 		ch <- StreamEvent{Type: "content", Content: "\n\n" + "STOP:" + " " + loopDet.DoomLoopWarning()}
-		ch <- StreamEvent{Type: "done"}
+		ch <- StreamEvent{Type: "done", StopReason: StopLoop}
 		return false
 	}
 	if loopDet.IsLooping() && !loopDet.Escalated() {
@@ -88,10 +88,14 @@ func (s *Session) checkGuardConditions(ctx context.Context, ch chan<- StreamEven
 // REFLECT_GRACEFUL_EXHAUSTION=1: the guard path must stay fast and non-blocking
 // by default (a stalled guard delays every terminal event downstream).
 func (s *Session) emitExhaustion(ctx context.Context, ch chan<- StreamEvent, reason string) {
+	stop := StopUsageLimit
+	if strings.HasPrefix(reason, "turn limit") {
+		stop = StopTurnLimit
+	}
 	if gracefulExhaustionEnabled() {
 		if synth := s.SynthesisForExhaustion(ctx, reason); synth != "" {
 			ch <- StreamEvent{Type: "content", Content: "\n\n" + synth}
-			ch <- StreamEvent{Type: "done"}
+			ch <- StreamEvent{Type: "done", StopReason: stop}
 			return
 		}
 	}
@@ -103,7 +107,7 @@ func (s *Session) emitExhaustion(ctx context.Context, ch chan<- StreamEvent, rea
 		}
 	}
 	ch <- StreamEvent{Type: "content", Content: message}
-	ch <- StreamEvent{Type: "done"}
+	ch <- StreamEvent{Type: "done", StopReason: stop}
 }
 
 // gracefulExhaustionEnabled reports whether opt-in exhaustion synthesis is on.

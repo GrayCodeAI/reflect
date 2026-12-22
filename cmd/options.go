@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/plugin"
 	"github.com/GrayCodeAI/reflect/internal/prompt"
 	"github.com/GrayCodeAI/reflect/internal/prompts"
+	"github.com/GrayCodeAI/reflect/internal/provider/gateway"
 	reflectmodel "github.com/GrayCodeAI/reflect/internal/provider/routing"
 	"github.com/GrayCodeAI/reflect/internal/snapshot"
 	"github.com/GrayCodeAI/reflect/internal/tool"
@@ -229,6 +231,37 @@ func resolveSelection(settings reflectconfig.Settings) reflectconfig.Selection {
 	})
 }
 
+// checkPrivateProvider refuses a selection that would send prompts elsewhere
+// than the private provider the user chose. Relay replaces a chosen provider
+// it can't use (say, its key is missing) with any other configured one. From
+// one of custom_providers or Ollama, that could hand a cloud service what was
+// meant to stay on the user's own.
+func checkPrivateProvider(settings reflectconfig.Settings, selection reflectconfig.Selection) error {
+	if firstNonEmptyTrimmed(provider, settings.Provider) != "" {
+		return nil // an explicit choice is never replaced
+	}
+	stored := reflectconfig.ActiveProvider(context.Background())
+	chosen := gateway.NormalizeProviderID(stored)
+	if chosen == "" || chosen == gateway.NormalizeProviderID(selection.Provider) {
+		return nil
+	}
+	if chosen != configProviderOllama && !isCustomProvider(settings, chosen) {
+		return nil
+	}
+	if selection.Provider == "" {
+		return fmt.Errorf("the selected provider %q can't be used: check its key and address with /config or reflect preflight", stored)
+	}
+	return fmt.Errorf("the selected provider %q can't be used, and Reflect won't send your prompt to %q instead: check its key and address with /config or reflect preflight, or choose another one with: reflect config provider NAME", stored, selection.Provider)
+}
+
+// isCustomProvider reports whether id is one of the user's custom_providers.
+func isCustomProvider(settings reflectconfig.Settings, id string) bool {
+	id = gateway.NormalizeProviderID(id)
+	return id != "" && slices.ContainsFunc(settings.CustomProviders, func(p reflectconfig.CustomProviderConfig) bool {
+		return gateway.NormalizeProviderID(p.Name) == id
+	})
+}
+
 func startupSelection(settings reflectconfig.Settings) reflectconfig.Selection {
 	if p := mountedHarness.Load(); p != nil && p.Choice("model") != "model.relay" {
 		_, provider, model, _ := customHarnessBackend(*p)
@@ -311,6 +344,9 @@ func newConfiguredSessionInWorkspace(cwd string, settings reflectconfig.Settings
 	}
 	var sess *engine.Session
 	if p.Choice("model") == "model.relay" {
+		if err := checkPrivateProvider(settings, resolveSelection(settings)); err != nil {
+			return nil, err
+		}
 		sess = newReflectSession(settings, effectiveProvider, effectiveModel, systemPrompt, registry)
 	} else {
 		client, provider, model, err := customHarnessBackend(p)
