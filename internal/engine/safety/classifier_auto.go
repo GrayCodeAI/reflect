@@ -223,11 +223,11 @@ func (pe *PermissionEngine) classifierDangerousAllowed(toolName, summary string)
 // classifierDeterministicLabel renders the first-stage deterministic verdict
 // for the classifier request: Bash via permissions.Classifier, writes via
 // the file-write classifier result already computed by the caller.
-func (pe *PermissionEngine) classifierDeterministicLabel(toolName, summary string, isSafe bool) string {
+func (pe *PermissionEngine) classifierDeterministicLabel(toolName, identity string, isSafe bool) string {
 	switch canonicalToolName(toolName) {
 	case "Bash":
 		if pe != nil && pe.Classifier != nil {
-			return pe.Classifier.Classify(summary)
+			return pe.Classifier.Classify(identity)
 		}
 		return "unknown"
 	case "Write", "Edit", "StructuredEdit", "MultiEdit", "FileEdit", "NotebookEdit":

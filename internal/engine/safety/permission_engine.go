@@ -559,12 +559,14 @@ func (pe *PermissionEngine) evaluateToolDecision(ctx context.Context, tc ToolCal
 	}
 
 	isSafe := !ToolNeedsPermission(tc.Name, tc.Args)
+	identity := ToolIdentity(tc.Name, tc.Args)
 	// The shell fast path is allowlisted, not merely “not suspicious”. This
 	// keeps unknown Bash syntax and all PowerShell syntax out of unattended
 	// execution while preserving the low-friction path for common read-only
 	// commands at the Full tier.
 	if toolName == "Bash" {
-		isSafe = pe.Classifier != nil && pe.Classifier.Classify(summary) == "safe"
+		// Judge the complete command; the summary is cut off for display.
+		isSafe = pe.Classifier != nil && pe.Classifier.Classify(identity) == "safe"
 	} else if toolName == "PowerShell" {
 		isSafe = false
 	} else if isWriteTool(toolName) {
@@ -591,7 +593,7 @@ func (pe *PermissionEngine) evaluateToolDecision(ctx context.Context, tc ToolCal
 	// execution checks (never previews); falls through when disabled,
 	// when the seam is unavailable interactively, or when the loop guard
 	// has tripped interactively.
-	if d, handled := pe.classifierDecision(ctx, tc, summary, pe.classifierDeterministicLabel(toolName, summary, isSafe), classifierDangerousDeferred || pe.isClassifierDangerous(toolName, tc, summary), recordTelemetry); handled {
+	if d, handled := pe.classifierDecision(ctx, tc, summary, pe.classifierDeterministicLabel(toolName, identity, isSafe), classifierDangerousDeferred || pe.isClassifierDangerous(toolName, tc, summary), recordTelemetry); handled {
 		return d
 	}
 	if !profile.NeedsPermission(tc.Name, isSafe) && !classifierDangerousDeferred {

@@ -9,23 +9,30 @@ import (
 
 // Pre-compiled safe/unsafe patterns for performance.
 var (
-	safeGitRe    = regexp.MustCompile(`^git\s+(status|log|diff|show|branch)\b`)
 	safeLsRe     = regexp.MustCompile(`^ls(\s+|$)`)
 	safeCatRe    = regexp.MustCompile(`^cat\s+`)
 	safeEchoRe   = regexp.MustCompile(`^echo(\s+|$)`)
-	safePwdRe    = regexp.MustCompile(`^pwd(\s+|$)`)
+	safePwdRe    = regexp.MustCompile(`^(pwd|true)(\s+|$)`)
 	safeCdRe     = regexp.MustCompile(`^cd(\s+|$)`)
 	safeGoRe     = regexp.MustCompile(`^go\s+(version|env|mod|test|vet|build|fmt|run)\b`)
 	safeNodeRe   = regexp.MustCompile(`^node\s+--version`)
 	safePythonRe = regexp.MustCompile(`^python3?\s+--version`)
 	safeMakeRe   = regexp.MustCompile(`^make(\s+|$)`)
 	safeNpmRe    = regexp.MustCompile(`^npm\s+(test|run|ci|install)\b`)
+	// Filters are safe behind a pipe. sort and uniq take flags only: -o and
+	// uniq's second operand write files.
+	safeFilterRe = regexp.MustCompile(`^((cat|head|tail|wc|grep|egrep|fgrep|cut|tr)(\s+|$)|(sort|uniq)(\s+-[0-9A-Za-np-z,.:]+)*$)`)
 
 	unsafeRmRe   = regexp.MustCompile(`rm\s+-rf\s+/`)
 	unsafeCurlRe = regexp.MustCompile(`curl\s+.*\|\s*(sh|bash)`)
 	unsafeWgetRe = regexp.MustCompile(`wget\s+.*\|\s*(sh|bash)`)
 	unsafeEvalRe = regexp.MustCompile(`eval\s+`)
 	unsafeSudoRe = regexp.MustCompile(`sudo\s+`)
+	// Changes the defaults of every later go command, outside the project.
+	unsafeGoEnvRe = regexp.MustCompile(`\bgo\s+env\s+(-\S+\s+)*-[wu]\b`)
+
+	// Redirects that change no file: to /dev/null or to an open descriptor.
+	harmlessRedirectRe = regexp.MustCompile(`^(>>?[ \t]*/dev/null|>&[ \t]*[0-9]+)(?:[\s;&|]|$)`)
 
 	// Read-only git subcommands that are safe to auto-approve.
 	safeGitSubcommands = map[string]bool{
@@ -35,6 +42,12 @@ var (
 		"show":   true,
 		"branch": true,
 	}
+	// "git branch" only lists when it is given display flags, or patterns
+	// together with one of the listing flags.
+	gitBranchShowRe = regexp.MustCompile(`^(-[arvi]+|--(all|remotes|verbose|show-current|ignore-case|(sort|format)=.*|(no-)?(color|column|abbrev)(=.*)?))$`)
+	gitBranchListRe = regexp.MustCompile(`^(-[arvi]*l|--list|--(no-)?(contains|merged)(=.*)?|--points-at(=.*)?)$`)
+	// Any other assignment in front of git can name a program for it to run.
+	inertEnvRe = regexp.MustCompile(`^[A-Z_]+=(cat|true|false|C|0|1)?$`)
 )
 
 // BypassKillswitch controls the scoped, time-bounded break-glass grant. It is
@@ -186,7 +199,6 @@ type Classifier struct {
 func NewClassifier() *Classifier {
 	return &Classifier{
 		safePatterns: []*regexp.Regexp{
-			safeGitRe,
 			safeLsRe,
 			safeCatRe,
 			safeEchoRe,
@@ -204,6 +216,7 @@ func NewClassifier() *Classifier {
 			unsafeWgetRe,
 			unsafeEvalRe,
 			unsafeSudoRe,
+			unsafeGoEnvRe,
 		},
 	}
 }
@@ -222,7 +235,7 @@ func (c *Classifier) Classify(command string) string {
 			return "unsafe"
 		}
 	}
-	segments := splitSafeCommandSegments(cmd)
+	segments := shellCommands(cmd)
 	if len(segments) == 0 {
 		return "unknown"
 	}
@@ -234,12 +247,14 @@ func (c *Classifier) Classify(command string) string {
 	return "safe"
 }
 
-func (c *Classifier) isSafeSegment(segment string) bool {
-	seg := strings.TrimSpace(unwrapShell(segment))
-	if seg == "" {
-		return true
+func (c *Classifier) isSafeSegment(command shellCommand) bool {
+	seg := command.text
+	if inner := unwrapShell(seg); inner != seg {
+		// Quotes and escapes inside the script would be read twice, so only
+		// a plain script can be judged by its text.
+		return !strings.ContainsAny(inner, "'\"\\$`") && c.Classify(inner) == "safe"
 	}
-	if isSafeGitCommand(seg) {
+	if isSafeGitCommand(seg) || command.piped && safeFilterRe.MatchString(seg) {
 		return true
 	}
 	for _, re := range c.safePatterns {
@@ -250,58 +265,92 @@ func (c *Classifier) isSafeSegment(segment string) bool {
 	return false
 }
 
-// splitSafeCommandSegments splits on && / ; while ignoring quoted separators.
-func splitSafeCommandSegments(command string) []string {
+type shellCommand struct {
+	text  string
+	piped bool // reads the output of the command before it
+}
+
+// shellCommands returns the commands a shell line runs, split at every
+// unquoted ; & | and newline. When the line can do more than its commands show
+// (output redirected to a file, substitution, subshell, here-document,
+// unbalanced quoting) the last element is empty: it stands for the unknown
+// part, and only a rule for every command covers it.
+func shellCommands(line string) []shellCommand {
 	var (
-		parts   []string
+		parts   []shellCommand
 		current strings.Builder
-		quote   rune
-		escaped bool
+		quote   byte
+		piped   bool
+		hidden  bool
 	)
 	flush := func() {
-		part := strings.TrimSpace(current.String())
+		text := strings.TrimSpace(current.String())
+		if text != "" && text != harmlessRedirectRe.FindString(text) {
+			parts = append(parts, shellCommand{text: text, piped: piped})
+		}
 		current.Reset()
-		if part != "" {
-			parts = append(parts, part)
-		}
 	}
-	runes := []rune(command)
-	for i := 0; i < len(runes); i++ {
-		r := runes[i]
-		if escaped {
-			current.WriteRune(r)
-			escaped = false
-			continue
-		}
-		if r == '\\' && quote != '\'' {
-			current.WriteRune(r)
-			escaped = true
-			continue
-		}
-		if quote != 0 {
-			current.WriteRune(r)
-			if r == quote {
+	wordStart := true
+	for i := 0; i < len(line); i++ {
+		ch, rest := line[i], line[i+1:]
+		startsWord := wordStart
+		wordStart = false
+		switch {
+		case quote == '\'':
+			if ch == quote {
 				quote = 0
 			}
-			continue
-		}
-		if r == '\'' || r == '"' {
-			quote = r
-			current.WriteRune(r)
-			continue
-		}
-		if r == ';' {
-			flush()
-			continue
-		}
-		if r == '&' && i+1 < len(runes) && runes[i+1] == '&' {
-			flush()
+		case ch == '\\':
+			if rest == "" {
+				hidden = true
+				break
+			}
+			current.WriteByte(ch)
 			i++
+			ch = line[i]
+		case ch == '`', ch == '$' && strings.HasPrefix(rest, "("):
+			hidden = true
+		case quote != 0:
+			if ch == quote {
+				quote = 0
+			}
+		case ch == '\'' || ch == '"':
+			// $'...' has its own escapes; do not guess where it ends.
+			hidden = hidden || i > 0 && line[i-1] == '$'
+			quote = ch
+		case ch == '#' && startsWord:
+			end := strings.IndexByte(rest, '\n')
+			if end < 0 {
+				end = len(rest)
+			}
+			i += end
+			wordStart = true
+			continue
+		case ch == '(' || ch == ')' || ch == '<' && strings.HasPrefix(rest, "<"):
+			hidden = true
+		case ch == '>':
+			target := harmlessRedirectRe.FindStringSubmatch(line[i:])
+			if target == nil {
+				hidden = true
+				break
+			}
+			current.WriteString(target[1])
+			i += len(target[1]) - 1
+			continue
+		case ch == ' ' || ch == '\t':
+			wordStart = true
+		case ch == ';' || ch == '&' || ch == '|' || ch == '\n':
+			flush()
+			piped = ch == '|' && !strings.HasPrefix(rest, "|") && (i == 0 || line[i-1] != '|')
+			wordStart = true
 			continue
 		}
-		current.WriteRune(r)
+		current.WriteByte(ch)
 	}
 	flush()
+	if hidden || quote != 0 {
+		parts = append(parts, shellCommand{})
+	}
 	return parts
 }
 
@@ -310,7 +359,7 @@ func splitSafeCommandSegments(command string) []string {
 func isSafeGitCommand(cmd string) bool {
 	tokens := tokenize(strings.TrimSpace(cmd))
 	start := 0
-	for start < len(tokens) && envPrefixRe.MatchString(tokens[start]) {
+	for start < len(tokens) && inertEnvRe.MatchString(tokens[start]) {
 		start++
 	}
 	if start >= len(tokens) {
@@ -318,7 +367,7 @@ func isSafeGitCommand(cmd string) bool {
 	}
 	if normalizePath(tokens[start]) == "env" {
 		start++
-		for start < len(tokens) && envPrefixRe.MatchString(tokens[start]) {
+		for start < len(tokens) && inertEnvRe.MatchString(tokens[start]) {
 			start++
 		}
 		if start >= len(tokens) {
@@ -332,12 +381,10 @@ func isSafeGitCommand(cmd string) bool {
 	for i < len(tokens) {
 		tok := stripQuotes(tokens[i])
 		switch {
-		case tok == "-C" || tok == "-c":
-			if i+1 >= len(tokens) {
-				return false
-			}
-			i += 2
-		case tok == "--git-dir" || tok == "--work-tree":
+		case tok == "-c" || strings.HasPrefix(tok, "--config-env"):
+			// Configuration can name programs for git to run.
+			return false
+		case tok == "-C" || tok == "--git-dir" || tok == "--work-tree":
 			if i+1 >= len(tokens) {
 				return false
 			}
@@ -348,8 +395,29 @@ func isSafeGitCommand(cmd string) bool {
 			// Other global flags (e.g. --no-pager) take no path argument.
 			i++
 		default:
-			return safeGitSubcommands[tok]
+			return safeGitSubcommands[tok] && gitArgsReadOnly(tok, tokens[i+1:])
 		}
 	}
 	return false
+}
+
+// gitArgsReadOnly rejects the options that make a read-only git subcommand
+// write a file, start a helper program, or change branches.
+func gitArgsReadOnly(subcommand string, args []string) bool {
+	lists, patterns := false, false
+	for _, arg := range args {
+		arg = stripQuotes(arg)
+		switch {
+		case strings.HasPrefix(arg, "--ou") || strings.HasPrefix(arg, "--ext"):
+			return false
+		case subcommand != "branch" || gitBranchShowRe.MatchString(arg):
+		case gitBranchListRe.MatchString(arg):
+			lists = true
+		case strings.HasPrefix(arg, "-"):
+			return false
+		default:
+			patterns = true
+		}
+	}
+	return lists || !patterns
 }

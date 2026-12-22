@@ -489,3 +489,15 @@ func TestCheckTool_SpecWorkflowRequiresOrderButAllowsSupportTools(t *testing.T) 
 		t.Fatal("ApproveImplementation must not skip the Tasks stage")
 	}
 }
+
+// Semi-auto shortens a long command for display. The part that is cut off must
+// still be judged.
+func TestSemiAuto_JudgesTheWholeLongCommand(t *testing.T) {
+	pe := NewPermissionEngine()
+	pe.Autonomy = AutonomySemiAuto
+	command := "git log -- " + strings.Repeat("a", 130) + " ; npm publish"
+	d := pe.EvaluateTool(context.Background(), ToolCallInfo{Name: "Bash", Args: map[string]interface{}{"command": command}})
+	if d.Outcome != DecisionAsk {
+		t.Fatalf("command hidden behind the display limit: outcome=%s (%s), want ask", d.Outcome, d.Reason)
+	}
+}
