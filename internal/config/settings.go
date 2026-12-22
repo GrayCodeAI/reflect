@@ -1,9 +1,12 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -447,6 +450,25 @@ func invalidateSettingsCache() {
 	settingsCache.Unlock()
 }
 
+// CheckGlobalSettings reports a user settings file that exists but cannot be
+// used. LoadGlobalSettings then falls back to defaults, which lack the user's
+// deny rules, sandbox and limits, so nothing may run or be saved on top of them.
+func CheckGlobalSettings() error {
+	path := globalSettingsPath()
+	data, err := readSettingsFileCached(path)
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && len(bytes.TrimSpace(data)) == 0) {
+		return nil
+	}
+	if err == nil {
+		var s Settings
+		err = json.Unmarshal(data, &s)
+	}
+	if err != nil {
+		return fmt.Errorf("your settings can't be used, and without them your permission rules and sandbox would not apply; correct %s: %w", path, err)
+	}
+	return nil
+}
+
 // LoadGlobalSettings loads only Reflect's user config settings.json.
 func LoadGlobalSettings() Settings {
 	var s Settings
@@ -812,8 +834,12 @@ func mergeUsageLimitsConfig(base, override *UsageLimitsConfig) *UsageLimitsConfi
 	return &out
 }
 
-// SaveGlobal saves settings to the global config file.
+// SaveGlobal saves settings to the global config file. It leaves a file that
+// cannot be read alone: s then holds defaults instead of the user's settings.
 func SaveGlobal(s Settings) error {
+	if err := CheckGlobalSettings(); err != nil {
+		return err
+	}
 	s = stripHostModelSelection(s)
 	dir := filepath.Dir(globalSettingsPath())
 	_ = os.MkdirAll(dir, 0o750)

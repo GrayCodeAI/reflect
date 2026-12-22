@@ -453,6 +453,9 @@ func configureSession(sess *engine.Session, settings reflectconfig.Settings, max
 }
 
 func configureSessionStartup(sess *engine.Session, settings reflectconfig.Settings, maxTurnsOverride ...int) error {
+	if err := reflectconfig.CheckGlobalSettings(); err != nil {
+		return err
+	}
 	p, err := activeHarnessPlan()
 	if err != nil {
 		return err

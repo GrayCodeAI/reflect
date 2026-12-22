@@ -512,6 +512,9 @@ func bashExecutionResult(ctx context.Context, output string, err error) (string,
 // must not run. Backend binary/platform availability is enforced in
 // sandbox.Run immediately before execution, also fail-closed.
 func resolveBashSandboxConfig(profileCfg sandbox.Config) (sandbox.Config, error) {
+	if err := config.CheckGlobalSettings(); err != nil {
+		return sandbox.Config{}, err
+	}
 	modeRaw := os.Getenv("REFLECT_SANDBOX")
 	presetRaw := os.Getenv("REFLECT_SANDBOX_PRESET")
 	settings := config.LoadSettings()
