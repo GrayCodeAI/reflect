@@ -313,6 +313,60 @@ func TestStreamUsageLimitsStepTripStopsBeforeNextRequest(t *testing.T) {
 	}
 }
 
+// The ceilings are per run. A chat or ACP session serves many requests, so one
+// that reached a ceiling must not block every later one. Spend covers the whole
+// session and keeps blocking until the budget is raised.
+func TestStreamUsageLimitsRestartWithEachRequest(t *testing.T) {
+	turn := func(text string) []types.RelayStreamEvent {
+		return []types.RelayStreamEvent{
+			{Type: "content", Content: text},
+			{Type: "done", StopReason: "end_turn", Usage: &types.RelayUsage{PromptTokens: 60, CompletionTokens: 40}},
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		limits UsageLimits
+	}{
+		{"tokens", UsageLimits{TokenBudget: 150}},
+		{"requests", UsageLimits{MaxRequests: 2}},
+		{"wall clock", UsageLimits{WallClock: 2 * time.Second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewSessionWithClient(&turnsClient{turns: [][]types.RelayStreamEvent{turn("first answer"), turn("second answer")}}, "test", "test-model", "", nil, false)
+			s.evalStateDir = t.TempDir()
+			if err := s.SetUsageLimits(tc.limits); err != nil {
+				t.Fatal(err)
+			}
+			if tc.limits.WallClock > 0 {
+				s.usage.budget.started = time.Now().Add(-time.Minute) // idle at the prompt
+			}
+			requestLimitReply(t, s, "Migrate the users table")
+			out := requestLimitReply(t, s, "Migrate the orders table")
+			if !strings.Contains(out, "second answer") || strings.Contains(out, "usage limit exceeded") {
+				t.Fatalf("an earlier request used up this one's allowance: %q", out)
+			}
+		})
+	}
+
+	s := NewSessionWithClient(&turnsClient{turns: [][]types.RelayStreamEvent{turn("answer")}}, "test", "test-model", "", nil, false)
+	s.evalStateDir = t.TempDir()
+	if err := s.SetUsageLimits(UsageLimits{MaxCostUSD: 1}); err != nil {
+		t.Fatal(err)
+	}
+	s.RestoreSpendUSD(2)
+	for range 2 {
+		if out := requestLimitReply(t, s, "Migrate the users table"); !strings.Contains(out, "usage limit exceeded: cost_usd") {
+			t.Fatalf("a new request cleared the session's spending limit: %q", out)
+		}
+	}
+	if err := s.SetMaxBudgetUSD(5); err != nil {
+		t.Fatal(err)
+	}
+	if out := requestLimitReply(t, s, "Migrate the users table"); strings.Contains(out, "usage limit exceeded") {
+		t.Fatalf("raising the budget did not unblock the session: %q", out)
+	}
+}
+
 // P1-11 governance: a present-but-corrupt managed policy fails closed at
 // the permission service (every tool denied); an absent file leaves the
 // documented no-ceiling state.

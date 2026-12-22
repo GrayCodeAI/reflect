@@ -239,8 +239,23 @@ func NewUsageBudget(limits UsageLimits) *UsageBudget {
 	}
 }
 
+// BeginRun starts fresh per-run counters under the current limits. Spend is the
+// session's absolute total, so it carries over and still trips.
+func (b *UsageBudget) BeginRun() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.budget = NewAutonomousBudget(b.limits.AutonomousLimits())
+	b.budget.SetCostUSD(b.lastCost)
+	b.partial = ""
+	b.startedAt = time.Now()
+}
+
 // Budget returns the underlying AutonomousBudget (the reused tracker).
-func (b *UsageBudget) Budget() *AutonomousBudget { return b.budget }
+func (b *UsageBudget) Budget() *AutonomousBudget {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.budget
+}
 
 // Limits returns the configured ceilings.
 func (b *UsageBudget) Limits() UsageLimits {
@@ -396,8 +411,8 @@ func usageTotalTokens(usage *types.RelayUsage) int {
 
 // SetUsageLimits installs host-enforced UsageLimits for this session and
 // (re)creates the runtime budget + quota store. An all-zero configuration
-// disables both, preserving the unlimited default. Call before Stream for
-// per-run semantics; counters restart with each call.
+// disables both, preserving the unlimited default. Each Stream is one run and
+// starts with fresh per-run counters.
 func (s *Session) SetUsageLimits(limits UsageLimits) error {
 	if s == nil {
 		return nil
