@@ -54,6 +54,9 @@ func TestFlakyServerProcess(t *testing.T) {
 			}
 			if mode == "asks back" {
 				send(map[string]any{"id": req.ID, "method": "window/showMessageRequest", "params": map[string]any{"type": 3, "message": "reload?"}})
+				if _, ok := readFakeFormatFrame(reader); !ok { // it waits for its own answer first
+					os.Exit(0)
+				}
 			}
 			send(map[string]any{"id": req.ID, "result": map[string]any{"contents": strconv.Itoa(os.Getpid())}})
 		case "textDocument/diagnostic":
@@ -175,5 +178,12 @@ func TestNumericDiagnosticCodes(t *testing.T) {
 	}
 	if len(items) != 1 || items[0].Code != "2304" || !strings.Contains(items[0].Message, "Cannot find name") {
 		t.Fatalf("diagnostics = %+v, want the error with code 2304", items)
+	}
+}
+
+// Both sides number their requests from 1, so IDs of the two meet.
+func TestServerRequestIsNotTakenForAnAnswer(t *testing.T) {
+	if _, err := serverPID(flakyManager(t, "asks back"), false); err != nil {
+		t.Fatal(err)
 	}
 }

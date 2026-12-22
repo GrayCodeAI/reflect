@@ -284,6 +284,14 @@ func (c *LSPClient) readLoop() {
 			continue
 		}
 
+		// A request from the server has an ID of its own numbering, which may
+		// equal one of ours. It waits for an answer, and there is none to give:
+		// Reflect offers no client methods.
+		if msg.ID != nil && msg.Method != "" {
+			go func() { _ = c.refuse(msg.ID, msg.Method) }()
+			continue
+		}
+
 		// Response to a request
 		if msg.ID != nil {
 			// JSON numbers decode to float64, but callers register pending
@@ -389,7 +397,21 @@ func (c *LSPClient) notify(method string, params interface{}) error {
 	if params != nil {
 		req["params"] = params
 	}
-	data, err := json.Marshal(req)
+	return c.send(req)
+}
+
+// refuse answers a request of the server with "method not found".
+func (c *LSPClient) refuse(id interface{}, method string) error {
+	return c.send(map[string]interface{}{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"error":   ResponseError{Code: -32601, Message: "method not found: " + method},
+	})
+}
+
+// send writes one message.
+func (c *LSPClient) send(msg interface{}) error {
+	data, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
