@@ -463,7 +463,7 @@ func (pe *PermissionEngine) evaluateToolDecision(ctx context.Context, tc ToolCal
 	// org ceiling: deny in either layer denies regardless of what the agent
 	// or user grants at lower layers.
 	if pe.Governance != nil {
-		if d := pe.Governance.Evaluate(tc.Name, ToolSummary(tc.Name, tc.Args)); !d.Allowed {
+		if d := pe.evaluateGovernance(tc); !d.Allowed {
 			if recordTelemetry && pe.Metrics != nil {
 				pe.Metrics.RecordGovernanceDenial(tc.Name)
 			}
@@ -474,7 +474,7 @@ func (pe *PermissionEngine) evaluateToolDecision(ctx context.Context, tc ToolCal
 	// Personal hard ceiling — evaluated before hooks and spec workflow gates.
 	// A never-rule is the user's unconditional deny and must not be bypassed by
 	// a workflow allow, autonomy tier, remembered grant, or break-glass switch.
-	if denied, spec := pe.checkNeverAllow(tc.Name, ToolSummary(tc.Name, tc.Args)); denied {
+	if denied, spec := pe.checkNeverAllow(tc.Name, ToolIdentity(tc.Name, tc.Args)); denied {
 		return Decision{Outcome: DecisionDeny, Reason: ReasonRuleDenied, Message: "denied by personal ceiling: " + spec}
 	}
 
@@ -509,7 +509,7 @@ func (pe *PermissionEngine) evaluateToolDecision(ctx context.Context, tc ToolCal
 	classifierDangerousDeferred := false
 	if toolName == "Bash" || toolName == "PowerShell" {
 		if cmd, ok := tc.Args["command"].(string); ok && (tool.IsDestructiveCommand(cmd) || (toolName == "PowerShell" && tool.IsPowerShellDestructive(cmd))) {
-			if pe.ClassifierAuto && pe.classifierDangerousAllowed(toolName, summary) {
+			if pe.ClassifierAuto && pe.classifierDangerousAllowed(toolName, cmd) {
 				classifierDangerousDeferred = true
 			} else {
 				return Decision{Outcome: DecisionDeny, Reason: ReasonRuleDenied, Message: "denied: destructive command is blocked even with bypass/autonomy enabled"}
@@ -824,7 +824,7 @@ func (pe *PermissionEngine) NeverAllow() []string {
 
 // checkNeverAllow reports whether a tool call matches a never-rule. Returns
 // (denied, matchedSpec).
-func (pe *PermissionEngine) checkNeverAllow(toolName, summary string) (bool, string) {
+func (pe *PermissionEngine) checkNeverAllow(toolName, identity string) (bool, string) {
 	pe.neverAllowMu.RLock()
 	rules := pe.neverAllow
 	pe.neverAllowMu.RUnlock()
@@ -836,11 +836,25 @@ func (pe *PermissionEngine) checkNeverAllow(toolName, summary string) (bool, str
 			continue
 		}
 		// Empty pattern means tool-wide (e.g. "Delete" blocks all Delete calls).
-		if pattern == "" || matchRulePattern(pattern, summary) {
+		if pattern == "" || permissions.DenyRuleMatches(canon, pattern, identity) {
 			return true, spec
 		}
 	}
 	return false, ""
+}
+
+// evaluateGovernance holds the complete action against the administrator's
+// policy: for a shell line, also every command it runs.
+func (pe *PermissionEngine) evaluateGovernance(tc ToolCallInfo) governance.Decision {
+	forms := permissions.CommandForms(canonicalToolName(tc.Name), ToolIdentity(tc.Name, tc.Args))
+	decision := pe.Governance.Evaluate(tc.Name, forms[0])
+	for _, form := range forms[1:] {
+		d := pe.Governance.Evaluate(tc.Name, form)
+		if decision.Allowed && !d.Allowed && (d.Rule != "not_governed" || !permissions.HarmlessCommand(form)) {
+			return d
+		}
+	}
+	return decision
 }
 
 // SetSpecAllowTests enables or disables safe test commands during the spec

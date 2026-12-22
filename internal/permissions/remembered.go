@@ -8,6 +8,7 @@
 package permissions
 
 import (
+	"slices"
 	"sync"
 	"time"
 )
@@ -163,6 +164,9 @@ func (r *RememberedRules) Check(toolName, summary, identity string, now time.Tim
 	defer r.mu.RUnlock()
 
 	toolName = CanonicalToolName(toolName)
+	if isShellTool(toolName) {
+		return r.checkCommandLocked(toolName, identity, now)
+	}
 	var winner RememberedRule
 	foundWinner := false
 	for _, g := range r.rules {
@@ -187,6 +191,28 @@ func (r *RememberedRules) Check(toolName, summary, identity string, now time.Tim
 		return false, false
 	}
 	return winner.Allow, true
+}
+
+// checkCommandLocked judges a shell line by the commands it runs: one denied
+// command denies the line, and all of them have to be allowed.
+func (r *RememberedRules) checkCommandLocked(toolName, line string, now time.Time) (allowed bool, found bool) {
+	var patterns []string
+	for _, g := range r.rules {
+		if !g.Active(now) || g.Tool != "*" && g.Tool != toolName {
+			continue
+		}
+		switch {
+		case g.Allow && g.Exact:
+			allowed = allowed || g.Identity == line
+		case g.Allow:
+			patterns = append(patterns, g.Pattern)
+		case g.Exact && slices.Contains(CommandForms(toolName, line), g.Identity),
+			!g.Exact && DenyRuleMatches(toolName, g.Pattern, line):
+			return false, true
+		}
+	}
+	allowed = allowed || AllowRulesMatch(toolName, patterns, line)
+	return allowed, allowed
 }
 
 func grantPrecedesRemembered(candidate, current RememberedRule) bool {

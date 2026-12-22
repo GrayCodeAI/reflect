@@ -2,8 +2,11 @@ package safety
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/governance"
 )
 
 func TestNeverAllow_BlocksEvenAtYOLO(t *testing.T) {
@@ -80,5 +83,51 @@ func TestNeverAllow_SetAndClear(t *testing.T) {
 	pe.SetNeverAllow(nil)
 	if len(pe.NeverAllow()) != 0 {
 		t.Fatal("expected 0 never rules after clear")
+	}
+}
+
+// A ceiling has to hold for every command of a shell line, not only for a line
+// that starts with the forbidden one.
+func TestHardCeilingsHoldInsideAShellLine(t *testing.T) {
+	open := govPolicy(governance.Capability{Scope: "bash", Action: governance.ActionDeny, Pattern: "git push*"})
+	open.FailClosed = false
+	closed := govPolicy(governance.Capability{Scope: "bash", Action: governance.ActionAllow, Pattern: "go test*"})
+	padding := strings.Repeat("a", 130)
+
+	tests := []struct {
+		name    string
+		never   []string
+		policy  *governance.Layer
+		command string
+		want    DecisionReason
+	}{
+		{"never rule", []string{"Bash(git push *)"}, nil, "cd app && git push origin main", ReasonRuleDenied},
+		{"never rule behind the display limit", []string{"Bash(*push*)"}, nil, "echo " + padding + "; git push origin main", ReasonRuleDenied},
+		{"policy deny", nil, open, "cd app && git push origin main", ReasonGovernance},
+		{"policy allow list", nil, closed, "go test ./...; make deploy", ReasonGovernance},
+		{"policy allow list with a filter", nil, closed, "go test ./... 2>&1 | tail -5", ReasonAutonomy},
+		{"unrelated command", []string{"Bash(git push *)"}, open, "cd app && git pull", ReasonAutonomy},
+	}
+	for _, tt := range tests {
+		pe := NewPermissionEngine()
+		pe.Autonomy = AutonomyYOLO
+		pe.SetNeverAllow(tt.never)
+		pe.Governance = governance.New()
+		pe.Governance.SetPolicy(tt.policy)
+		d := pe.CheckToolDecision(context.Background(), ToolCallInfo{Name: "Bash", Args: map[string]interface{}{"command": tt.command}})
+		if d.Reason != tt.want {
+			t.Errorf("%s: %q = %s (%s), want %s", tt.name, tt.command, d.Outcome, d.Reason, tt.want)
+		}
+	}
+}
+
+func TestDangerousExemptionCoversOnlyItsCommand(t *testing.T) {
+	pe := NewPermissionEngine()
+	pe.ClassifierAllowDangerous = []string{"Bash(git push --force*)"}
+	if !pe.classifierDangerousAllowed("Bash", "git push --force origin topic") {
+		t.Error("configured command is not exempt")
+	}
+	if pe.classifierDangerousAllowed("Bash", "git push --force origin topic; rm -rf src") {
+		t.Error("exemption for one command also covered the next one")
 	}
 }

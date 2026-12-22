@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/permissions"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 )
 
@@ -200,11 +201,12 @@ func (pe *PermissionEngine) isClassifierDangerous(toolName string, tc ToolCallIn
 // classifier_auto_allow_dangerous spec matches this call. Specs use the
 // same Tool(pattern) / Tool:pattern rule form as NeverAllow; a tool-wide
 // spec with an empty pattern does not count (too broad for dangerous calls).
-func (pe *PermissionEngine) classifierDangerousAllowed(toolName, summary string) bool {
+func (pe *PermissionEngine) classifierDangerousAllowed(toolName, identity string) bool {
 	if pe == nil || len(pe.ClassifierAllowDangerous) == 0 {
 		return false
 	}
 	canon := canonicalToolName(toolName)
+	var patterns []string
 	for _, spec := range pe.ClassifierAllowDangerous {
 		toolPart, pattern := parseRuleSpec(spec)
 		if strings.TrimSpace(pattern) == "" {
@@ -213,11 +215,9 @@ func (pe *PermissionEngine) classifierDangerousAllowed(toolName, summary string)
 		if toolPart != "*" && canonicalToolName(toolPart) != canon {
 			continue
 		}
-		if matchRulePattern(pattern, summary) {
-			return true
-		}
+		patterns = append(patterns, pattern)
 	}
-	return false
+	return permissions.AllowRulesMatch(canon, patterns, identity)
 }
 
 // classifierDeterministicLabel renders the first-stage deterministic verdict
@@ -530,7 +530,7 @@ func (pe *PermissionEngine) classifierDecision(ctx context.Context, tc ToolCallI
 	}
 	// Dangerous patterns need an explicit config allowlist entry; the
 	// classifier alone can never approve them. Do not spend a model call.
-	if dangerous && !pe.classifierDangerousAllowed(tc.Name, summary) {
+	if dangerous && !pe.classifierDangerousAllowed(tc.Name, ToolIdentity(tc.Name, tc.Args)) {
 		audit("deny", "", 0, ReasonClassifierDangerousBlocked)
 		return Decision{
 			Outcome: DecisionDeny, Reason: ReasonClassifierDangerousBlocked,
