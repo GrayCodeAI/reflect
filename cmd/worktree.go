@@ -249,12 +249,12 @@ func runWorktreeAdd(cmd *cobra.Command, ctx context.Context, args []string) erro
 		} else if len(bytes.TrimSpace(out)) > 0 && worktreeBranch != "" {
 			return fmt.Errorf("fatal: a branch named '%s' already exists", branch)
 		}
+		branchArgs := []string{"-C", repo, "branch", branch, firstNonEmpty(commit, "HEAD")}
 		if worktreeForce != "" {
-			_ = exec.CommandContext(ctx, "git", "-C", repo, "branch", "-f", branch, firstNonEmpty(commit, "HEAD")).Run() // #nosec G204 -- fixed git binary; branch/path validated above
-		} else {
-			if out, err := exec.CommandContext(ctx, "git", "-C", repo, "branch", branch, firstNonEmpty(commit, "HEAD")).CombinedOutput(); err != nil { // #nosec G204 -- fixed git binary; branch/path validated above
-				return fmt.Errorf("git branch %s: %s: %w", branch, strings.TrimSpace(string(out)), err)
-			}
+			branchArgs = append(branchArgs, "--force")
+		}
+		if out, err := exec.CommandContext(ctx, "git", branchArgs...).CombinedOutput(); err != nil { // #nosec G204 -- fixed git binary; branch/path validated above
+			return fmt.Errorf("git branch %s: %s: %w", branch, strings.TrimSpace(string(out)), err)
 		}
 	}
 	ref := branch

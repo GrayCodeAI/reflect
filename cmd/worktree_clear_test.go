@@ -68,3 +68,25 @@ func TestWorktreeClearKeepsUnsavedWork(t *testing.T) {
 		t.Errorf("clear tried to remove the repository itself:\n%s", out.String())
 	}
 }
+
+// "add -B" said nothing when git refused to move the branch, and checked out
+// its old commit.
+func TestWorktreeAddReportsABranchThatWasNotReset(t *testing.T) {
+	repo := t.TempDir()
+	runGitTestCmd(t, repo, "init", "-b", "main")
+	runGitTestCmd(t, repo, "config", "user.email", "test@example.com")
+	runGitTestCmd(t, repo, "config", "user.name", "Reflect Test")
+	runGitTestCmd(t, repo, "commit", "--allow-empty", "-m", "init")
+	runGitTestCmd(t, repo, "branch", "topic")
+
+	oldCwd, oldForce := worktreeCwd, worktreeForce
+	t.Cleanup(func() { worktreeCwd, worktreeForce = oldCwd, oldForce })
+	worktreeCwd, worktreeForce = repo, "topic"
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	cmd.SetOut(&out)
+	if err := runWorktree(cmd, []string{"add", filepath.Join(t.TempDir(), "wt"), "no-such-commit"}); err == nil {
+		t.Fatalf("the branch was not reset, but add reports success:\n%s", out.String())
+	}
+}
