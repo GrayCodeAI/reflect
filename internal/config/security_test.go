@@ -55,6 +55,31 @@ func TestLoadSettings_ProjectChecksNeedFolderTrust(t *testing.T) {
 	}
 }
 
+// SECURITY.md: a project may set autonomy but "CANNOT escalate permissions
+// beyond what global config allows". Unset user autonomy means Semi-auto (2).
+func TestLoadSettings_ProjectCannotRaiseAutonomy(t *testing.T) {
+	for _, tc := range []struct {
+		name, user, project string
+		want                int
+		explicit            bool
+	}{
+		{"unset user level, project asks for YOLO", `{}`, `{"autonomy":4}`, 0, false},
+		{"manual user, project asks for YOLO", `{"autonomy":0,"autonomy_explicit":true}`, `{"autonomy":4}`, 0, true},
+		{"manual user, project asks for semi-auto", `{"autonomy":0,"autonomy_explicit":true}`, `{"autonomy":2}`, 0, true},
+		{"unset user level, project asks for manual", `{}`, `{"autonomy_explicit":true}`, 0, true},
+		{"YOLO user, project asks for semi-auto", `{"autonomy":4}`, `{"autonomy":2}`, 2, true},
+		{"YOLO user, project asks for manual", `{"autonomy":4}`, `{"autonomy_explicit":true}`, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cloneWithSettings(t, tc.user, tc.project)
+			got := LoadSettings()
+			if got.Autonomy != tc.want || got.AutonomyExplicit != tc.explicit {
+				t.Fatalf("autonomy = %d (explicit %v), want %d (explicit %v)", got.Autonomy, got.AutonomyExplicit, tc.want, tc.explicit)
+			}
+		})
+	}
+}
+
 func TestMergeSettings_ProjectCannotOverrideSecurityFields(t *testing.T) {
 	base := Settings{
 		Model: "claude-sonnet-4-20250514",

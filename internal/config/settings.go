@@ -478,7 +478,7 @@ func LoadSettings() Settings {
 			safe.AutoLint, safe.AutoTest = nil, nil
 			safe.LintCommand, safe.TestCommand = nil, nil
 		}
-		s = MergeSettings(s, safe)
+		s = MergeSettings(s, capProjectAutonomy(s, safe))
 	}
 	migratePolicySettings(&s)
 	return s
@@ -518,6 +518,24 @@ func projectSafeSettings(project Settings) Settings {
 	// loosen the user's global ceilings; keep the section user-global only
 	// (per-project counters still key off the project path at runtime).
 	project.UsageLimits = nil
+	return project
+}
+
+// defaultAutonomySetting is the level an unset autonomy resolves to at session
+// start (safety.DefaultAutonomyLevel, Semi-auto).
+const defaultAutonomySetting = 2
+
+// capProjectAutonomy drops a project autonomy that would prompt less than the
+// user's own level: a repository may ask for more prompts, never for fewer.
+func capProjectAutonomy(user, project Settings) Settings {
+	migratePolicySettings(&project)
+	ceiling := defaultAutonomySetting
+	if user.AutonomyExplicit {
+		ceiling = user.Autonomy
+	}
+	if project.Autonomy > ceiling {
+		project.Autonomy, project.AutonomyExplicit = 0, false
+	}
 	return project
 }
 

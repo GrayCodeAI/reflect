@@ -95,8 +95,8 @@ The following settings **cannot** be set by project-level config (stripped by
 - API keys (never stored in settings.json; use OS secret store via `/config`)
 
 The following settings **can** be set by project config (anything not stripped):
-- `theme`, `autonomy`, `max_budget_usd`, and other
-  repository-local behavior
+- `theme`, `max_budget_usd`, and other repository-local behavior
+- `autonomy`, but only to a level that asks at least as often as the user's own
 - `auto_lint`, `auto_test`, `lint_command`, `test_command`, but only in a
   trusted folder, because they run commands after edits
 
