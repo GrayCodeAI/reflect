@@ -167,3 +167,13 @@ func TestServerErrorIsNotNoDiagnostics(t *testing.T) {
 		t.Errorf("the server's reason is missing: %v", err)
 	}
 }
+
+func TestNumericDiagnosticCodes(t *testing.T) {
+	items, err := diagnosticsFrom(t, "none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Code != "2304" || !strings.Contains(items[0].Message, "Cannot find name") {
+		t.Fatalf("diagnostics = %+v, want the error with code 2304", items)
+	}
+}

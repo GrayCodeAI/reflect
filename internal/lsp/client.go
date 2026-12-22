@@ -35,6 +35,23 @@ type Diagnostic struct {
 	Message  string `json:"message"`
 }
 
+// UnmarshalJSON also accepts a number as the code. The protocol allows both,
+// and TypeScript servers send numbers.
+func (d *Diagnostic) UnmarshalJSON(data []byte) error {
+	type plain Diagnostic
+	wire := struct {
+		*plain
+		Code json.RawMessage `json:"code"`
+	}{plain: (*plain)(d)}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if len(wire.Code) > 0 && json.Unmarshal(wire.Code, &d.Code) != nil {
+		d.Code = string(wire.Code)
+	}
+	return nil
+}
+
 // Range represents an LSP range.
 type Range struct {
 	Start Position `json:"start"`
@@ -448,7 +465,7 @@ func (c *LSPClient) Diagnostics(ctx context.Context, uri string) ([]Diagnostic, 
 		if err2 := json.Unmarshal(result, &items); err2 == nil {
 			return items, nil
 		}
-		return nil, nil
+		return nil, fmt.Errorf("lsp: diagnostics response: %w", err)
 	}
 	return resp.Items, nil
 }
