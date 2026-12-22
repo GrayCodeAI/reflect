@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/GrayCodeAI/reflect/internal/trust"
 )
 
 // SkillProvider defines the interface for skill sources.
@@ -223,7 +224,9 @@ func SkillRoots(cwd string) []string {
 			cwd = cur
 		}
 	}
-	if cwd != "" {
+	// Project skills shadow the user's own skills of the same name, so a clone
+	// may offer them only once its folder is trusted.
+	if cwd != "" && trust.AllowProjectAutomation(cwd) == nil {
 		roots = append(
 			roots,
 			filepath.Join(cwd, ".agents", "skills"),
@@ -243,7 +246,7 @@ func SkillRoots(cwd string) []string {
 		}
 		for dir := filepath.Dir(cwd); ; dir = filepath.Dir(dir) {
 			ancestor := filepath.Join(dir, ".agents", "skills")
-			if !seen[ancestor] {
+			if !seen[ancestor] && trust.AllowProjectAutomation(dir) == nil {
 				seen[ancestor] = true
 				roots = append(roots, ancestor)
 			}

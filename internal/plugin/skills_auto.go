@@ -439,17 +439,13 @@ func skillDirsForProject(cwd string) []string {
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	if cwd != "" {
-		projectReflectDirs := []string{
+	if cwd != "" && trust.AllowProjectAutomation(cwd) == nil {
+		dirs = append(
+			dirs,
 			filepath.Join(cwd, ".reflect", "skills"),
 			filepath.Join(cwd, ".zero", "skills"),
 			filepath.Join(cwd, "skills"),
-		}
-		for _, p := range projectReflectDirs {
-			if err := trust.AllowLoadPath(p); err == nil {
-				dirs = append(dirs, p)
-			}
-		}
+		)
 	}
 	return dirs
 }

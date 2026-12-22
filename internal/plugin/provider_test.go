@@ -187,6 +187,7 @@ Review Go code thoroughly for bugs and performance.
 		t.Fatal(err)
 	}
 
+	trustFolder(t, tmpDir)
 	provider := NewFilesystemSkillProvider()
 	ctx := context.Background()
 	skills, err := provider.List(ctx, tmpDir)

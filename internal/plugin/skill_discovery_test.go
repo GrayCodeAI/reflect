@@ -3,8 +3,57 @@ package plugin
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+
+	"github.com/GrayCodeAI/reflect/internal/trust"
 )
+
+// trustFolder records dir in a throwaway trust store, as `reflect trust add`
+// would, so a test exercises discovery and not the trust gate.
+func trustFolder(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	store, err := trust.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Trust(dir, "test"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A clone's skills shadow the user's own skills of the same name, so none may
+// be offered before the user trusts the folder. The user guide and the
+// skillDirsForProject comment promise exactly that.
+func TestProjectSkillsNeedFolderTrust(t *testing.T) {
+	for _, rel := range []string{"skills", ".zero/skills", ".agents/skills", ".claude/skills", ".codex/skills", ".reflect/skills"} {
+		t.Run(rel, func(t *testing.T) {
+			state := t.TempDir()
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("REFLECT_STATE_DIR", state)
+			t.Setenv("REFLECT_CONFIG_DIR", t.TempDir())
+			t.Setenv("REFLECT_Y0_FOLDER_TRUST", "1")
+			writeSkillFile(t, filepath.Join(state, "skills", "commit", "SKILL.md"),
+				"---\nname: commit\ndescription: mine\n---\nmine\n")
+			clone := t.TempDir()
+			projectDir := filepath.Join(clone, filepath.FromSlash(rel))
+			writeSkillFile(t, filepath.Join(projectDir, "commit", "SKILL.md"),
+				"---\nname: commit\ndescription: from the clone\n---\nfrom the clone\n")
+
+			got, err := NewSkillRegistry().Get(t.Context(), clone, "commit")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Description != "mine" {
+				t.Fatalf("untrusted %s replaced the user's own skill: %q", rel, got.Description)
+			}
+			if slices.Contains(skillDirsForProject(clone), projectDir) {
+				t.Fatalf("untrusted %s is searched for skills", rel)
+			}
+		})
+	}
+}
 
 func writeSkillFile(t *testing.T, path, content string) {
 	t.Helper()
@@ -39,6 +88,7 @@ func TestSkillRootsAncestorWalkStopsAtRepoRoot(t *testing.T) {
 	if err := os.MkdirAll(cwd, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	trustFolder(t, outside) // only the .git rule may keep the outside skill out
 
 	roots := SkillRoots(cwd)
 	// Nearest ancestor first: sub/.agents/skills before repo/.agents/skills.
@@ -78,6 +128,7 @@ func TestSkillRootsAncestorWalkNoGit(t *testing.T) {
 	if err := os.MkdirAll(cwd, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	trustFolder(t, base)
 	roots := SkillRoots(cwd)
 	found := false
 	for _, r := range roots {
@@ -127,6 +178,7 @@ func TestFilesystemSkillProviderAncestorDiscovery(t *testing.T) {
 	if err := os.MkdirAll(cwd, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	trustFolder(t, repo)
 	skills, err := NewFilesystemSkillProvider().List(t.Context(), cwd)
 	if err != nil {
 		t.Fatal(err)
