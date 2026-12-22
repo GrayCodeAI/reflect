@@ -141,6 +141,13 @@ func (m *LSPManager) acquire(ctx context.Context, lang string) (*ManagedClient, 
 	mc.mu.Lock()
 	atomic.AddInt32(&mc.waiters, 1)
 
+	// The process ends with the call that started it, or crashes. Replace it:
+	// only read-only calls are retried, so any other would fail on it forever.
+	if mc.client != nil && !mc.client.alive() {
+		_ = mc.client.Close()
+		mc.client = nil
+	}
+
 	// Spawn client if needed. Only one acquirer spawns; concurrent acquirers
 	// wait on mc.initDone for the result instead of spawning a duplicate.
 	if mc.client == nil && !mc.initializing {

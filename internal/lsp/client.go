@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -90,6 +91,12 @@ type LSPClient struct {
 	// (UTF-16 unless the server declares an offered encoding). The zero
 	// value is treated as UTF-16 by PositionEncoding.
 	positionEncoding PositionEncoding
+
+	// exited is set once the server's output has ended. starterDone closes a
+	// little earlier when the call that started the server ends, because the
+	// process is killed with it.
+	exited      atomic.Bool
+	starterDone <-chan struct{}
 }
 
 // PositionEncoding returns the position encoding negotiated with this
@@ -151,11 +158,12 @@ func NewLSPClient(ctx context.Context, lang string, cfg ServerConfig) (*LSPClien
 	}
 
 	c := &LSPClient{
-		cmd:      cmd,
-		stdin:    stdin,
-		stdout:   bufio.NewReader(stdout),
-		pending:  make(map[interface{}]chan json.RawMessage),
-		language: lang,
+		cmd:         cmd,
+		stdin:       stdin,
+		stdout:      bufio.NewReader(stdout),
+		pending:     make(map[interface{}]chan json.RawMessage),
+		starterDone: ctx.Done(),
+		language:    lang,
 	}
 
 	// Start read loop
@@ -178,7 +186,32 @@ func NewLSPClient(ctx context.Context, lang string, cfg ServerConfig) (*LSPClien
 	return c, nil
 }
 
+// errServerExited is the error of a call whose server is gone.
+var errServerExited = errors.New("lsp: language server exited")
+
+// alive reports whether the server can still answer.
+func (c *LSPClient) alive() bool {
+	select {
+	case <-c.starterDone:
+		return false
+	default:
+		return !c.exited.Load() && !c.closed.Load()
+	}
+}
+
+// serverGone ends the calls that still wait for an answer.
+func (c *LSPClient) serverGone() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.exited.Store(true)
+	for id, ch := range c.pending {
+		delete(c.pending, id)
+		close(ch)
+	}
+}
+
 func (c *LSPClient) readLoop() {
+	defer c.serverGone()
 	// LSP uses Content-Length framed messages: "Content-Length: N\r\n\r\n<N bytes>".
 	// We read line-by-line for headers, then read exactly N bytes for the body.
 	// This correctly handles pretty-printed JSON (embedded newlines) that a
@@ -281,6 +314,10 @@ func (c *LSPClient) call(ctx context.Context, method string, params interface{})
 
 	ch := make(chan json.RawMessage, 1)
 	c.mu.Lock()
+	if c.exited.Load() {
+		c.mu.Unlock()
+		return nil, errServerExited
+	}
 	c.pending[id] = ch
 	c.mu.Unlock()
 
@@ -307,7 +344,10 @@ func (c *LSPClient) call(ctx context.Context, method string, params interface{})
 		delete(c.pending, id)
 		c.mu.Unlock()
 		return nil, ctx.Err()
-	case result := <-ch:
+	case result, ok := <-ch:
+		if !ok {
+			return nil, errServerExited
+		}
 		return result, nil
 	}
 }
