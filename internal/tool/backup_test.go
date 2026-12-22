@@ -3,6 +3,7 @@ package tool
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -59,6 +60,44 @@ func TestRestoreFromBackup(t *testing.T) {
 	data, _ := os.ReadFile(path)
 	if string(data) != "original" {
 		t.Fatalf("expected 'original', got %q", string(data))
+	}
+}
+
+// Between the agent's edit and /undo, somebody may have gone on with the file.
+func TestUndoKeepsTheVersionItReplaces(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	t.Chdir(dir)
+	path := filepath.Join(dir, "main.go")
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const before, after = "before the agent", "by the agent, and then by hand"
+	write(before)
+	if _, err := BackupFile(path); err != nil {
+		t.Fatal(err)
+	}
+	write(after)
+	for i, want := range []string{before, after, before} {
+		if _, err := UndoLatest(); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(path); string(got) != want {
+			t.Fatalf("after undo %d: %q, want %q", i+1, got, want)
+		}
+	}
+
+	// A file that is too large for a copy stays as it is.
+	const large = 11 << 20
+	write(strings.Repeat("x", large))
+	if _, err := UndoLatest(); err == nil {
+		t.Error("undo said that it restored a file it cannot keep a copy of")
+	}
+	if info, err := os.Stat(path); err != nil || info.Size() != large {
+		t.Errorf("the file has %d bytes, %v, want %d", info.Size(), err, large)
 	}
 }
 

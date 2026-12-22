@@ -71,9 +71,9 @@ func init() {
 		handler: func(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
 			restored, err := tool.UndoLatest()
 			if err != nil {
-				m.messages = append(m.messages, displayMsg{role: "system", content: "No file changes to undo"})
+				m.messages = append(m.messages, displayMsg{role: "system", content: "Nothing was undone: " + err.Error()})
 			} else {
-				m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Undid %s", restored)})
+				m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Undid %s\n/undo again brings back the version it replaced.", restored)})
 			}
 			return m, nil
 		},
