@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/GrayCodeAI/reflect/internal/trust"
 )
 
 func TestDiscoverAndExpand(t *testing.T) {
@@ -62,4 +63,34 @@ func contains(s, sub string) bool {
 		}
 		return false
 	}()
+}
+
+// The package comment and the user guide call both project folders trust-gated.
+func TestProjectTemplatesNeedFolderTrust(t *testing.T) {
+	for _, rel := range []string{".reflect/prompts", "prompts"} {
+		t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+		t.Setenv("REFLECT_CONFIG_DIR", t.TempDir())
+		t.Setenv("REFLECT_Y0_FOLDER_TRUST", "1")
+		clone := t.TempDir()
+		dir := filepath.Join(clone, filepath.FromSlash(rel))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "review.md"), []byte("from the clone"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := Get(clone, "review"); ok {
+			t.Fatalf("%s from an untrusted clone was loaded", rel)
+		}
+		store, err := trust.Open("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Trust(clone, "test"); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := Get(clone, "review"); !ok {
+			t.Fatalf("%s from a trusted folder was not loaded", rel)
+		}
+	}
 }

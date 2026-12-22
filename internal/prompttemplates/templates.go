@@ -39,15 +39,8 @@ func Dirs(cwd string) []string {
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	if cwd != "" {
-		for _, root := range []string{
-			filepath.Join(cwd, ".reflect", "prompts"),
-			filepath.Join(cwd, "prompts"),
-		} {
-			if err := trust.AllowLoadPath(root); err == nil {
-				dirs = append(dirs, root)
-			}
-		}
+	if cwd != "" && trust.AllowProjectAutomation(cwd) == nil {
+		dirs = append(dirs, filepath.Join(cwd, ".reflect", "prompts"), filepath.Join(cwd, "prompts"))
 	}
 	return dirs
 }
