@@ -44,9 +44,9 @@ func CreateWithBranch(ctx context.Context, repoDir, branch string) (path string,
 	}
 	dirName := strings.ReplaceAll(branch, "/", "-")
 	path = filepath.Join(base, dirName)
-	// Remove leftover path if present.
-	_ = os.RemoveAll(path)
 
+	// Git refuses a branch or directory that is in use. Never clear the
+	// directory first: it may hold another agent's uncommitted work.
 	// #nosec G204 -- fixed git binary; path/branch validated above
 	cmd := exec.CommandContext(ctx, "git", "-C", repoDir, "worktree", "add", "-b", branch, path, "HEAD")
 	if out, e := cmd.CombinedOutput(); e != nil {

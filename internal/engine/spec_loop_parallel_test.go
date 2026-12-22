@@ -140,3 +140,54 @@ func TestRunSpecLoopParallelWorktreeFanOutAndMerge(t *testing.T) {
 		}
 	}
 }
+
+// A failed slice keeps its worktree for the user to look at. Running the loop
+// again must neither delete it nor fail because of it.
+func TestRunSpecLoopParallelCanRunAgainAfterAFailure(t *testing.T) {
+	storage.SetTestDirs(t, t.TempDir())
+	repoDir := t.TempDir()
+	runSpecGit(t, repoDir, "init", "-b", "main")
+	runSpecGit(t, repoDir, "config", "user.email", "test@example.com")
+	runSpecGit(t, repoDir, "config", "user.name", "Reflect Test")
+	runSpecGit(t, repoDir, "commit", "--allow-empty", "-m", "initial commit")
+	specDir := filepath.Join(repoDir, ".reflect", "specs", "demo")
+	if err := os.MkdirAll(specDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tasks := "# Tasks\n- [ ] 1. implement module A (mod_a.go)\n- [ ] 2. implement module B (mod_b.go)\n"
+	if err := os.WriteFile(filepath.Join(specDir, "tasks.md"), []byte(tasks), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(checksPass bool) SpecLoopResult {
+		t.Helper()
+		res, err := RunSpecLoop(t.Context(), nil, SpecLoopConfig{
+			Slug: "demo", RepoDir: repoDir, Parallel: true, MaxRetriesPerTask: -1,
+			SessionFactory: func(task spec.Task, _ int) (*Session, error) {
+				client := &parallelSliceMockClient{handler: func(prompt string) {
+					_, rest, _ := strings.Cut(prompt, " in `")
+					dir, _, _ := strings.Cut(rest, "`")
+					_ = os.WriteFile(filepath.Join(dir, "task"+task.Number+".txt"), []byte("work\n"), 0o600)
+				}}
+				return NewSessionWithClient(client, "test", "mock-model", "sys", tool.NewRegistry(), false), nil
+			},
+			VerifyFn: func(context.Context, spec.Task, string) (bool, string, error) { return checksPass, "checks", nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	failed := run(false)
+	if failed.FailedCount != 2 {
+		t.Fatalf("first run = %+v", failed)
+	}
+	if again := run(true); again.CompletedCount != 2 {
+		t.Errorf("the loop cannot run again: %+v", again)
+	}
+	for _, step := range failed.Steps {
+		if _, err := os.Stat(filepath.Join(step.WorktreePath, "task"+step.Task.Number+".txt")); err != nil {
+			t.Errorf("the failed slice's work was deleted: %v", err)
+		}
+	}
+}

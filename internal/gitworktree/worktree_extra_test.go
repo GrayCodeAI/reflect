@@ -135,6 +135,35 @@ func TestCreate_CleanupWithTimeout(t *testing.T) {
 	}
 }
 
+// Asking again for a branch, or for a name that maps to the same directory,
+// must leave the worktree already there alone: it may be the only copy of a
+// sub-agent's work.
+func TestCreate_KeepsExistingWorktree(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init")
+	runGit(t, repo, "config", "user.email", "test@test.com")
+	runGit(t, repo, "config", "user.name", "Test")
+	runGit(t, repo, "commit", "--allow-empty", "-m", "initial")
+
+	path, cleanup, err := Create(context.Background(), repo, "fix/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	work := filepath.Join(path, "login.go")
+	if err := os.WriteFile(work, []byte("package login"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, branch := range []string{"fix/login", "fix-login"} {
+		if _, _, err := Create(context.Background(), repo, branch); err == nil {
+			t.Errorf("Create(%q) reused the directory of fix/login", branch)
+		}
+		if _, err := os.Stat(work); err != nil {
+			t.Fatalf("Create(%q) deleted uncommitted work: %v", branch, err)
+		}
+	}
+}
+
 // --- Helper functions ---
 
 func runGit(t *testing.T, dir string, args ...string) {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/gitworktree"
 	"github.com/GrayCodeAI/reflect/internal/hooks"
@@ -180,7 +181,8 @@ func executeParallelSpecBatch(
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			branchSeed := fmt.Sprintf("spec/%s/slice-%d", sanitizeGitBranchToken(slug), idx+1)
+			// Unique, because a failed slice of an earlier run keeps its branch.
+			branchSeed := fmt.Sprintf("spec/%s/slice-%d-%d", sanitizeGitBranchToken(slug), idx+1, time.Now().UnixNano())
 			workerCtx := hooks.WithRegistry(ctx, hooks.NewRegistry())
 			wtPath, resolvedBranch, _, wtErr := gitworktree.CreateWithBranch(workerCtx, repoDir, branchSeed)
 			if wtErr != nil {
