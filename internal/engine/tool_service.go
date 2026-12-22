@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 	"github.com/GrayCodeAI/reflect/internal/forge"
@@ -49,6 +51,7 @@ type ToolService struct {
 	tracer            *oteltrace.Tracer
 	agentSpawn        tool.AgentSpawnFn
 	snapshots         SnapshotTracker
+	snapshotFailed    atomic.Bool // whether the latest snapshot failed
 	bgMu              sync.Mutex
 	executionConfigMu sync.RWMutex
 	terminals         *terminal.Store
@@ -1514,6 +1517,26 @@ func (s *ToolService) BackgroundManager() *tool.BackgroundAgentManager {
 
 // Snapshots returns the configured automatic snapshot tracker.
 func (s *ToolService) Snapshots() SnapshotTracker { return s.snapshots }
+
+// snapshotBeforeWrite records the files before a run changes them for the first
+// time, since they may contain work that is saved nowhere else. The tools wait
+// for it. When a snapshot has failed, for example because the directory is too
+// large, they do not wait again before one has worked.
+func (s *ToolService) snapshotBeforeWrite(ctx context.Context, tools string) {
+	if s.snapshots != nil && !s.snapshotFailed.Load() {
+		s.snapshot(ctx, "before "+tools, 10*time.Second)
+	}
+}
+
+func (s *ToolService) snapshot(ctx context.Context, message string, timeout time.Duration) {
+	snapCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	_, err := s.snapshots.TrackCtx(snapCtx, message)
+	s.snapshotFailed.Store(err != nil && ctx.Err() == nil)
+	if err != nil {
+		slog.Warn("snapshot failed", "error", err)
+	}
+}
 
 // SetTerminalStore isolates PTYs for a host serving multiple conversations.
 func (s *ToolService) SetTerminalStore(store *terminal.Store) {

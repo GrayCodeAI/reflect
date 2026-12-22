@@ -373,6 +373,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 	// fix-needed recheck until verification passes or a cap concludes it.
 	var verifyCycle *verifyloop.Cycle
 	verifyDirty := false
+	wrote := false // whether a tool that can change files was called
 	// Explicit session budgets own token limits. Re-reading conversation
 	// history across turns must not impose an unrelated lifetime ceiling.
 	snowball := branching.NewSnowballDetector(0)
@@ -1158,6 +1159,16 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 				journal.Append(eventlog.ToolWorkflowStart, eventlog.ToolWorkflowBounds{Turn: journalTurn, CallID: call.ID, Tool: call.Name})
 			}
 		}
+		var writeNames []string
+		for _, tc := range toolCalls {
+			if !tool.IsReadOnly(tc.Name) {
+				writeNames = append(writeNames, tc.Name)
+			}
+		}
+		if len(writeNames) > 0 && !wrote {
+			wrote = true
+			s.Tools().snapshotBeforeWrite(ctx, strings.Join(writeNames, ", "))
+		}
 		results := s.Tools().ExecuteAll(ctx, toolCalls, ch, turnCount, textContent.String())
 		if journal != nil {
 			for _, result := range results {
@@ -1206,22 +1217,10 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		}
 
 		// Auto-snapshot after write operations for granular undo
-		if s.Tools().Snapshots() != nil && len(toolCalls) > 0 {
-			var writeNames []string
-			for _, tc := range toolCalls {
-				if !tool.IsReadOnly(tc.Name) {
-					writeNames = append(writeNames, tc.Name)
-				}
-			}
-			if len(writeNames) > 0 {
-				go func() {
-					// Bound the snapshot so a slow filesystem doesn't
-					// leak a goroutine after the session ends.
-					snapCtx, snapCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-					defer snapCancel()
-					_, _ = s.Tools().Snapshots().TrackCtx(snapCtx, strings.Join(writeNames, ", "))
-				}()
-			}
+		if s.Tools().Snapshots() != nil && len(writeNames) > 0 {
+			// Bound the snapshot so a slow filesystem doesn't leak a
+			// goroutine after the session ends.
+			go s.Tools().snapshot(context.WithoutCancel(ctx), strings.Join(writeNames, ", "), 30*time.Second)
 		}
 
 		// Append assistant message with tool_use blocks
