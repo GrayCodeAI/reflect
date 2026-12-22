@@ -359,9 +359,10 @@ func ReadOnlyValidationWorker(provider, model, systemPrompt string) WorkerFunc {
 			return nil, streamErr
 		}
 
+		// The whole report: the verdict is read from it.
 		return &Handoff{
 			RepoPath: wtPath,
-			Summary:  truncate(response.String(), 500),
+			Summary:  response.String(),
 		}, nil
 	}
 }

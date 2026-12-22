@@ -190,3 +190,25 @@ func TestMissionFixMustPassVerification(t *testing.T) {
 		})
 	}
 }
+
+// The verdict is read from the validator's report, so a failure at its end must
+// not be cut off.
+func TestValidationReportIsComplete(t *testing.T) {
+	report := "criterion 1: PASS (a.go:1)\n" + strings.Repeat("Checked another line of the implementation.\n", 20) + "criterion 2: FAIL (b.go:7)"
+	m, git := missionWithModel(t, func([]types.RelayMessage) []types.RelayStreamEvent { return say(report) })
+	feat := &m.Features[0]
+	feat.Branch = "reflect-mission/x/feat-1/attempt-1"
+	git("branch", feat.Branch)
+	cfg := m.Config
+	cfg.BaseBranch = git("rev-parse", feat.Branch)
+	handoff, err := ReadOnlyValidationWorker("test", "test-model", "system")(t.Context(), feat, t.TempDir(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(handoff.Summary, "criterion 2: FAIL") {
+		t.Errorf("the failed criterion is missing from the report: %q", handoff.Summary)
+	}
+	if got := git("branch", "--list", feat.Branch); got == "" {
+		t.Error("validation deleted the branch it was asked to judge")
+	}
+}
