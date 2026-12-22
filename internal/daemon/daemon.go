@@ -1153,11 +1153,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	// buffered JSON) consume the merged channel unchanged.
 	events = s.streamWithQueuedTurns(genCtx, sessionID, sess, events)
 	if wantsSSE(r) {
-		streamSSE(s, w, r, events, browserEvents, sessionID, req, sess, saved, start)
+		streamSSE(genCtx, s, w, r, events, browserEvents, sessionID, req, sess, saved, start)
 		return
 	}
 
-	writeJSONResponse(s, w, events, sessionID, req, sess, saved, start)
+	writeJSONResponse(genCtx, s, w, events, sessionID, req, sess, saved, start)
 }
 
 // maxQueuedTurnsPerRequest caps how many queued follow-up/enqueue prompts
@@ -1315,8 +1315,10 @@ func drainRemainingQueuedPromptCount(sess *engine.Session) int {
 
 // streamSSE writes a streaming response as SSE events, observing client
 // disconnect via r.Context().Done() so the handler does not keep pushing
-// events to a dead connection.
-func streamSSE(s *Server, w http.ResponseWriter, r *http.Request, events <-chan engine.StreamEvent, browserEvents <-chan browserEvent, sessionID string, req ChatRequest, sess *engine.Session, saved *reflectsession.Session, start time.Time) {
+// events to a dead connection. genCtx is the generation's own context: the
+// engine ends a cancelled run without a "done" event, so only genCtx tells a
+// run stopped by POST /v1/cancel from one that finished.
+func streamSSE(genCtx context.Context, s *Server, w http.ResponseWriter, r *http.Request, events <-chan engine.StreamEvent, browserEvents <-chan browserEvent, sessionID string, req ChatRequest, sess *engine.Session, saved *reflectsession.Session, start time.Time) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -1353,6 +1355,9 @@ func streamSSE(s *Server, w http.ResponseWriter, r *http.Request, events <-chan 
 					return
 				}
 				s.trackSession(sessionID, req, saved, start, turns)
+				if genCtx.Err() != nil {
+					stopReason, streamErr = string(engine.StopCancelled), ""
+				}
 				if streamErr != "" {
 					slog.Error("chat generation failed", "err", streamErr, "session_id", sessionID)
 					data := strings.ReplaceAll(strings.ReplaceAll(streamErr, "\r\n", "\n"), "\r", "\n")
@@ -1470,7 +1475,7 @@ func (s *Server) abortStreamedSession(sessionID string) {
 }
 
 // writeJSONResponse accumulates events and writes a single JSON response.
-func writeJSONResponse(s *Server, w http.ResponseWriter, events <-chan engine.StreamEvent, sessionID string, req ChatRequest, sess *engine.Session, saved *reflectsession.Session, start time.Time) {
+func writeJSONResponse(genCtx context.Context, s *Server, w http.ResponseWriter, events <-chan engine.StreamEvent, sessionID string, req ChatRequest, sess *engine.Session, saved *reflectsession.Session, start time.Time) {
 	var response strings.Builder
 	var totalIn, totalOut, turns int
 	var streamErr, stopReason string
@@ -1514,6 +1519,9 @@ func writeJSONResponse(s *Server, w http.ResponseWriter, events <-chan engine.St
 	s.trackSession(sessionID, req, saved, start, turns)
 	w.Header().Set("X-Reflect-Session-ID", sessionID)
 
+	if genCtx.Err() != nil {
+		stopReason, streamErr = string(engine.StopCancelled), ""
+	}
 	if streamErr != "" {
 		slog.Error("chat generation failed", "err", streamErr, "session_id", sessionID)
 		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: streamErr})
