@@ -165,6 +165,57 @@ func TestTracker_Restore(t *testing.T) {
 	}
 }
 
+// People go on working after the agent's last change, and nothing has recorded
+// that when they restore a snapshot.
+func TestTracker_RestoreLosesNothing(t *testing.T) {
+	dir := setupTestProject(t)
+	tracker := New(dir)
+	if err := tracker.Init(); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, content string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want map[string]string) {
+		t.Helper()
+		for name, content := range want {
+			got, err := os.ReadFile(filepath.Join(dir, name))
+			if content == "" && !os.IsNotExist(err) {
+				t.Errorf("%s = %q, want no such file", name, got)
+			} else if string(got) != content {
+				t.Errorf("%s = %q, %v, want %q", name, got, err, content)
+			}
+		}
+	}
+
+	before, err := tracker.Track("before the agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("agent.go", "package agent\n")
+	if _, err := tracker.Track("Write"); err != nil {
+		t.Fatal(err)
+	}
+	write("main.go", "package main // by hand\n")
+	write("notes.txt", "by hand\n")
+
+	if err := tracker.Restore(before); err != nil {
+		t.Fatal(err)
+	}
+	check(map[string]string{"main.go": "package main\n", "agent.go": "", "notes.txt": ""})
+
+	history, err := tracker.History(1)
+	if err != nil || len(history) == 0 {
+		t.Fatalf("no snapshots: %v", err)
+	}
+	if err := tracker.Restore(history[0].Hash); err != nil {
+		t.Fatal(err)
+	}
+	check(map[string]string{"main.go": "package main // by hand\n", "agent.go": "package agent\n", "notes.txt": "by hand\n"})
+}
+
 func TestTracker_Diff(t *testing.T) {
 	dir := setupTestProject(t)
 	tracker := New(dir)

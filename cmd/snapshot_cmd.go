@@ -79,8 +79,17 @@ func (m chatModel) restoreSnapshot(hash string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Restored snapshot %q — file changes reverted.", hash)})
+	m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Restored snapshot %q — file changes reverted. %s", hash, restoreUndoHint(t))})
 	return m, nil
+}
+
+// restoreUndoHint tells how to get back what a restore just replaced.
+func restoreUndoHint(t *snapshot.Tracker) string {
+	history, _ := t.History(1)
+	if len(history) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("The files as they were before are in snapshot %s.", history[0].Hash)
 }
 
 func (m chatModel) diffSnapshot(hash string) (tea.Model, tea.Cmd) {
@@ -175,7 +184,7 @@ var snapshotRestoreCmd = &cobra.Command{
 		if err := t.Restore(args[0]); err != nil {
 			return err
 		}
-		fmt.Printf("%s\n", auditTint("Restored to snapshot ", doneGreen)+auditTint(args[0], textPrimary))
+		fmt.Printf("%s\n%s\n", auditTint("Restored to snapshot ", doneGreen)+auditTint(args[0], textPrimary), auditTint(restoreUndoHint(t), textMuted))
 		return nil
 	},
 }

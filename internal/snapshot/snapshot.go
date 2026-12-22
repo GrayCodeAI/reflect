@@ -93,7 +93,10 @@ func (t *Tracker) Track(message string) (string, error) {
 func (t *Tracker) TrackCtx(ctx context.Context, message string) (string, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	return t.track(ctx, message)
+}
 
+func (t *Tracker) track(ctx context.Context, message string) (string, error) {
 	if message == "" {
 		message = "snapshot " + time.Now().Format("15:04:05")
 	}
@@ -130,19 +133,20 @@ func (t *Tracker) TrackCtx(ctx context.Context, message string) (string, error) 
 	return strings.TrimSpace(out), nil
 }
 
-// Restore resets the project directory to the state at the given snapshot.
+// Restore resets the project directory to the state at the given snapshot. What
+// the files are now, with all edits made since the last snapshot, becomes the
+// newest snapshot first, so nothing is lost.
 func (t *Tracker) Restore(hash string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	if err := t.gitWork("checkout", hash, "--", t.projectDir); err != nil {
-		return fmt.Errorf("checkout: %w", err)
+	if _, err := t.track(context.Background(), "before restoring "+hash); err != nil {
+		return fmt.Errorf("save the current files: %w", err)
 	}
-	// A checkout restores tracked files but leaves files created after the
-	// snapshot behind. Remove those untracked files so the working tree really
-	// matches the requested snapshot.
-	if err := t.gitWork("clean", "-fd", "--", t.projectDir); err != nil {
-		return fmt.Errorf("clean: %w", err)
+	// Every file but the ignored ones is tracked now, so --no-overlay removes
+	// those created after the snapshot.
+	if err := t.gitWork("checkout", "--no-overlay", hash, "--", t.projectDir); err != nil {
+		return fmt.Errorf("checkout: %w", err)
 	}
 	return nil
 }
