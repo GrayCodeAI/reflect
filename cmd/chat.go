@@ -103,6 +103,9 @@ func prepareSession(sess *engine.Session) (string, *session.Session, *session.Lo
 				return fail(err)
 			}
 		}
+		if !noSessionPersistence {
+			sess.KeepWAL(id)
+		}
 		return id, nil, lock, nil
 	}
 
@@ -152,6 +155,9 @@ func prepareSession(sess *engine.Session) (string, *session.Session, *session.Lo
 	}
 	if err := sess.RestoreConversation(sessionfeature.Hydrate(saved).Runtime, saved.Events); err != nil {
 		return fail(err)
+	}
+	if !noSessionPersistence {
+		sess.KeepWAL(saved.ID)
 	}
 	return saved.ID, saved, lock, nil
 }
@@ -334,16 +340,6 @@ func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflec
 		}
 	}
 	startup.EndPhase("newChatModel:taste-staleness")
-
-	// Initialize write-ahead log for crash recovery. BatchedWAL batches
-	// appends + fsync on a timer so per-message writes don't stall the UI
-	// thread (the plain WAL syncs on every append).
-	startup.MarkPhase("newChatModel:wal")
-	if wal, err := session.NewWAL(sid); err == nil {
-		m.wal = session.NewBatchedWAL(wal)
-		_ = wal.AppendMeta(effectiveModel, effectiveProvider, "")
-	}
-	startup.EndPhase("newChatModel:wal")
 
 	// Prefetch live models for the active provider so footer ctx/pricing stay current.
 	go func(relay bool) {

@@ -46,9 +46,6 @@ func TestEverydayPlanSavedAndReopenedThroughRegisteredCommand(t *testing.T) {
 	project := t.TempDir()
 	m.session.Tools().SetWorkingDir(project)
 	t.Cleanup(func() {
-		if m.wal != nil {
-			_ = m.wal.Close()
-		}
 		if m.sleepCancel != nil {
 			m.sleepCancel()
 		}
@@ -91,11 +88,6 @@ func TestEverydayPlanDoesNotReplaceAdvancedOrBuildOutput(t *testing.T) {
 	storage.SetTestDirs(t, t.TempDir())
 	m := newTestChatModel()
 	m.session.Tools().SetWorkingDir(t.TempDir())
-	t.Cleanup(func() {
-		if m.wal != nil {
-			_ = m.wal.Close()
-		}
-	})
 	for _, advanced := range []bool{false, true} {
 		if advanced {
 			_ = m.session.SetWorkMode(engine.WorkModePlan)

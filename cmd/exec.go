@@ -355,6 +355,9 @@ func runExec(command *cobra.Command, args []string) error {
 	if err := restoreExecRecord(sess, record); err != nil {
 		return fmt.Errorf("resume session %s: %w", record.ID, err)
 	}
+	if !execEphemeral {
+		sess.KeepWAL(record.ID)
+	}
 	// Add the user prompt
 	sess.AddUser(prompt)
 

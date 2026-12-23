@@ -122,10 +122,7 @@ func (m *chatModel) useSession(id string, lock *session.LockFile) {
 	}
 	m.sessionID, m.sessionLock = id, lock
 	m.session.SetPersistID(id)
-	if m.wal != nil { // the next message starts one for id
-		_ = m.wal.Close()
-		m.wal = nil
-	}
+	m.session.KeepWAL(id)
 }
 
 func formatResumedSessionBanner(saved *session.Session, resumedDir string) string {
@@ -145,13 +142,11 @@ func formatResumedSessionBanner(saved *session.Session, resumedDir string) strin
 	return note
 }
 
-type sessionSaveResultMsg struct {
-	id  string
-	seq uint64
-	err error
-}
+type sessionSaveResultMsg struct{ err error }
 
 func (m *chatModel) sessionSnapshot() sessionfeature.Snapshot {
+	wal := m.session.Persistence().WAL()
+	mark := wal.Mark()
 	usage := m.session.CostValue().Snapshot()
 	return sessionfeature.Snapshot{
 		ID: m.sessionID, Model: m.session.Model(), Provider: m.session.Provider(),
@@ -159,7 +154,7 @@ func (m *chatModel) sessionSnapshot() sessionfeature.Snapshot {
 		PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens,
 		CacheReadTokens: usage.CacheReadTokens, CacheWriteTokens: usage.CacheWriteTokens,
 		Messages: m.session.RawMessages(), Events: m.session.JournalWire(), Created: time.Now(), Arc: m.session.Arc(),
-		Lock: m.sessionLock,
+		Lock: m.sessionLock, WAL: wal, Mark: mark,
 	}
 }
 
@@ -169,24 +164,13 @@ func (m *chatModel) saveSession() {
 	if len(snapshot.Messages) == 0 {
 		return
 	}
-	err := sessionfeature.Save(snapshot)
-	// On successful save, WAL is no longer needed (session file has everything)
-	if err == nil && m.wal != nil {
-		if removeErr := m.wal.Remove(); removeErr != nil {
-			m.recordWALError(removeErr)
-		} else {
-			m.wal = nil
-		}
-	} else if err != nil {
-		m.recordWALError(err)
-	}
+	m.recordWALError(sessionfeature.Save(snapshot))
 }
 
 // saveSessionCmd returns a background tea.Cmd that persists the session. It
 // captures the messages and metadata up front so the write happens off the UI
 // thread (large sessions would otherwise hitch the completion frame).
-// Atomic tmp+rename in session.Save makes backgrounding safe. The WAL is
-// removed only after a successful save, preserving the durability ordering.
+// Atomic tmp+rename in session.Save makes backgrounding safe.
 func (m *chatModel) saveSessionCmd() tea.Cmd {
 	if m == nil || m.session == nil || m.sessionID == "" {
 		return nil
@@ -195,9 +179,8 @@ func (m *chatModel) saveSessionCmd() tea.Cmd {
 	if len(snapshot.Messages) == 0 {
 		return nil
 	}
-	seq := m.walSeq
 	return func() tea.Msg {
-		return sessionSaveResultMsg{id: snapshot.ID, seq: seq, err: sessionfeature.Save(snapshot)}
+		return sessionSaveResultMsg{err: sessionfeature.Save(snapshot)}
 	}
 }
 

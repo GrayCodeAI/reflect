@@ -383,6 +383,8 @@ func writePrintEvent(sessionID, eventType, content, toolName string) {
 }
 
 func saveRelaySession(id string, sess *engine.Session, lock *session.LockFile) {
+	wal := sess.Persistence().WAL()
+	mark := wal.Mark()
 	raw := sess.RawMessages()
 	if len(raw) == 0 {
 		return
@@ -402,6 +404,8 @@ func saveRelaySession(id string, sess *engine.Session, lock *session.LockFile) {
 		Events:           sess.JournalWire(),
 		Created:          time.Now(),
 		Lock:             lock,
+		WAL:              wal,
+		Mark:             mark,
 	})
 }
 

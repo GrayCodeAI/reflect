@@ -9,7 +9,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	chatfeature "github.com/GrayCodeAI/reflect/internal/features/chat"
-	"github.com/GrayCodeAI/reflect/internal/session"
 )
 
 // Stream-event handlers are kept separate from the main input router. They
@@ -129,21 +128,7 @@ func (m chatModel) handleToolResult(msg toolResultMsg) (tea.Model, tea.Cmd) {
 	// header, so the result contains only the returned content.
 	m.messages = append(m.messages, displayMsg{role: "tool_result", content: msg.content, toolState: msg.state, toolID: msg.id, toolName: msg.name})
 	m.viewDirty = true
-	// Persist completed tool results incrementally so a crash mid-turn does
-	// not lose them before the final session save.
-	m.ensureWAL()
-	if m.wal != nil {
-		m.walSeq++
-		durable := session.Message{Role: "tool_result", Content: msg.content}
-		if msg.id != "" {
-			durable.Role, durable.Content = "user", ""
-			durable.ToolResults = []session.ToolResult{{
-				ToolUseID: msg.id, Content: msg.content,
-				IsError: msg.state == engine.ToolStateFailed || msg.state == engine.ToolStateTimedOut || msg.state == engine.ToolStateCancelled,
-			}}
-		}
-		m.recordWALError(m.wal.Append(durable))
-	}
+	m.checkWAL()
 	return m, nil
 }
 
@@ -231,11 +216,7 @@ func (m chatModel) handleStreamDone() (tea.Model, tea.Cmd) {
 				m.messages = append(m.messages, displayMsg{role: "system", content: "Plan saved: " + shortenHomePath(path) + "\n/plan show to read it · Shift+Tab to Build"})
 			}
 		}
-		m.ensureWAL()
-		if m.wal != nil {
-			m.walSeq++
-			m.recordWALError(m.wal.Append(session.Message{Role: "assistant", Content: content}))
-		}
+		m.checkWAL()
 		m.ghostText.Suggest(content)
 		m.partial.Reset()
 	} else if m.turn.ReasoningOnly() {

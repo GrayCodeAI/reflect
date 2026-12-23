@@ -44,6 +44,10 @@ type Snapshot struct {
 	// Lock is the session's lock if the caller keeps it between saves. Save
 	// takes the lock for itself otherwise.
 	Lock *store.LockFile
+	// WAL loses what this snapshot has when that is saved. Mark is WAL.Mark(),
+	// taken before Messages.
+	WAL  *store.BatchedWAL
+	Mark uint64
 }
 
 // Persistent converts a live snapshot into the durable session representation.
@@ -121,6 +125,7 @@ func Save(s Snapshot) error {
 			return err
 		}
 	}
+	s.WAL.RemoveSaved(s.Mark)
 	if s.Arc != nil && !s.Arc.IsEmpty() {
 		_ = s.Arc.Save(filepath.Join(storage.SessionsDir(), s.ID))
 	}

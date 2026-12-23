@@ -78,6 +78,42 @@ func scriptedProvider(t *testing.T) string {
 	return server.URL
 }
 
+// cliProject makes a trusted project with a home of its own, where provider is
+// the model. The function it returns runs the test binary as the CLI in there.
+func cliProject(t *testing.T, provider string) func(ctx context.Context, args ...string) *exec.Cmd {
+	t.Helper()
+	home := t.TempDir()
+	dirs := map[string]string{}
+	for _, name := range []string{"config", "state", "cache", "project"} {
+		dirs[name] = filepath.Join(home, name)
+		if err := os.Mkdir(dirs[name], 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings := fmt.Sprintf(`{"custom_providers":[{"name":"fake","base_url":"%s/v1","model":"fake-model","tools":true}]}`, provider)
+	if err := os.WriteFile(filepath.Join(dirs["config"], "settings.json"), []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirs["project"], "note.txt"), []byte("a note"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := func(ctx context.Context, args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, os.Args[0], args...)
+		cmd.Dir = dirs["project"]
+		// Nothing is inherited: no real keys, no real settings.
+		cmd.Env = []string{
+			childEnv + "=1", "PATH=" + os.Getenv("PATH"), "HOME=" + home,
+			"REFLECT_CONFIG_DIR=" + dirs["config"], "REFLECT_STATE_DIR=" + dirs["state"], "REFLECT_CACHE_DIR=" + dirs["cache"],
+			"RELAY_STATE_DIR=" + dirs["state"], "REFLECT_AUTO_REFRESH_CATALOG=0", "DBUS_SESSION_BUS_ADDRESS=disabled:",
+		}
+		return cmd
+	}
+	if out, err := command(t.Context(), "trust", "add", dirs["project"]).CombinedOutput(); err != nil {
+		t.Fatalf("trust: %v\n%s", err, out)
+	}
+	return command
+}
+
 // A script that checks the exit code must not take a failed or unfinished run
 // for a finished one.
 func TestHeadlessExitCodeTellsWhetherTheTaskFinished(t *testing.T) {
@@ -99,39 +135,10 @@ func TestHeadlessExitCodeTellsWhetherTheTaskFinished(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			home := t.TempDir()
-			dirs := map[string]string{}
-			for _, name := range []string{"config", "state", "cache", "project"} {
-				dirs[name] = filepath.Join(home, name)
-				if err := os.Mkdir(dirs[name], 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			settings := fmt.Sprintf(`{"custom_providers":[{"name":"fake","base_url":"%s/v1","model":"fake-model","tools":true}]}`, provider)
-			if err := os.WriteFile(filepath.Join(dirs["config"], "settings.json"), []byte(settings), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dirs["project"], "note.txt"), []byte("a note"), 0o600); err != nil {
-				t.Fatal(err)
-			}
 			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 			defer cancel()
-			run := func(args ...string) (string, error) {
-				cmd := exec.CommandContext(ctx, os.Args[0], args...)
-				cmd.Dir = dirs["project"]
-				// Nothing is inherited: no real keys, no real settings.
-				cmd.Env = []string{
-					childEnv + "=1", "PATH=" + os.Getenv("PATH"), "HOME=" + home,
-					"REFLECT_CONFIG_DIR=" + dirs["config"], "REFLECT_STATE_DIR=" + dirs["state"], "REFLECT_CACHE_DIR=" + dirs["cache"],
-					"RELAY_STATE_DIR=" + dirs["state"], "REFLECT_AUTO_REFRESH_CATALOG=0", "DBUS_SESSION_BUS_ADDRESS=disabled:",
-				}
-				out, err := cmd.CombinedOutput()
-				return string(out), err
-			}
-			if out, err := run("trust", "add", dirs["project"]); err != nil {
-				t.Fatalf("trust: %v\n%s", err, out)
-			}
-			out, err := run(tc.args...)
+			output, err := cliProject(t, provider)(ctx, tc.args...).CombinedOutput()
+			out := string(output)
 			if (err == nil) != tc.ok || !strings.Contains(out, tc.want) {
 				t.Fatalf("err = %v, want success = %v and %q in:\n%s", err, tc.ok, tc.want, out)
 			}

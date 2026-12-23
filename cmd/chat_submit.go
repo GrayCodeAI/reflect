@@ -15,7 +15,6 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/engine/streaming"
 	"github.com/GrayCodeAI/reflect/internal/features/shellmode"
-	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
@@ -159,11 +158,7 @@ func (m chatModel) submitUserMessage() (chatModel, tea.Cmd) {
 	} else {
 		m.session.AddUser(text)
 	}
-	m.ensureWAL()
-	if m.wal != nil {
-		m.walSeq++
-		m.recordWALError(m.wal.Append(session.Message{Role: "user", Content: text}))
-	}
+	m.checkWAL()
 	m.turn.Reset()
 	m.waiting = true
 	m.autoScroll = true

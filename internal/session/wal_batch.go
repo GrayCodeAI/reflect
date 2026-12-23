@@ -29,6 +29,7 @@ type BatchedWAL struct {
 	mu       sync.Mutex
 	buf      []Message
 	appended uint64 // number of messages so far
+	err      error  // of the last flush
 	timer    *time.Timer
 }
 
@@ -84,6 +85,11 @@ func (b *BatchedWAL) flushLocked() error {
 	if len(b.buf) == 0 {
 		return nil
 	}
+	b.err = b.writeLocked()
+	return b.err
+}
+
+func (b *BatchedWAL) writeLocked() error {
 	if b.timer != nil {
 		b.timer.Stop()
 		b.timer = nil
@@ -154,6 +160,17 @@ func (b *BatchedWAL) Remove() error {
 		return err
 	}
 	return b.wal.Remove()
+}
+
+// Err returns the error of the last write. Until the next one, a crash would
+// lose what it could not write.
+func (b *BatchedWAL) Err() error {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.err
 }
 
 // Mark stands for all messages appended so far. Take it before the copy of the

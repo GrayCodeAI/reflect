@@ -48,6 +48,7 @@ func openExecRecord(cwd string, ws execWorkspace) (*session.Session, *session.Lo
 		dest = execSessionID
 	}
 	if source == "" && continueFlag {
+		session.RecoverInterrupted("") // the latest session may have crashed
 		prior, err := session.LoadLatestForWorkspace(cwd, ws.remote)
 		if err != nil {
 			return nil, nil, err
@@ -144,6 +145,8 @@ func restoreExecRecord(sess *engine.Session, record *session.Session) error {
 }
 
 func persistExecSession(record *session.Session, sess *engine.Session) error {
+	wal := sess.Persistence().WAL()
+	mark := wal.Mark()
 	record.Model, record.Provider = sess.Model(), sess.Provider()
 	record.WorkMode, record.SpentUSD = string(sess.WorkMode()), sess.SpentUSD()
 	usage := sess.CostValue().Snapshot()
@@ -154,5 +157,9 @@ func persistExecSession(record *session.Session, sess *engine.Session) error {
 	}
 	record.Messages = session.FromRuntimeMessages(sess.RawMessages())
 	record.Events = sess.JournalWire()
-	return session.Save(record)
+	if err := session.Save(record); err != nil {
+		return err
+	}
+	wal.RemoveSaved(mark)
+	return nil
 }
