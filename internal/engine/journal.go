@@ -2,6 +2,8 @@ package engine
 
 import (
 	"fmt"
+	"log/slog"
+	"os"
 	"reflect"
 
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
@@ -71,12 +73,57 @@ func (s *PersistenceService) FlushWriteBehind() error {
 	return wb.Flush()
 }
 
+// KeepWAL makes the session write each message to the WAL of session id, so that
+// a crash does not lose what the host has not saved yet. The host holds the lock
+// of that session, and after a save it calls RemoveSaved on the WAL.
+func (s *Session) KeepWAL(id string) {
+	p := s.Persistence()
+	if p == nil {
+		return
+	}
+	cwd := s.WorkingDir()
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	wal := session.NewSessionWAL(id, s.Model(), s.Provider(), cwd)
+	p.stateMu.Lock()
+	p.wal = wal
+	p.stateMu.Unlock()
+}
+
+// WAL returns what KeepWAL made, or nil.
+func (s *PersistenceService) WAL() *session.BatchedWAL {
+	if s == nil {
+		return nil
+	}
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.wal
+}
+
+// logUnsaved writes msg to the WAL. A result may stay in its buffer for a
+// moment. Everything else is on disk before the work goes on.
+func (s *PersistenceService) logUnsaved(msg types.RelayMessage) {
+	wal := s.WAL()
+	if wal == nil {
+		return
+	}
+	err := wal.Append(session.FromRuntimeMessages([]types.RelayMessage{msg})[0])
+	if err == nil && len(msg.ToolResults) == 0 {
+		err = wal.Flush()
+	}
+	if err != nil {
+		slog.Warn("a message would not survive a crash", "error", err)
+	}
+}
+
 // AppendUserJournaled journals a user message and appends it to the transcript.
 // Safe on a nil receiver.
 func (s *PersistenceService) AppendUserJournaled(msg types.RelayMessage) {
 	if s == nil {
 		return
 	}
+	s.logUnsaved(msg)
 	if j := s.Journal(); j != nil {
 		j.AppendSurface(eventlog.UserMessage, toJournalMessage(msg), "append", 0, 0, nil)
 	}
@@ -91,6 +138,13 @@ func (s *PersistenceService) AppendAssistantJournaled(msg types.RelayMessage) {
 	if s == nil {
 		return
 	}
+	s.logUnsaved(msg)
+	s.appendAssistant(msg)
+}
+
+// appendAssistant is AppendAssistantJournaled for a message that is in the WAL
+// already.
+func (s *PersistenceService) appendAssistant(msg types.RelayMessage) {
 	if j := s.Journal(); j != nil {
 		j.AppendSurface(eventlog.AssistantMsg, toJournalMessage(msg), "append", 0, 0, nil)
 	}

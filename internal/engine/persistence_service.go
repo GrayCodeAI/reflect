@@ -48,6 +48,9 @@ type PersistenceService struct {
 	// Nil means write-behind batching is disabled (events are only durable
 	// at explicit Save calls).
 	writeBehind *session.WriteBehind
+	// wal keeps each message until the host has saved the conversation. Nil
+	// for a conversation that is not saved.
+	wal *session.BatchedWAL
 	// steering is the per-iteration user-guidance queue.
 	steering *streaming.SteeringQueue
 	// logger.

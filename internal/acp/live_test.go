@@ -69,7 +69,7 @@ func connect(t *testing.T, srv *Server, answer func(rpcMessage) any) *liveClient
 		cancel()
 		select {
 		case <-served:
-		case <-time.After(10 * time.Second):
+		case <-time.After(time.Minute): // only a guard: a busy machine is slow
 			t.Error("the server did not stop")
 		}
 	})
@@ -97,7 +97,7 @@ func (c *liveClient) begin(method string, params any) int {
 // until waits for a message that fits and returns it.
 func (c *liveClient) until(what string, fits func(rpcMessage) bool) rpcMessage {
 	c.t.Helper()
-	deadline := time.After(20 * time.Second)
+	deadline := time.After(time.Minute)
 	for {
 		c.mu.Lock()
 		i := slices.IndexFunc(c.got, fits)

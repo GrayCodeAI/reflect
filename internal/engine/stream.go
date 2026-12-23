@@ -1169,6 +1169,22 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			wrote = true
 			s.Tools().snapshotBeforeWrite(ctx, strings.Join(writeNames, ", "))
 		}
+		assistContent := textContent.String()
+		if assistContent == "" && len(toolCalls) > 0 {
+			assistContent = " " // non-empty to satisfy APIs that reject empty content
+		}
+		assistantThinking := thinkingContent.String()
+		if strings.TrimSpace(assistantThinking) == "" {
+			assistantThinking = " "
+		}
+		call := types.RelayMessage{
+			Role:     "assistant",
+			Content:  assistContent,
+			Thinking: assistantThinking,
+			ToolUse:  toolCalls,
+		}
+		// If the process dies while a tool runs, the call must not be unknown.
+		s.Persistence().logUnsaved(call)
 		results := s.Tools().ExecuteAll(ctx, toolCalls, ch, turnCount, textContent.String())
 		if journal != nil {
 			for _, result := range results {
@@ -1224,20 +1240,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		}
 
 		// Append assistant message with tool_use blocks
-		assistContent := textContent.String()
-		if assistContent == "" && len(toolCalls) > 0 {
-			assistContent = " " // non-empty to satisfy APIs that reject empty content
-		}
-		assistantThinking := thinkingContent.String()
-		if strings.TrimSpace(assistantThinking) == "" {
-			assistantThinking = " "
-		}
-		s.Persistence().AppendAssistantJournaled(types.RelayMessage{
-			Role:     "assistant",
-			Content:  assistContent,
-			Thinking: assistantThinking,
-			ToolUse:  toolCalls,
-		})
+		s.Persistence().appendAssistant(call)
 		// Append tool results as proper tool_result messages. Tool output is
 		// redacted before it is appended so secrets never reach the model;
 		// the user-facing stream events already carried the raw output.

@@ -162,9 +162,6 @@ type acpSession struct {
 	record *session.Session
 	// modelErr says why the model chosen for this session can't be used.
 	modelErr error
-	// savedAt and saveTook space out the saves during a turn.
-	savedAt  time.Time
-	saveTook time.Duration
 }
 
 // NewServer creates an ACP server that builds sessions via factory.
@@ -651,6 +648,10 @@ func (s *Server) openSession(msg rpcMessage, replay bool) {
 	var lock *session.LockFile
 	if s.workspaceFactory != nil {
 		l, err := session.AcquireExistingLock(p.SessionID)
+		if errors.Is(err, session.ErrNotFound) || session.ValidateID(p.SessionID) != nil {
+			s.writeUnknownSession(msg.ID, p.SessionID)
+			return
+		}
 		if err != nil {
 			s.writeError(msg.ID, errCodeInvalidParams, err.Error())
 			return
@@ -947,7 +948,6 @@ func (s *Server) runPrompt(turnCtx context.Context, as *acpSession, p promptPara
 	if err != nil {
 		return errCodeInternal, "stream failed: " + err.Error(), ""
 	}
-	as.checkpoint(true)
 
 	reason := engine.StopEndTurn
 	var failure string
@@ -965,7 +965,6 @@ func (s *Server) runPrompt(turnCtx context.Context, as *acpSession, p promptPara
 			if ev.Usage != nil {
 				s.usageChanged(p.SessionID, as.sess, ev.Usage.PromptTokens+ev.Usage.CompletionTokens)
 			}
-			as.checkpoint(false)
 		case "error":
 			failure = ev.Content
 		case "done":

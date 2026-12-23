@@ -6,12 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/session"
@@ -91,6 +89,9 @@ func (s *Server) bindSession(id string, sess *engine.Session, record *session.Se
 	})
 	sess.Tools().SetAskUserQuestionFn(ask)
 	sess.SetPersistID(id)
+	if record != nil {
+		sess.KeepWAL(id)
+	}
 	return as
 }
 
@@ -136,7 +137,8 @@ func (as *acpSession) persist() error {
 	if as.record == nil {
 		return nil
 	}
-	start := time.Now()
+	wal := as.sess.Persistence().WAL()
+	mark := wal.Mark()
 	as.record.SpentUSD = as.sess.SpentUSD()
 	usage := as.sess.CostValue().Snapshot()
 	as.record.PromptTokens, as.record.CompletionTokens = usage.PromptTokens, usage.CompletionTokens
@@ -147,28 +149,11 @@ func (as *acpSession) persist() error {
 	as.record.CWD = as.sess.WorkingDir()
 	as.record.Messages = session.FromRuntimeMessages(as.sess.RawMessages())
 	as.record.Events = as.sess.JournalWire()
-	err := session.Save(as.record)
-	as.savedAt = time.Now()
-	as.saveTook = as.savedAt.Sub(start)
-	return err
-}
-
-// checkpointEvery is the shortest time between two saves of a running turn.
-const checkpointEvery = 2 * time.Second
-
-// checkpoint saves a running turn now and then, so that a crash loses little.
-// Saving writes the whole session: the longer it takes, the rarer it gets.
-// Failing is not fatal here, the turn's end saves again and reports it.
-func (as *acpSession) checkpoint(now bool) {
-	as.mu.Lock()
-	due := now || time.Since(as.savedAt) >= max(checkpointEvery, 20*as.saveTook)
-	as.mu.Unlock()
-	if !due {
-		return
+	if err := session.Save(as.record); err != nil {
+		return err
 	}
-	if err := as.persist(); err != nil {
-		slog.Warn("acp: save running turn", "error", err)
-	}
+	wal.RemoveSaved(mark)
+	return nil
 }
 
 func (s *Server) handleSetWorkspace(msg rpcMessage) {

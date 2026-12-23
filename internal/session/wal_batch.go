@@ -2,7 +2,9 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"os"
 	"sync"
 	"time"
 )
@@ -22,10 +24,12 @@ import (
 // The timer callback acquires b.mu then calls flushLocked() which acquires b.wal.mu.
 // Never acquire b.mu while holding b.wal.mu.
 type BatchedWAL struct {
-	wal   *WAL
-	mu    sync.Mutex
-	buf   []Message
-	timer *time.Timer
+	open     func() (*WAL, error) // makes wal when the first message is written
+	wal      *WAL
+	mu       sync.Mutex
+	buf      []Message
+	appended uint64 // number of messages so far
+	timer    *time.Timer
 }
 
 const (
@@ -38,12 +42,30 @@ func NewBatchedWAL(wal *WAL) *BatchedWAL {
 	return &BatchedWAL{wal: wal}
 }
 
+// NewSessionWAL returns a WAL for what is said in session id. Its file exists
+// only while there is something that no save has, see RemoveSaved. The other
+// arguments are for a session that has never been saved.
+func NewSessionWAL(id, model, provider, cwd string) *BatchedWAL {
+	return &BatchedWAL{open: func() (*WAL, error) {
+		wal, err := NewWAL(id)
+		if err != nil {
+			return nil, err
+		}
+		if err := wal.AppendMeta(model, provider, cwd); err != nil {
+			_ = wal.Close()
+			return nil, err
+		}
+		return wal, nil
+	}}
+}
+
 // Append buffers a message and flushes if the buffer is full.
 func (b *BatchedWAL) Append(msg Message) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	b.buf = append(b.buf, msg)
+	b.appended++
 	if len(b.buf) >= batchMaxSize {
 		return b.flushLocked()
 	}
@@ -65,6 +87,13 @@ func (b *BatchedWAL) flushLocked() error {
 	if b.timer != nil {
 		b.timer.Stop()
 		b.timer = nil
+	}
+	if b.wal == nil {
+		wal, err := b.open()
+		if err != nil {
+			return err
+		}
+		b.wal = wal
 	}
 
 	b.wal.mu.Lock()
@@ -125,4 +154,40 @@ func (b *BatchedWAL) Remove() error {
 		return err
 	}
 	return b.wal.Remove()
+}
+
+// Mark stands for all messages appended so far. Take it before the copy of the
+// conversation that is going to be saved, and give it to RemoveSaved.
+func (b *BatchedWAL) Mark() uint64 {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.appended
+}
+
+// RemoveSaved deletes the file after a save. It does nothing when a message
+// came after mark, since the save may not have that one.
+func (b *BatchedWAL) RemoveSaved(mark uint64) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.appended != mark {
+		return
+	}
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+	b.buf = b.buf[:0]
+	if b.wal == nil {
+		return
+	}
+	if err := b.wal.Remove(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("could not remove a WAL that is saved", "wal", b.wal.path, "error", err)
+	}
+	b.wal = nil
 }

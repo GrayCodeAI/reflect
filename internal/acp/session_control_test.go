@@ -3,7 +3,6 @@ package acp
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -197,35 +196,6 @@ func TestGeneratedTitleYieldsToTheUsers(t *testing.T) {
 	for _, u := range c.updates("session_info_update") {
 		t.Errorf("sent %v after the user named the session", u)
 	}
-}
-
-// The step a turn is in when the process dies is lost, not the whole turn.
-func TestRunningTurnIsSavedAsItGoes(t *testing.T) {
-	model := &modelScript{turns: [][]types.RelayStreamEvent{calls("a", "Read", nil), says("done")}}
-	model.turns[0] = slices.Insert(model.turns[0], 1, types.RelayStreamEvent{Type: "usage", Usage: &types.RelayUsage{PromptTokens: 10, CompletionTokens: 5}})
-	reached, release := holdAt(model, 1)
-	srv := durableServer(t, model, countingTool{"Read", newCounter()})
-	c := connect(t, srv, allow)
-	id := c.newSession(t.TempDir())
-	turn := c.begin("session/prompt", promptOf(id, "fix the parser"))
-	<-reached
-	saved, err := session.Load(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(saved.Messages) == 0 || saved.Messages[0].Content != "fix the parser" {
-		t.Fatalf("saved %+v while the turn runs", saved.Messages)
-	}
-	as := srv.lookupSession(id)
-	as.mu.Lock()
-	as.savedAt = time.Now().Add(-time.Minute)
-	as.mu.Unlock()
-	as.checkpoint(false)
-	if saved, err = session.Load(id); err != nil || len(saved.Messages) != 3 || len(saved.Messages[2].ToolResults) != 1 {
-		t.Fatalf("saved %+v, %v; want the finished step", saved, err)
-	}
-	close(release)
-	c.reply(turn)
 }
 
 func TestQuestionsUseTheClientsForm(t *testing.T) {

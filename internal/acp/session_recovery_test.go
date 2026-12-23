@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
@@ -261,10 +264,87 @@ func TestLoadIncludesTheTurnACrashCutOff(t *testing.T) {
 	}
 	var got []string
 	for _, u := range updates(t, msgs) {
-		got = append(got, textOf(u))
+		if u["sessionUpdate"] != "usage_update" {
+			got = append(got, textOf(u))
+		}
 	}
 	if want := []string{"one", "two", "three"}; !slices.Equal(got, want) {
 		t.Fatalf("replayed %q, want %q", got, want)
+	}
+}
+
+// killTool copies the state folder the second time it runs. The copy is what is
+// left if Reflect gets killed at that moment.
+type killTool struct {
+	state string
+	runs  *atomic.Int32
+}
+
+func (killTool) Name() string               { return "LS" }
+func (killTool) Description() string        { return "test tool" }
+func (killTool) Parameters() map[string]any { return map[string]any{"type": "object"} }
+func (k killTool) Execute(context.Context, json.RawMessage) (string, error) {
+	if k.runs.Add(1) == 2 {
+		if err := os.CopyFS(k.state, os.DirFS(os.Getenv("REFLECT_STATE_DIR"))); err != nil {
+			return "", err
+		}
+	}
+	return "app.go", nil
+}
+
+func TestLoadIncludesTheTurnThatWasRunning(t *testing.T) {
+	call := func(id string) []types.RelayStreamEvent {
+		return []types.RelayStreamEvent{{Type: "tool_call", ToolCall: &types.ToolCall{ID: id, Name: "LS", Arguments: map[string]any{}}}, {Type: "done", StopReason: "tool_use"}}
+	}
+	client := &scriptedClient{turns: [][]types.RelayStreamEvent{call("a"), call("b"), {{Type: "content", Content: "There is one file."}, {Type: "done", StopReason: "end_turn"}}}}
+	var runs atomic.Int32
+	left := t.TempDir()
+	srv := durableServer(t, client, killTool{left, &runs})
+	build := srv.workspaceFactory
+	srv.workspaceFactory = func(cwd string) (*engine.Session, error) {
+		s, err := build(cwd)
+		if err == nil {
+			s.PermSvc().SetAutonomy(safety.AutonomyYOLO)
+		}
+		return s, err
+	}
+	cwd := t.TempDir()
+	save(t, &session.Session{ID: "saved", CWD: cwd, Name: "Files", Messages: []session.Message{{Role: "user", Content: "hello"}, {Role: "assistant", Content: "hi"}}})
+	load := request(1, "session/load", map[string]any{"sessionId": "saved", "cwd": cwd, "mcpServers": []any{}})
+	msgs := runServerWith(t, srv, []string{load, request(2, "session/prompt", map[string]any{"sessionId": "saved", "prompt": []any{map[string]any{"type": "text", "text": "look around"}}})})
+	if reply := replyTo(t, msgs, 2); reply.Error != nil || runs.Load() != 2 {
+		t.Fatalf("prompt: %+v after %d tool runs", reply.Error, runs.Load())
+	}
+	if files, err := filepath.Glob(filepath.Join(os.Getenv("REFLECT_STATE_DIR"), "sessions", "*.wal")); err != nil || len(files) > 0 {
+		t.Errorf("left after the save: %v, %v", files, err)
+	}
+
+	srv = durableServer(t, client, killTool{left, &runs})
+	t.Setenv("REFLECT_STATE_DIR", left)
+	msgs = runServerWith(t, srv, []string{load})
+	if reply := replyTo(t, msgs, 1); reply.Error != nil {
+		t.Fatalf("load: %+v", reply.Error)
+	}
+	var got []string
+	for _, u := range updates(t, msgs) {
+		if u["sessionUpdate"] == "usage_update" {
+			continue
+		}
+		line := fmt.Sprint(u["sessionUpdate"], " ", textOf(u))
+		if id := u["toolCallId"]; id != nil {
+			line = fmt.Sprint(u["sessionUpdate"], " ", id, " ", u["status"])
+		}
+		got = append(got, line)
+	}
+	want := []string{
+		"user_message_chunk hello", "agent_message_chunk hi", "user_message_chunk look around",
+		"tool_call a completed", "tool_call b failed",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("replayed %q, want %q", got, want)
+	}
+	if runs.Load() != 2 {
+		t.Errorf("loading the session ran a tool again")
 	}
 }
 
