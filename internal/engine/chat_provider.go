@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/provider/gateway"
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
@@ -12,8 +13,8 @@ import (
 // BuildChatProvider adapts Reflect's engine-backed session client to the smaller
 // provider contract used by host integrations such as Kestrel. Model resolution,
 // credentials, routing, and transport remain owned by Relay's engine facade.
-func BuildChatProvider(ctx context.Context, selection gateway.Selection, legacyProvider string) (types.ChatProvider, string, error) {
-	client, provider, _, err := BuildChatClient(ctx, selection, legacyProvider)
+func BuildChatProvider(ctx context.Context, settings reflectconfig.Settings, selection gateway.Selection, legacyProvider string) (types.ChatProvider, string, error) {
+	client, provider, _, err := BuildChatClientForSettings(ctx, settings, selection, legacyProvider)
 	if err != nil {
 		return nil, provider, err
 	}

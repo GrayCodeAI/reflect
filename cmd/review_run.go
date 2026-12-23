@@ -123,12 +123,8 @@ func runReviewRun(_ *cobra.Command, args []string) error {
 
 	// Resolve the provider through Reflect's Relay engine boundary.
 	ctx := context.Background()
-	selection := reflectconfig.EffectiveSelection(ctx, reflectconfig.SelectionOptions{
-		ProviderOverride: strings.TrimSpace(provider),
-		ModelOverride:    strings.TrimSpace(reviewRunModel),
-	})
 	step(0)
-	chatProvider, providerID, err := engine.BuildChatProvider(ctx, selection, strings.TrimSpace(provider))
+	chatProvider, selection, err := reviewProvider(ctx)
 	if err != nil {
 		if statusErr := store.SetStatus(id, ReviewStatusFailed); statusErr != nil {
 			return silentErr(statusErr, "mark review failed")
@@ -170,7 +166,7 @@ func runReviewRun(_ *cobra.Command, args []string) error {
 	}
 	chatFn := func(chatCtx context.Context, prompt string) (string, error) {
 		resp, chatErr := chatProvider.Chat(chatCtx, []types.RelayMessage{{Role: "user", Content: prompt}}, types.ChatOptions{
-			Provider: providerID,
+			Provider: selection.Provider,
 			Model:    model,
 		})
 		if chatErr != nil {
@@ -204,6 +200,23 @@ func runReviewRun(_ *cobra.Command, args []string) error {
 		printReviewSummary(sha, result)
 	}
 	return nil
+}
+
+// reviewProvider returns the provider a review runs with. The code under review
+// goes to the one the user chose, or nowhere.
+func reviewProvider(ctx context.Context) (types.ChatProvider, reflectconfig.Selection, error) {
+	settings, err := loadEffectiveSettings()
+	if err != nil {
+		return nil, reflectconfig.Selection{}, err
+	}
+	settings.Model = firstNonEmptyTrimmed(reviewRunModel, settings.Model)
+	selection := resolveSelection(settings)
+	if err := checkPrivateProvider(settings, selection); err != nil {
+		return nil, selection, err
+	}
+	chatProvider, providerID, err := engine.BuildChatProvider(ctx, settings, selection, selection.Provider)
+	selection.Provider = providerID
+	return chatProvider, selection, err
 }
 
 // reviewResultFromFindings converts the pipeline's findings into the neutral
