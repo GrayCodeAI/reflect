@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/provider/gateway"
@@ -493,10 +495,35 @@ func LoadGlobalSettings() Settings {
 	return s
 }
 
+// runOverride holds the settings of --settings. They belong to this process:
+// LoadSettings applies them, LoadGlobalSettings and SaveGlobal do not.
+var runOverride atomic.Pointer[Settings]
+
+// SetRunOverride makes LoadSettings apply override, a JSON object or the path of
+// a JSON file, for the rest of the process. Tools load the settings again when
+// they run, so that is how the sandbox of --settings reaches them.
+func SetRunOverride(override string) error {
+	var extra Settings
+	if err := readSettingsOverride(override, &extra); err != nil {
+		return err
+	}
+	runOverride.Store(&extra)
+	return nil
+}
+
 // LoadSettings loads settings from user config, overlaid with any
 // project-scoped settings discovered by walking up from the current working
-// directory looking for .reflect/settings.json.
+// directory looking for .reflect/settings.json, and with those of
+// SetRunOverride.
 func LoadSettings() Settings {
+	s := loadSavedSettings()
+	if extra := runOverride.Load(); extra != nil {
+		s = applyUserOverride(s, *extra)
+	}
+	return s
+}
+
+func loadSavedSettings() Settings {
 	s := LoadGlobalSettings()
 	if project, root := findProjectSettings(); project != nil {
 		// Project settings provide repository-safe defaults only. Private
@@ -615,15 +642,37 @@ func findProjectSettings() (*Settings, string) {
 
 // LoadSettingsWithOverride loads normal settings plus a JSON object or JSON file override.
 func LoadSettingsWithOverride(override string) (Settings, error) {
-	s := LoadSettings()
 	if override == "" {
-		return s, nil
+		return LoadSettings(), nil
 	}
+	s := loadSavedSettings()
 	var extra Settings
 	if err := readSettingsOverride(override, &extra); err != nil {
 		return s, err
 	}
-	return MergeSettings(s, extra), nil
+	return applyUserOverride(s, extra), nil
+}
+
+// applyUserOverride is MergeSettings for settings that come from the user. It
+// adds the ones that a project file must not set.
+func applyUserOverride(base, override Settings) Settings {
+	s := MergeSettings(base, override)
+	s.NeverAllow = append(s.NeverAllow, override.NeverAllow...)
+	if len(override.AutonomyOverrides) > 0 {
+		overrides := maps.Clone(override.AutonomyOverrides)
+		for flag, granted := range s.AutonomyOverrides {
+			if _, ok := overrides[flag]; !ok {
+				overrides[flag] = granted
+			}
+		}
+		s.AutonomyOverrides = overrides
+	}
+	s.SpecAllowTests = s.SpecAllowTests || override.SpecAllowTests
+	s.Frugal = s.Frugal || override.Frugal
+	s.SmartRouting = cmp.Or(override.SmartRouting, s.SmartRouting)
+	s.TuiMouse = cmp.Or(override.TuiMouse, s.TuiMouse)
+	s.ReplMode = cmp.Or(override.ReplMode, s.ReplMode)
+	return s
 }
 
 func readSettingsOverride(source string, out *Settings) error {

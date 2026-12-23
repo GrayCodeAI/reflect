@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -73,5 +74,35 @@ func TestAutonomyZeroInTheFileMeansManual(t *testing.T) {
 		if s := LoadSettings(); s.Autonomy != 0 || s.AutonomyExplicit != explicit {
 			t.Errorf("%s: autonomy = %d, explicit = %v, want 0, %v", content, s.Autonomy, s.AutonomyExplicit, explicit)
 		}
+	}
+}
+
+// --settings must reach the code that loads the settings again, such as the
+// shell tools, and must never be saved.
+func TestRunOverrideIsAppliedButNotSaved(t *testing.T) {
+	path := writeSettingsFile(t, `{"never_allow": ["Bash(rm:*)"], "autonomy_overrides": {"auto_commit": true}}`)
+	const override = `{"sandbox": "docker", "never_allow": ["Bash(touch *)"], "autonomy_overrides": {"auto_network": false}, "frugal": true}`
+	session, err := LoadSettingsWithOverride(override)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = SetRunOverride("") })
+	if err := SetRunOverride(override); err != nil {
+		t.Fatal(err)
+	}
+	for name, s := range map[string]Settings{"session": session, "tools": LoadSettings()} {
+		if s.Sandbox != "docker" || len(s.NeverAllow) != 2 || len(s.AutonomyOverrides) != 2 || !s.Frugal {
+			t.Errorf("%s: sandbox %q, never %v, overrides %v, frugal %v", name, s.Sandbox, s.NeverAllow, s.AutonomyOverrides, s.Frugal)
+		}
+	}
+	if err := SetGlobalSetting("theme", "dark"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "docker") || strings.Contains(string(data), "touch") {
+		t.Errorf("the settings of one run were saved:\n%s", data)
 	}
 }
