@@ -113,6 +113,7 @@ type StatsResponse struct {
 	TotalMessages  int             `json:"total_messages"`
 	TotalToolCalls int             `json:"total_tool_calls"`
 	TotalCostUSD   float64         `json:"total_cost_usd"`
+	Unpriced       bool            `json:"unpriced,omitempty"` // a model without a listed price isn't in the costs
 	ActiveDays     int             `json:"active_days"`
 	Models         []ModelStatResp `json:"models"`
 }
@@ -122,4 +123,5 @@ type ModelStatResp struct {
 	Model    string  `json:"model"`
 	Requests int     `json:"requests"`
 	CostUSD  float64 `json:"cost_usd"`
+	Unpriced bool    `json:"unpriced,omitempty"`
 }

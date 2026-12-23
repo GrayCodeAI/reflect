@@ -6,10 +6,10 @@ import (
 	"math"
 	"sort"
 	"strings"
-	"time"
 
-	analytics "github.com/GrayCodeAI/reflect/internal/observability"
 	"github.com/spf13/cobra"
+
+	"github.com/GrayCodeAI/reflect/internal/stats"
 )
 
 var (
@@ -22,9 +22,10 @@ var (
 var statsCmd = &cobra.Command{
 	Use:   "stats",
 	Short: "Show usage statistics and cost analytics",
-	Long: `Display aggregated usage statistics from session traces including
-session counts, message totals, cost breakdowns, model usage, and tool
-call frequency over a configurable time window.`,
+	Long: `Display usage statistics from the saved sessions and the usage ledger:
+sessions, messages, costs, models and how often each tool was called, over
+the last days.`,
+	Args: cobra.NoArgs,
 	RunE: runStats,
 }
 
@@ -36,61 +37,16 @@ func init() {
 	rootCmd.AddCommand(statsCmd)
 }
 
-type statsOutput struct {
-	Period            string               `json:"period"`
-	TotalSessions     int                  `json:"total_sessions"`
-	TotalMessages     int                  `json:"total_messages"`
-	TotalToolCalls    int                  `json:"total_tool_calls"`
-	TotalCostUSD      float64              `json:"total_cost_usd"`
-	ActiveDays        int                  `json:"active_days"`
-	AvgCostPerSession float64              `json:"avg_cost_per_session"`
-	AvgCostPerDay     float64              `json:"avg_cost_per_day"`
-	Models            map[string]modelStat `json:"models,omitempty"`
-	TopTools          []toolStat           `json:"top_tools,omitempty"`
-	DailyBreakdown    []dayStat            `json:"daily_breakdown,omitempty"`
-}
-
-type modelStat struct {
-	Requests int     `json:"requests"`
-	Messages int     `json:"messages"`
-	CostUSD  float64 `json:"cost_usd"`
-}
-
-type toolStat struct {
-	Name  string `json:"name"`
-	Count int    `json:"count"`
-}
-
-type dayStat struct {
-	Date     string  `json:"date"`
-	Sessions int     `json:"sessions"`
-	Cost     float64 `json:"cost"`
-}
-
 func runStats(cmd *cobra.Command, args []string) error {
-	traces, err := analytics.GetTraces()
+	output, err := stats.Collect(statsDays)
 	if err != nil {
-		return fmt.Errorf("loading traces: %w", err)
+		return err
 	}
-
-	cutoff := time.Now().AddDate(0, 0, -statsDays)
-
-	// Filter traces by date
-	var filtered []*analytics.SessionTrace
-	for _, t := range traces {
-		if t.StartTime.After(cutoff) {
-			filtered = append(filtered, t)
-		}
-	}
-
-	if len(filtered) == 0 {
-		cmd.Println(auditTint("No session data found for the specified time period.", textMuted))
+	if statsFormat != "json" && output.Empty() {
+		cmd.Println(auditTint(fmt.Sprintf("Nothing was recorded in the last %d days.", statsDays), textMuted))
 		cmd.Println(auditTint("Sessions are recorded automatically when you use reflect.", textMuted))
 		return nil
 	}
-
-	// Aggregate statistics
-	output := aggregateStats(filtered, statsDays)
 
 	if statsFormat == "json" {
 		data, err := json.MarshalIndent(output, "", "  ")
@@ -106,76 +62,7 @@ func runStats(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func aggregateStats(traces []*analytics.SessionTrace, days int) *statsOutput {
-	out := &statsOutput{
-		Period:        fmt.Sprintf("last %d days", days),
-		TotalSessions: len(traces),
-		Models:        make(map[string]modelStat),
-	}
-
-	toolCounts := make(map[string]int)
-	dailyMap := make(map[string]*dayStat)
-	activeDays := make(map[string]bool)
-
-	for _, t := range traces {
-		out.TotalMessages += t.MessageCount
-		out.TotalToolCalls += t.ToolCalls
-		out.TotalCostUSD += t.CostUSD
-
-		// Model breakdown
-		ms := out.Models[t.Model]
-		ms.Requests++
-		ms.Messages += t.MessageCount
-		ms.CostUSD += t.CostUSD
-		out.Models[t.Model] = ms
-
-		// Tool calls are aggregated as a single count per session
-		// (individual tool names not available in traces, tracked as total)
-		if t.ToolCalls > 0 {
-			toolCounts[t.Model+"/tools"] += t.ToolCalls
-		}
-
-		// Daily breakdown
-		dayKey := t.StartTime.Format("2006-01-02")
-		activeDays[dayKey] = true
-		ds, ok := dailyMap[dayKey]
-		if !ok {
-			ds = &dayStat{Date: dayKey}
-			dailyMap[dayKey] = ds
-		}
-		ds.Sessions++
-		ds.Cost += t.CostUSD
-	}
-
-	out.ActiveDays = len(activeDays)
-
-	if out.TotalSessions > 0 {
-		out.AvgCostPerSession = out.TotalCostUSD / float64(out.TotalSessions)
-	}
-	if out.ActiveDays > 0 {
-		out.AvgCostPerDay = out.TotalCostUSD / float64(out.ActiveDays)
-	}
-
-	// Sort tools by count
-	for name, count := range toolCounts {
-		out.TopTools = append(out.TopTools, toolStat{Name: name, Count: count})
-	}
-	sort.Slice(out.TopTools, func(i, j int) bool {
-		return out.TopTools[i].Count > out.TopTools[j].Count
-	})
-
-	// Sort daily breakdown
-	for _, ds := range dailyMap {
-		out.DailyBreakdown = append(out.DailyBreakdown, *ds)
-	}
-	sort.Slice(out.DailyBreakdown, func(i, j int) bool {
-		return out.DailyBreakdown[i].Date < out.DailyBreakdown[j].Date
-	})
-
-	return out
-}
-
-func printStatsText(cmd *cobra.Command, out *statsOutput) {
+func printStatsText(cmd *cobra.Command, out *stats.Report) {
 	w := cmd.OutOrStdout()
 
 	_, _ = fmt.Fprintf(w, "\n")
@@ -194,9 +81,9 @@ func printStatsText(cmd *cobra.Command, out *statsOutput) {
 	// Cost section
 	_, _ = fmt.Fprintf(w, "\n")
 	_, _ = fmt.Fprintf(w, "─── %s ───\n", auditTint("Cost", infoSky))
-	_, _ = fmt.Fprintf(w, "  %s %s\n", auditTint("Total cost:", textMuted), auditTint(fmt.Sprintf("$%.4f", out.TotalCostUSD), costViolet))
-	_, _ = fmt.Fprintf(w, "  %s %s\n", auditTint("Avg cost/session:", textMuted), auditTint(fmt.Sprintf("$%.4f", out.AvgCostPerSession), costViolet))
-	_, _ = fmt.Fprintf(w, "  %s %s\n", auditTint("Avg cost/day:", textMuted), auditTint(fmt.Sprintf("$%.4f", out.AvgCostPerDay), costViolet))
+	_, _ = fmt.Fprintf(w, "  %s %s\n", auditTint("Total cost:", textMuted), auditTint(costLabel(out.TotalCostUSD, out.Unpriced), costViolet))
+	_, _ = fmt.Fprintf(w, "  %s %s\n", auditTint("Avg cost/session:", textMuted), auditTint(costLabel(out.AvgCostPerSession, out.Unpriced), costViolet))
+	_, _ = fmt.Fprintf(w, "  %s %s\n", auditTint("Avg cost/day:", textMuted), auditTint(costLabel(out.AvgCostPerDay, out.Unpriced), costViolet))
 
 	// Models section
 	if statsModels && len(out.Models) > 0 {
@@ -208,7 +95,7 @@ func printStatsText(cmd *cobra.Command, out *statsOutput) {
 		// Sort models by cost descending
 		type modelEntry struct {
 			name string
-			stat modelStat
+			stat stats.Model
 		}
 		var models []modelEntry
 		for name, stat := range out.Models {
@@ -219,7 +106,7 @@ func printStatsText(cmd *cobra.Command, out *statsOutput) {
 		})
 
 		for _, m := range models {
-			_, _ = fmt.Fprintf(w, "  %-30s %8d %10s\n", m.name, m.stat.Requests, auditTint(fmt.Sprintf("$%.4f", m.stat.CostUSD), costViolet))
+			_, _ = fmt.Fprintf(w, "  %-30s %8d %10s\n", m.name, m.stat.Requests, auditTint(costLabel(m.stat.CostUSD, m.stat.Unpriced), costViolet))
 		}
 	}
 

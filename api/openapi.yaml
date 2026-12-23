@@ -446,6 +446,9 @@ components:
           type: integer
         total_cost_usd:
           type: number
+        unpriced:
+          type: boolean
+          description: Set if the costs lack requests to models without a listed price
         active_days:
           type: integer
         models:
@@ -462,6 +465,9 @@ components:
           type: integer
         cost_usd:
           type: number
+        unpriced:
+          type: boolean
+          description: Set if the model has no listed price
 
     ReviewRequest:
       type: object

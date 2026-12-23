@@ -1,11 +1,12 @@
 package daemon
 
 import (
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
-	"time"
 
-	analytics "github.com/GrayCodeAI/reflect/internal/observability"
+	"github.com/GrayCodeAI/reflect/internal/stats"
 )
 
 // handleStats handles GET /v1/stats — get aggregated usage statistics.
@@ -18,7 +19,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	traces, err := analytics.GetTraces()
+	report, err := stats.Collect(days)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, ErrorResponse{
 			Error:   "failed to load analytics",
@@ -27,54 +28,18 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-
-	cutoff := time.Now().AddDate(0, 0, -days)
-
-	var totalSessions int
-	var totalMessages int
-	var totalToolCalls int
-	var totalCostUSD float64
-	activeDays := make(map[string]struct{})
-	modelStats := make(map[string]*ModelStatResp)
-
-	for _, t := range traces {
-		if t.StartTime.Before(cutoff) {
-			continue
-		}
-
-		totalSessions++
-		totalMessages += t.MessageCount
-		totalToolCalls += t.ToolCalls
-		totalCostUSD += t.CostUSD
-
-		// Track active days
-		dayKey := t.StartTime.Format("2006-01-02")
-		activeDays[dayKey] = struct{}{}
-
-		// Aggregate by model
-		if t.Model != "" {
-			ms, ok := modelStats[t.Model]
-			if !ok {
-				ms = &ModelStatResp{Model: t.Model}
-				modelStats[t.Model] = ms
-			}
-			ms.Requests++
-			ms.CostUSD += t.CostUSD
-		}
+	models := make([]ModelStatResp, 0, len(report.Models))
+	for _, name := range slices.Sorted(maps.Keys(report.Models)) {
+		m := report.Models[name]
+		models = append(models, ModelStatResp{Model: name, Requests: m.Requests, CostUSD: m.CostUSD, Unpriced: m.Unpriced})
 	}
-
-	// Convert model stats map to slice
-	models := make([]ModelStatResp, 0, len(modelStats))
-	for _, ms := range modelStats {
-		models = append(models, *ms)
-	}
-
 	writeJSON(w, http.StatusOK, StatsResponse{
-		TotalSessions:  totalSessions,
-		TotalMessages:  totalMessages,
-		TotalToolCalls: totalToolCalls,
-		TotalCostUSD:   totalCostUSD,
-		ActiveDays:     len(activeDays),
+		TotalSessions:  report.TotalSessions,
+		TotalMessages:  report.TotalMessages,
+		TotalToolCalls: report.TotalToolCalls,
+		TotalCostUSD:   report.TotalCostUSD,
+		Unpriced:       report.Unpriced,
+		ActiveDays:     report.ActiveDays,
 		Models:         models,
 	})
 }
