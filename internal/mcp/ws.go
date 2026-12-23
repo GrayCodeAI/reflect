@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -228,10 +229,14 @@ func wsAcceptKey(key string) string {
 // JSON-RPC responses to pending request channels. It exits when the connection
 // closes or a protocol/read error occurs.
 func (s *WSServer) readLoop() {
+	defer func() { _ = s.Close() }() // Alive must report a lost connection
 	defer s.failAllPending()
 	for {
 		opcode, payload, err := s.readMessage()
 		if err != nil {
+			if s.Alive() {
+				slog.Warn("mcp: server connection lost", "server", s.Name, "cause", err)
+			}
 			return
 		}
 		switch opcode {
@@ -493,8 +498,8 @@ func (s *WSServer) CallTool(ctx context.Context, name string, args map[string]in
 	return parseToolCallResult(result)
 }
 
-// Alive reports whether the WebSocket connection is still open (Close
-// has not been called). A zero-value WSServer has a nil closed channel
+// Alive reports whether the WebSocket connection is still open: neither side
+// has closed it and reading has not failed. A zero-value WSServer has a nil closed channel
 // and is reported alive; only ConnectWS-constructed servers are shared.
 func (s *WSServer) Alive() bool {
 	select {
@@ -510,6 +515,8 @@ func (s *WSServer) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
 		close(s.closed)
+		// The peer may be gone, or no longer reading.
+		_ = s.conn.SetWriteDeadline(time.Now().Add(time.Second))
 		_ = s.writeFrame(wsOpClose, nil)
 		err = s.conn.Close()
 	})

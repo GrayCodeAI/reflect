@@ -20,6 +20,12 @@ import (
 // `tools/list` with canned JSON-RPC results and replies to any other method
 // with an empty result, so we can verify the full request/response loop.
 func wsTestServer(t *testing.T) *httptest.Server {
+	return wsTestServerWithTools(t, nil)
+}
+
+// wsTestServerWithTools lets call answer tools/call requests itself. The
+// connection ends when it returns false.
+func wsTestServerWithTools(t *testing.T, call func(rw *bufio.ReadWriter, id int, tool string) bool) *httptest.Server {
 	t.Helper()
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
@@ -64,12 +70,21 @@ func wsTestServer(t *testing.T) *httptest.Server {
 			var req struct {
 				ID     int    `json:"id"`
 				Method string `json:"method"`
+				Params struct {
+					Name string `json:"name"`
+				} `json:"params"`
 			}
 			if err := json.Unmarshal(payload, &req); err != nil {
 				continue
 			}
 			if req.ID == 0 {
 				continue // notification, no reply
+			}
+			if req.Method == "tools/call" && call != nil {
+				if !call(brw, req.ID, req.Params.Name) {
+					return
+				}
+				continue
 			}
 			var result string
 			switch req.Method {
