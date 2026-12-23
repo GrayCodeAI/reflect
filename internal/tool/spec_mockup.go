@@ -142,7 +142,7 @@ func (SpecMockupTool) Execute(ctx context.Context, input json.RawMessage) (strin
 		if !reSpecSlug.MatchString(slug) {
 			return "", fmt.Errorf("invalid active spec slug")
 		}
-		cwd, err := os.Getwd()
+		cwd, err := workspaceDir(ctx)
 		if err != nil {
 			return "", err
 		}

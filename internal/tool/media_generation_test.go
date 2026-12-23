@@ -26,7 +26,7 @@ func TestGenerateMediaImageSavesLocally(t *testing.T) {
 	t.Cleanup(func() { SetMediaEngine(nil) })
 
 	outDir := t.TempDir()
-	res, err := (GenerateMediaTool{}).Execute(context.Background(), json.RawMessage(
+	res, err := (GenerateMediaTool{}).Execute(testCtx(), json.RawMessage(
 		`{"prompt":"a cat","count":2,"output_path":"`+outDir+`"}`,
 	))
 	if err != nil {

@@ -67,7 +67,7 @@ func (SpecLinksTool) Execute(ctx context.Context, input json.RawMessage) (string
 
 	switch p.Action {
 	case "check":
-		return checkLinks(dir)
+		return checkLinks(ctx, dir)
 	case "add":
 		return addLinks(dir)
 	default:
@@ -77,7 +77,7 @@ func (SpecLinksTool) Execute(ctx context.Context, input json.RawMessage) (string
 
 // checkLinks reports each requirement's citation coverage: which files cite it
 // and whether any test file cites it.
-func checkLinks(dir string) (string, error) {
+func checkLinks(ctx context.Context, dir string) (string, error) {
 	specContent := readFileStr(filepath.Join(dir, "spec.md"))
 	if specContent == "" {
 		return "No spec.md found.", nil
@@ -88,7 +88,7 @@ func checkLinks(dir string) (string, error) {
 		return "No REQ IDs found in spec.md.", nil
 	}
 
-	cwd, err := os.Getwd()
+	cwd, err := workspaceDir(ctx)
 	if err != nil {
 		return "", err
 	}

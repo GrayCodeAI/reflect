@@ -65,7 +65,10 @@ func (SpecBlastTool) Execute(ctx context.Context, input json.RawMessage) (string
 		return "target_file is required", nil
 	}
 
-	cwd, _ := os.Getwd()
+	cwd, err := workspaceDir(ctx)
+	if err != nil {
+		return "", err
+	}
 	result := analyzeBlastRadius(cwd, p.TargetFile)
 
 	var b strings.Builder

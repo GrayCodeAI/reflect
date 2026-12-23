@@ -311,6 +311,9 @@ type ToolContext struct {
 	// WorkingDir, when set, is used as cmd.Dir for Bash and as the preferred
 	// workspace root for path tools (subagent worktree isolation).
 	WorkingDir string
+	// SetWorkingDir changes the folder for the calls after this one. Without
+	// it a session that has a WorkingDir can't move to a worktree.
+	SetWorkingDir func(dir string)
 	// TaskExecutor, when set, arms the TaskRun tool: it runs one task from the
 	// store (e.g. by spawning a sub-agent). Nil disables TaskRun.
 	TaskExecutor TaskExecutorFunc

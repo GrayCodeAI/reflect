@@ -59,21 +59,15 @@ func (FileWriteTool) Execute(ctx context.Context, input json.RawMessage) (string
 	if path == "" {
 		return "", fmt.Errorf("path is required")
 	}
-	path = resolveToolPath(ctx, path)
-	if err := validatePathAllowed(ctx, path); err != nil {
+	if path, err = editPath(ctx, path); err != nil {
 		return "", err
 	}
-	if reason := IsSensitivePath(path); reason != "" {
-		return "", fmt.Errorf("blocked: %s", reason)
-	}
-	// Resolve a symlinked parent so the write lands where the allowlist and
-	// sensitivity checks evaluated it, not behind a swapped symlink (M13).
-	// Brand-new directories don't resolve yet; MkdirAll creates them below.
-	if rdir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
-		path = filepath.Join(rdir, filepath.Base(path))
-	}
-	if tc := GetToolContext(ctx); tc != nil && tc.Protected != nil && tc.Protected.IsProtected(path) {
-		return "", fmt.Errorf("path %s is protected (read-only)", path)
+	// Follow links so the write lands where the checks evaluated it, not behind
+	// a swapped symlink (M13), and so a link to a file stays one: the rename
+	// below would replace it. Brand-new directories don't resolve yet;
+	// MkdirAll creates them below.
+	if path, err = guardedAbs(path); err != nil {
+		return "", err
 	}
 	if cred := DetectCredentials(p.Content); cred != "" {
 		return "", fmt.Errorf("content contains a credential (%s) — refusing to write", cred)

@@ -57,11 +57,8 @@ func (GitHistoryTool) Execute(ctx context.Context, input json.RawMessage) (strin
 		return "", err
 	}
 
-	root := p.Root
-	if root == "" {
-		root = "."
-	}
-	if err := validatePathAllowed(ctx, root); err != nil {
+	root, err := workspacePath(ctx, p.Root)
+	if err != nil {
 		return "", err
 	}
 	if p.Limit <= 0 {

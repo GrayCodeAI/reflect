@@ -66,15 +66,8 @@ func (FileEditTool) Execute(ctx context.Context, input json.RawMessage) (string,
 	if path == "" {
 		return "", fmt.Errorf("path is required")
 	}
-	path = resolveToolPath(ctx, path)
-	if err := validatePathAllowed(ctx, path); err != nil {
+	if path, err = editPath(ctx, path); err != nil {
 		return "", err
-	}
-	if reason := IsSensitivePath(path); reason != "" {
-		return "", fmt.Errorf("blocked: %s", reason)
-	}
-	if tc := GetToolContext(ctx); tc != nil && tc.Protected != nil && tc.Protected.IsProtected(path) {
-		return "", fmt.Errorf("path %s is protected (read-only)", path)
 	}
 	oldStr := p.OldStr
 	if oldStr == "" {

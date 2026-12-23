@@ -63,7 +63,7 @@ func specDir(ctx context.Context) (string, error) {
 	if !reSpecSlug.MatchString(slug) {
 		return "", fmt.Errorf("invalid active spec slug")
 	}
-	cwd, err := os.Getwd()
+	cwd, err := workspaceDir(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -82,7 +82,7 @@ func writeSpecArtifactForSlug(ctx context.Context, slug, filename, content strin
 	if !reSpecSlug.MatchString(slug) {
 		return "", fmt.Errorf("spec slug is required")
 	}
-	cwd, err := os.Getwd()
+	cwd, err := workspaceDir(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -353,7 +353,7 @@ func (SpecStatusTool) Execute(ctx context.Context, input json.RawMessage) (strin
 		}
 	}
 
-	dir, err := specsDir()
+	dir, err := specsDir(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -785,8 +785,8 @@ func (SpecResetTool) Execute(ctx context.Context, input json.RawMessage) (string
 }
 
 // specsDir returns the .reflect/specs directory path.
-func specsDir() (string, error) {
-	cwd, err := os.Getwd()
+func specsDir(ctx context.Context) (string, error) {
+	cwd, err := workspaceDir(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -957,7 +957,7 @@ func (ProposalTool) Execute(ctx context.Context, input json.RawMessage) (string,
 		// Reuse a spec directory initialized earlier during pre-Proposal
 		// discovery (e.g. SpecInterview or SpecRestart) when proposal.md has
 		// not been written yet so interview/learnings artifacts stay together.
-		if cwd, wdErr := os.Getwd(); wdErr == nil {
+		if cwd, wdErr := workspaceDir(ctx); wdErr == nil {
 			if _, statErr := os.Stat(filepath.Join(cwd, ".reflect", "specs", existing, "proposal.md")); os.IsNotExist(statErr) {
 				slug = existing
 			}

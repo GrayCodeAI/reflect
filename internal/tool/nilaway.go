@@ -51,10 +51,9 @@ func (NilAwayTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 		return "", err
 	}
 
-	if p.Path == "" {
-		p.Path = "."
+	if p.Path, err = workspacePath(ctx, p.Path); err != nil {
+		return "", err
 	}
-
 	return runNilAway(ctx, p.Path, p.Fix)
 }
 
@@ -163,10 +162,9 @@ func (ReviveTool) Execute(ctx context.Context, input json.RawMessage) (string, e
 		return "", err
 	}
 
-	if p.Path == "" {
-		p.Path = "."
+	if p.Path, err = workspacePath(ctx, p.Path); err != nil {
+		return "", err
 	}
-
 	return runRevive(ctx, p.Path, p.Config)
 }
 

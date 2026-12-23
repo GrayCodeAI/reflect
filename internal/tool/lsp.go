@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -77,10 +78,8 @@ func (t LSPTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 // (see mcp_lsp.go): Execute is decode-only so other tools in this package
 // can map their own wire fields onto LSPInput and share this execution.
 func (t LSPTool) run(ctx context.Context, p LSPInput) (string, error) {
-	root := p.Root
-	if root == "" {
-		root = "."
-	}
+	root := resolveToolPath(ctx, cmp.Or(p.Root, "."))
+	p.Path = resolveToolPath(ctx, p.Path)
 	// rename/prepare_rename mutate files and codegraph cannot back them, so
 	// they are dispatched before the language-server fallback below.
 	switch p.Action {
@@ -523,7 +522,7 @@ func applyWorkspaceEdit(ctx context.Context, edit *lsp.WorkspaceEdit, enc lsp.Po
 	if staged == 0 {
 		return "", fmt.Errorf("workspace edit contains no file changes; nothing to apply")
 	}
-	if err := tx.Commit(); err != nil {
+	if err := tx.commitFor(ctx); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("Applied rename to %d file(s) (%d edit(s)); transaction %s committed.", staged, totalEdits, tx.ID), nil
@@ -973,6 +972,11 @@ func lspDiagnostics(ctx context.Context, path string) (string, error) {
 		return fmt.Sprintf("No linter configured for %s files", ext), nil
 	}
 
+	dir, err := workspaceDir(ctx)
+	if err != nil {
+		return "", err
+	}
+	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	result := strings.TrimSpace(string(out))
 	if err != nil && result == "" {

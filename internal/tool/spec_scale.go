@@ -60,7 +60,7 @@ func (SpecScaleTool) Execute(ctx context.Context, input json.RawMessage) (string
 		return "", err
 	}
 	if p.ScanDir == "" {
-		p.ScanDir, _ = os.Getwd()
+		p.ScanDir, _ = workspaceDir(ctx)
 	}
 
 	dir, err := specDir(ctx)

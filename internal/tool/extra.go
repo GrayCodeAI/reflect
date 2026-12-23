@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 )
 
@@ -50,13 +49,10 @@ func (NotebookEditTool) Execute(ctx context.Context, input json.RawMessage) (str
 	if err != nil {
 		return "", err
 	}
-	if err := validatePathAllowed(ctx, p.Path); err != nil {
+	if p.Path, err = editPath(ctx, p.Path); err != nil {
 		return "", err
 	}
-	if reason := IsSensitivePath(p.Path); reason != "" {
-		return "", fmt.Errorf("blocked: %s", reason)
-	}
-	data, err := os.ReadFile(p.Path)
+	data, err := readGuardedFile(ctx, p.Path)
 	if err != nil {
 		return "", err
 	}
@@ -83,13 +79,10 @@ func (NotebookEditTool) Execute(ctx context.Context, input json.RawMessage) (str
 	}
 	cell["source"] = sourceLines
 	out, _ := json.MarshalIndent(nb, "", " ")
-	if tc := GetToolContext(ctx); tc != nil && tc.Protected != nil && tc.Protected.IsProtected(p.Path) {
-		return "", fmt.Errorf("path %s is protected (read-only)", p.Path)
-	}
 	if cred := DetectCredentials(p.NewSource); cred != "" {
 		return "", fmt.Errorf("content contains a credential (%s) — refusing to write", cred)
 	}
-	if err := os.WriteFile(p.Path, out, 0o600); err != nil {
+	if err := writeGuardedFile(ctx, p.Path, out, 0o600); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("Edited cell %d in %s", p.CellNumber, p.Path), nil

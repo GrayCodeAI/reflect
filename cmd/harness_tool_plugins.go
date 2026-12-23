@@ -96,7 +96,9 @@ func nativeToolPlugins() []nativeToolPlugin {
 			return rt
 		}},
 		{tool: tool.ConflictResolverTool{}},
-		{tool: tool.DebuggerTool{}},
+		// Not offered: a debugger session doesn't outlive the call that starts
+		// it, so stepping, continuing and breakpoints can't work.
+		{tool: tool.DebuggerTool{}, available: func() bool { return false }},
 		{tool: tool.ProjectVerifyTool{}},
 		{tool: tool.AppVerifyTool{}},
 		// P0-3 honesty: GenerateMedia/CodeMatch are hidden from

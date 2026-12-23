@@ -816,7 +816,7 @@ func (ImportOrganizerTool) Execute(ctx context.Context, input json.RawMessage) (
 		return "", fmt.Errorf("path is required")
 	}
 
-	if err := validatePathAllowed(ctx, p.Path); err != nil {
+	if p.Path, err = editPath(ctx, p.Path); err != nil {
 		return "", err
 	}
 

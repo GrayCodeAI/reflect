@@ -61,8 +61,11 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - Missions no longer count a worker, a validation or a plan that was cut off as finished.
 - After an edit the agent hears only about real syntax errors in that file, and once. It used to be told that names from other files of a Go package are undefined, that a missing `tsc` or `rustc` is an error in the code, and everything twice.
 - `reflect governance explain` gives the answer that a session would.
+- Git and some twenty other tools work in the folder of their session. They used the folder that Reflect was started in, so an agent in its own worktree committed in your main checkout. This also affected ACP and daemon sessions in other folders.
+- `EnterWorktree` and `ExitWorktree` move the session, and only that one. The session used to go on in the main checkout. A worktree of another repository is refused.
 - `Patch` and `AtomicMultiEdit` change all their files or none, and clients see the changes. A patch no longer replaces an existing file with a new one, or a line that isn't the one it names.
 - `Write` changes the file behind a link instead of replacing the link.
+- `Screenshot` and `Browser` save a picture without a path. They used to refuse.
 - `/autonomy` works again, as another name for `/permission`.
 - `/parallel` runs its agents as regular sub-agents, each in its own worktree. They used to refuse every tool call.
 

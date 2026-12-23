@@ -33,7 +33,8 @@ var allowedGitSubcommands = map[string]bool{
 
 // GitTool executes structured git commands.
 type GitTool struct {
-	// WorkDir is the git repository working directory. If empty, uses CWD.
+	// WorkDir is the git repository working directory. If empty, it is the
+	// folder of the session.
 	WorkDir string
 }
 
@@ -86,8 +87,10 @@ func (t GitTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 
 	args := append([]string{in.Subcommand}, in.Args...)
 	cmd := gitcmd.Command(ctx, args...) // #nosec G204 -- git subcommand invocation with fixed subcommand and internally-derived args
-	if t.WorkDir != "" {
-		cmd.Dir = t.WorkDir
+	if cmd.Dir = t.WorkDir; cmd.Dir == "" {
+		if cmd.Dir, err = workspaceDir(ctx); err != nil {
+			return "", err
+		}
 	}
 
 	out, err := cmd.CombinedOutput()

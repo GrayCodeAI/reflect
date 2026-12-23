@@ -563,6 +563,9 @@ func (ConflictResolverTool) Execute(ctx context.Context, input json.RawMessage) 
 	if p.Path == "" {
 		return "", fmt.Errorf("path is required")
 	}
+	if p.Path, err = editPath(ctx, p.Path); err != nil {
+		return "", err
+	}
 	if p.Strategy == "" {
 		p.Strategy = "smart"
 	}
@@ -586,9 +589,12 @@ func (ConflictResolverTool) Execute(ctx context.Context, input json.RawMessage) 
 		return summary, nil
 	}
 
+	notifyBeforeFileMutate(ctx, p.Path)
 	if err := resolver.ApplyResolution(cf); err != nil {
 		return "", err
 	}
+	notifyAfterFileMutate(ctx, p.Path)
+	recordFileAudit(ctx, p.Path, "write", len(cf.FullContent))
 
 	return summary + "\nResolved content written to " + p.Path, nil
 }

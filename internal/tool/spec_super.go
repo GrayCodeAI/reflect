@@ -77,7 +77,7 @@ func (SpecSuperTool) Execute(ctx context.Context, input json.RawMessage) (string
 		p = decoded
 	}
 	if p.ScanDir == "" {
-		p.ScanDir, _ = os.Getwd()
+		p.ScanDir, _ = workspaceDir(ctx)
 	}
 	if p.Language == "" {
 		p.Language = detectSuperLanguage(p.ScanDir)

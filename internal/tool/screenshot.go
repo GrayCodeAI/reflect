@@ -61,12 +61,11 @@ func (ScreenshotTool) Execute(ctx context.Context, input json.RawMessage) (strin
 		return "", err
 	}
 
-	dest := p.Path
-	if dest == "" {
-		dest = filepath.Join(os.TempDir(), fmt.Sprintf("reflect-screenshot-%d.png", time.Now().UnixNano()))
-	}
-	if err := validatePathAllowed(ctx, dest); err != nil {
-		return "", err
+	dest := filepath.Join(os.TempDir(), fmt.Sprintf("reflect-screenshot-%d.png", time.Now().UnixNano()))
+	if p.Path != "" {
+		if dest, err = workspacePath(ctx, p.Path); err != nil {
+			return "", err
+		}
 	}
 
 	wait := time.Duration(p.WaitMS) * time.Millisecond

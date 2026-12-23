@@ -845,14 +845,14 @@ func (rt RefactorTool) Execute(ctx context.Context, input json.RawMessage) (stri
 	if p.File == "" {
 		return "", fmt.Errorf("file is required")
 	}
-	p.File = resolveToolPath(ctx, p.File)
-	if err := validatePathAllowed(ctx, p.File); err != nil {
+	if p.File, err = editPath(ctx, p.File); err != nil {
 		return "", err
 	}
 
 	ref := rt.refactorer
 	var result *RefactoringResult
 
+	notifyBeforeFileMutate(ctx, p.File)
 	switch p.Action {
 	case "extract_function":
 		if p.NewName == "" {
@@ -912,6 +912,8 @@ func (rt RefactorTool) Execute(ctx context.Context, input json.RawMessage) (stri
 	if err != nil {
 		return "", err
 	}
+	notifyAfterFileMutate(ctx, p.File)
+	recordFileAudit(ctx, p.File, "write", 0)
 
 	return FormatRefactoringResult(result), nil
 }

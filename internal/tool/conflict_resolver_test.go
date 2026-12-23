@@ -1,7 +1,6 @@
 package tool
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -597,7 +596,7 @@ line2
 		"strategy": "smart",
 	})
 
-	result, err := tool.Execute(context.Background(), input)
+	result, err := tool.Execute(testCtx(), input)
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
 	}
@@ -640,7 +639,7 @@ after
 		"dry_run": true,
 	})
 
-	result, err := tool.Execute(context.Background(), input)
+	result, err := tool.Execute(testCtx(), input)
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
 	}
@@ -663,7 +662,7 @@ func TestConflictResolverTool_MissingPath(t *testing.T) {
 	tool := ConflictResolverTool{}
 	input, _ := json.Marshal(map[string]interface{}{})
 
-	_, err := tool.Execute(context.Background(), input)
+	_, err := tool.Execute(testCtx(), input)
 	if err == nil {
 		t.Error("expected error for missing path")
 	}
@@ -675,7 +674,7 @@ func TestConflictResolverTool_NonexistentFile(t *testing.T) {
 		"path": "/nonexistent/path/file.txt",
 	})
 
-	_, err := tool.Execute(context.Background(), input)
+	_, err := tool.Execute(testCtx(), input)
 	if err == nil {
 		t.Error("expected error for nonexistent file")
 	}

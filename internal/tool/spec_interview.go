@@ -143,7 +143,7 @@ func (SpecInterviewTool) Execute(ctx context.Context, input json.RawMessage) (st
 		if !reSpecSlug.MatchString(slug) {
 			return "", fmt.Errorf("invalid active spec slug")
 		}
-		cwd, err := os.Getwd()
+		cwd, err := workspaceDir(ctx)
 		if err != nil {
 			return "", err
 		}

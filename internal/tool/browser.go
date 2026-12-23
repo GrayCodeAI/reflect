@@ -254,12 +254,11 @@ func (BrowserTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 		out = truncateChars(text, maxChars)
 
 	case "screenshot":
-		dest := p.Path
-		if dest == "" {
-			dest = filepath.Join(os.TempDir(), fmt.Sprintf("reflect-browser-%d.png", time.Now().UnixNano()))
-		}
-		if err := validatePathAllowed(ctx, dest); err != nil {
-			return "", err
+		dest := filepath.Join(os.TempDir(), fmt.Sprintf("reflect-browser-%d.png", time.Now().UnixNano()))
+		if p.Path != "" {
+			if dest, err = workspacePath(ctx, p.Path); err != nil {
+				return "", err
+			}
 		}
 		buf, err := captureFullScreenshotCtx(ctx, p.URL, p.Selector, wait, 0, 0)
 		if err != nil {

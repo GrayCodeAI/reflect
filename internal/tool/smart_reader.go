@@ -804,11 +804,8 @@ func (t *SmartReaderTool) Execute(ctx context.Context, input json.RawMessage) (s
 	if p.Path == "" {
 		return "", fmt.Errorf("path is required")
 	}
-	if err := validatePathAllowed(ctx, p.Path); err != nil {
+	if p.Path, err = filePath(ctx, p.Path); err != nil {
 		return "", err
-	}
-	if reason := IsSensitivePath(p.Path); reason != "" {
-		return "", fmt.Errorf("blocked: %s", reason)
 	}
 
 	// The harness may construct SmartReaderTool as a bare struct literal
@@ -818,11 +815,6 @@ func (t *SmartReaderTool) Execute(ctx context.Context, input json.RawMessage) (s
 	if baseReader == nil {
 		baseReader = NewSmartReader(defaultMaxTokens)
 	}
-	// Hierarchy trigger path: workspace-resolved, matching how the seam
-	// resolves relative paths, even though the reader below opens p.Path
-	// as given.
-	accessed := resolveToolPath(ctx, p.Path)
-
 	// Range read takes priority.
 	if p.StartLine > 0 {
 		result, err := baseReader.ReadRange(p.Path, p.StartLine, p.EndLine)
@@ -834,10 +826,10 @@ func (t *SmartReaderTool) Execute(ctx context.Context, input json.RawMessage) (s
 		// but ReadRange does not reject binary content the way ReadFile
 		// does, so gate on the bounded probe. Error returns above leave
 		// claims unconsumed.
-		if pathLooksBinary(accessed) {
+		if pathLooksBinary(p.Path) {
 			return out, nil
 		}
-		return appendHierarchyInstructions(ctx, accessed, out), nil
+		return appendHierarchyInstructions(ctx, p.Path, out), nil
 	}
 
 	// Apply strategy override if specified.
@@ -862,8 +854,8 @@ func (t *SmartReaderTool) Execute(ctx context.Context, input json.RawMessage) (s
 	// Hierarchy trigger: successful reads only. ReadFile already rejects
 	// binary files with an error (claim unconsumed, above), and the probe
 	// keeps the rule uniform with the range path.
-	if pathLooksBinary(accessed) {
+	if pathLooksBinary(p.Path) {
 		return out, nil
 	}
-	return appendHierarchyInstructions(ctx, accessed, out), nil
+	return appendHierarchyInstructions(ctx, p.Path, out), nil
 }

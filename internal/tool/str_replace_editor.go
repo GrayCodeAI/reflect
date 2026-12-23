@@ -106,12 +106,13 @@ func (StrReplaceEditorTool) Execute(ctx context.Context, input json.RawMessage) 
 	if rawPath == "" {
 		return "", fmt.Errorf("path is required")
 	}
-	path := resolveToolPath(ctx, rawPath)
-	if err := validatePathAllowed(ctx, path); err != nil {
-		return "", err
+	check := editPath
+	if p.Command == "view" {
+		check = filePath
 	}
-	if reason := IsSensitivePath(path); reason != "" {
-		return "", fmt.Errorf("blocked: %s", reason)
+	path, err := check(ctx, rawPath)
+	if err != nil {
+		return "", err
 	}
 	if rdir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
 		path = filepath.Join(rdir, filepath.Base(path))

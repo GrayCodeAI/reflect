@@ -150,14 +150,12 @@ func (GenerateMediaTool) Execute(ctx context.Context, input json.RawMessage) (st
 	if source != "" {
 		// Resolve a local source path to an absolute path (URLs pass through).
 		if !strings.Contains(source, "://") {
-			if err := validatePathAllowed(ctx, source); err != nil {
+			if source, err = workspacePath(ctx, source); err != nil {
 				return "", err
 			}
-			abs, err := filepath.Abs(source)
-			if err != nil {
+			if source, err = filepath.Abs(source); err != nil {
 				return "", fmt.Errorf("resolve source: %w", err)
 			}
-			source = abs
 		}
 	}
 
@@ -175,9 +173,11 @@ func (GenerateMediaTool) Execute(ctx context.Context, input json.RawMessage) (st
 		return "", fmt.Errorf("media engine returned no assets")
 	}
 
-	dest := p.OutputPath
-	if dest == "" {
-		dest = DefaultMediaDir()
+	dest := DefaultMediaDir()
+	if p.OutputPath != "" {
+		if dest, err = workspacePath(ctx, p.OutputPath); err != nil {
+			return "", err
+		}
 	}
 	if err := os.MkdirAll(dest, 0o750); err != nil {
 		return "", fmt.Errorf("create media dir: %w", err)

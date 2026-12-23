@@ -1,13 +1,15 @@
 package tool
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/GrayCodeAI/reflect/internal/gitcmd"
 )
 
 // EnterWorktreeTool switches to a git worktree.
@@ -54,45 +56,79 @@ func (EnterWorktreeTool) Execute(ctx context.Context, input json.RawMessage) (st
 		return "", fmt.Errorf("path is required")
 	}
 
-	// Validate path against traversal
-	if !isValidWorktreePath(p.Path) {
-		return "", fmt.Errorf("invalid worktree path: %s", p.Path)
+	from, err := workspaceDir(ctx)
+	if err != nil {
+		return "", err
+	}
+	path, err := filepath.Abs(resolveToolPath(ctx, p.Path))
+	if err != nil {
+		return "", err
 	}
 
-	// If path doesn't exist, create a worktree
-	if _, err := os.Stat(p.Path); os.IsNotExist(err) {
-		branch := p.Branch
-		if branch == "" {
-			branch = filepath.Base(p.Path)
-		}
-		out, err := exec.CommandContext(ctx, "git", "worktree", "add", p.Path, "-b", branch).CombinedOutput() // #nosec G204 -- git subcommand invocation with fixed subcommand and internally-derived args
-		if err != nil {
-			return "", fmt.Errorf("failed to create worktree: %s", string(out))
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		branch := cmp.Or(p.Branch, filepath.Base(path))
+		if out, err := gitIn(ctx, from, "worktree", "add", path, "-b", branch); err != nil {
+			return "", fmt.Errorf("failed to create worktree: %s", out)
 		}
 		// Symlink shared directories to avoid disk bloat
-		_ = symlinkSharedDirs(p.Path)
-	} else {
-		// Validate it's a git worktree
-		out, err := exec.CommandContext(ctx, "git", "-C", p.Path, "rev-parse", "--git-dir").CombinedOutput() // #nosec G204 -- git subcommand invocation with fixed subcommand and internally-derived args
-		if err != nil {
-			return "", fmt.Errorf("not a valid git repository: %s", string(out))
-		}
-		gitDirPath := strings.TrimSpace(string(out))
-		if gitDirPath == ".git" {
-			return "", fmt.Errorf("%s appears to be the main repository, not a worktree", p.Path)
-		}
+		symlinkSharedDirs(ctx, from, path)
+	} else if err := isWorktreeOf(ctx, from, path); err != nil {
+		return "", err
 	}
 
-	// Change to the worktree directory
-	if err := os.Chdir(p.Path); err != nil {
+	if err := changeWorkspace(ctx, path); err != nil {
 		return "", fmt.Errorf("failed to change to worktree: %w", err)
 	}
+	branch, _ := gitIn(ctx, path, "rev-parse", "--abbrev-ref", "HEAD")
+	return fmt.Sprintf("Switched to worktree: %s (branch: %s)", path, branch), nil
+}
 
-	// Get branch name for display
-	branchOut, _ := exec.CommandContext(ctx, "git", "-C", p.Path, "rev-parse", "--abbrev-ref", "HEAD").CombinedOutput() // #nosec G204 -- git subcommand invocation with fixed subcommand and internally-derived args
-	branch := strings.TrimSpace(string(branchOut))
+// gitIn runs git in dir and returns what it prints.
+func gitIn(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := gitcmd.Command(ctx, args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
 
-	return fmt.Sprintf("Switched to worktree: %s (branch: %s)", p.Path, branch), nil
+// isWorktreeOf returns an error unless path is a worktree of the repository
+// that from belongs to, besides its main one. The session may change files in
+// the folder it is in, so another repository would be a way around the limits.
+func isWorktreeOf(ctx context.Context, from, path string) error {
+	dirs := func(dir string) (own, common string, err error) {
+		out, err := gitIn(ctx, dir, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+		own, common, _ = strings.Cut(out, "\n")
+		if err != nil {
+			err = fmt.Errorf("not a valid git repository: %s: %s", dir, out)
+		}
+		return own, common, err
+	}
+	_, repo, err := dirs(from)
+	if err != nil {
+		return err
+	}
+	own, common, err := dirs(path)
+	switch {
+	case err != nil:
+		return err
+	case common != repo:
+		return fmt.Errorf("%s belongs to another repository", path)
+	case own == common:
+		return fmt.Errorf("%s appears to be the main repository, not a worktree", path)
+	}
+	return nil
+}
+
+// changeWorkspace makes dir the folder that the session works in.
+func changeWorkspace(ctx context.Context, dir string) error {
+	if tc := GetToolContext(ctx); tc != nil && tc.WorkingDir != "" {
+		if tc.SetWorkingDir == nil {
+			return fmt.Errorf("this session can't change its folder")
+		}
+		tc.SetWorkingDir(dir)
+		return nil
+	}
+	return os.Chdir(dir)
 }
 
 // ExitWorktreeTool returns to the main repository from a worktree.
@@ -133,90 +169,53 @@ func (ExitWorktreeTool) Execute(ctx context.Context, input json.RawMessage) (str
 		return "", err
 	}
 
-	// Find the main repository
-	out, err := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel").CombinedOutput()
+	from, err := workspaceDir(ctx)
 	if err != nil {
-		return "", fmt.Errorf("not in a git repository: %s", string(out))
+		return "", err
 	}
-	currentTop := strings.TrimSpace(string(out))
-
-	// Get the main worktree
-	out, err = exec.CommandContext(ctx, "git", "worktree", "list", "--porcelain").CombinedOutput()
+	current, err := gitIn(ctx, from, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", fmt.Errorf("failed to list worktrees: %s", string(out))
+		return "", fmt.Errorf("not in a git repository: %s", current)
 	}
-
-	// Find the main worktree (first one)
-	lines := strings.Split(string(out), "\n")
-	var mainWorktree string
-	var currentWorktree string
-	for _, line := range lines {
-		if strings.HasPrefix(line, "worktree ") {
-			path := strings.TrimPrefix(line, "worktree ")
-			if mainWorktree == "" {
-				mainWorktree = path
-			}
-			if path == currentTop {
-				currentWorktree = path
-			}
-		}
+	list, err := gitIn(ctx, from, "worktree", "list", "--porcelain")
+	if err != nil {
+		return "", fmt.Errorf("failed to list worktrees: %s", list)
 	}
-
-	if mainWorktree == "" {
+	// The first one is the main one.
+	first, _, _ := strings.Cut(list, "\n")
+	main, ok := strings.CutPrefix(first, "worktree ")
+	if !ok {
 		return "", fmt.Errorf("could not find main worktree")
 	}
-
-	if currentWorktree == mainWorktree {
-		return "Already in main repository: " + mainWorktree, nil
+	if current == main {
+		return "Already in main repository: " + main, nil
 	}
 
-	// Optionally cleanup
-	var cleanupMsg string
-	if p.Cleanup {
-		out, err := exec.CommandContext(ctx, "git", "worktree", "remove", currentWorktree).CombinedOutput() // #nosec G204 -- git subcommand invocation with fixed subcommand and internally-derived args
-		if err != nil {
-			cleanupMsg = fmt.Sprintf("\nWarning: failed to remove worktree: %s", string(out))
-		} else {
-			cleanupMsg = "\nWorktree removed: " + currentWorktree
-		}
-	}
-
-	if err := os.Chdir(mainWorktree); err != nil {
+	if err := changeWorkspace(ctx, main); err != nil {
 		return "", fmt.Errorf("failed to change to main repository: %w", err)
 	}
-
-	return fmt.Sprintf("Returned to main repository: %s%s", mainWorktree, cleanupMsg), nil
-}
-
-// isValidWorktreePath checks that the path doesn't contain traversal sequences.
-func isValidWorktreePath(path string) bool {
-	clean := filepath.Clean(path)
-	return !strings.Contains(clean, "..") && !strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "/")
+	message := "Returned to main repository: " + main
+	if p.Cleanup {
+		if out, err := gitIn(ctx, main, "worktree", "remove", current); err != nil {
+			message += "\nWarning: failed to remove worktree: " + out
+		} else {
+			message += "\nWorktree removed: " + current
+		}
+	}
+	return message, nil
 }
 
 // symlinkSharedDirs creates symlinks for common directories to avoid disk bloat
 // when multiple worktrees are created.
-func symlinkSharedDirs(worktreePath string) error {
-	sharedDirs := []string{"node_modules", ".cache", ".next", "dist", "build"}
-	for _, dir := range sharedDirs {
-		src := filepath.Join(worktreePath, dir)
-		// Only symlink if the directory doesn't exist yet
-		if _, err := os.Stat(src); err == nil {
-			continue
-		}
-		// Check if main repo has this directory
-		mainRepo, err := exec.CommandContext(context.Background(), "git", "rev-parse", "--show-toplevel").CombinedOutput()
-		if err != nil {
-			continue
-		}
-		mainDir := filepath.Join(strings.TrimSpace(string(mainRepo)), dir)
-		if _, err := os.Stat(mainDir); err != nil {
-			continue
-		}
-		// Create symlink
-		if err := os.Symlink(mainDir, src); err != nil {
-			continue
+func symlinkSharedDirs(ctx context.Context, from, worktree string) {
+	repo, err := gitIn(ctx, from, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return
+	}
+	for _, dir := range []string{"node_modules", ".cache", ".next", "dist", "build"} {
+		if _, err := os.Stat(filepath.Join(repo, dir)); err == nil {
+			// It fails if the worktree has the folder already.
+			_ = os.Symlink(filepath.Join(repo, dir), filepath.Join(worktree, dir))
 		}
 	}
-	return nil
 }

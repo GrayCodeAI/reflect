@@ -69,7 +69,7 @@ func (SpecVersionTool) Execute(ctx context.Context, input json.RawMessage) (stri
 		return "", err
 	}
 
-	cwd, err := os.Getwd()
+	cwd, err := workspaceDir(ctx)
 	if err != nil {
 		return "", err
 	}

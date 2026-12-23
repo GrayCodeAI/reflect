@@ -58,6 +58,9 @@ func (DiagnosticsTool) Execute(ctx context.Context, input json.RawMessage) (stri
 	if args.Path == "" {
 		return "", fmt.Errorf("path is required")
 	}
+	if args.Path, err = workspacePath(ctx, args.Path); err != nil {
+		return "", err
+	}
 	if args.Scope == "" {
 		args.Scope = "file"
 	}

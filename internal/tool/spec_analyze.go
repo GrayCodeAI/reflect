@@ -53,7 +53,7 @@ func (AnalyzeTool) Execute(ctx context.Context, _ json.RawMessage) (string, erro
 		return "No spec artifacts found. Use Specify, Plan, and Tasks first.", nil
 	}
 
-	report := analyzeCrossArtifact(specContent, planContent, tasksContent)
+	report := analyzeCrossArtifact(ctx, specContent, planContent, tasksContent)
 	return formatAnalysisReport(report), nil
 }
 
@@ -79,7 +79,7 @@ type analysisCoverage struct {
 	UntrackedDecisions int `json:"untracked_decisions"`   // plan decisions with no task
 }
 
-func analyzeCrossArtifact(spec, plan, tasks string) analysisReport {
+func analyzeCrossArtifact(ctx context.Context, spec, plan, tasks string) analysisReport {
 	report := analysisReport{QualityScore: 100}
 
 	// Extract requirements from spec
@@ -122,7 +122,7 @@ func analyzeCrossArtifact(spec, plan, tasks string) analysisReport {
 
 	// Orphan REQ detection (code cites REQ not in spec = hallucination)
 	if spec != "" {
-		checkOrphanReqs(spec, &report)
+		checkOrphanReqs(ctx, spec, &report)
 	}
 
 	// Missing artifacts
@@ -365,8 +365,8 @@ func readFileStr(path string) string {
 	return string(data)
 }
 
-func checkOrphanReqs(specContent string, report *analysisReport) {
-	cwd, err := os.Getwd()
+func checkOrphanReqs(ctx context.Context, specContent string, report *analysisReport) {
+	cwd, err := workspaceDir(ctx)
 	if err != nil {
 		return
 	}

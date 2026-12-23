@@ -73,7 +73,7 @@ func (SpecTraceTool) Execute(ctx context.Context, input json.RawMessage) (string
 		p.Action = "matrix"
 	}
 	if p.ScanDir == "" {
-		p.ScanDir, _ = os.Getwd()
+		p.ScanDir, _ = workspaceDir(ctx)
 	}
 
 	dir, err := specDir(ctx)

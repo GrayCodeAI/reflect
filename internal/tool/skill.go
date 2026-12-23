@@ -59,7 +59,10 @@ func (SkillTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 		}
 	}
 
-	cwd, _ := os.Getwd()
+	cwd, err := workspaceDir(ctx)
+	if err != nil {
+		return "", err
+	}
 	if p.Skill == "" {
 		allSkills, err := plugin.DefaultRegistry.List(ctx, cwd)
 		if err != nil {

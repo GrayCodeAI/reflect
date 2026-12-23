@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/GrayCodeAI/reflect/internal/mockup"
@@ -65,7 +64,7 @@ func (SpecRestartTool) Execute(ctx context.Context, input json.RawMessage) (stri
 	if slug == "" {
 		return "", fmt.Errorf("no active spec to restart")
 	}
-	cwd, err := os.Getwd()
+	cwd, err := workspaceDir(ctx)
 	if err != nil {
 		return "", err
 	}

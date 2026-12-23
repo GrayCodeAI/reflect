@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/GrayCodeAI/reflect/internal/sessionquery"
@@ -77,7 +76,10 @@ func (t SessionQueryTool) Execute(ctx context.Context, input json.RawMessage) (s
 		}
 	}
 
-	cwd, _ := os.Getwd()
+	cwd, err := workspaceDir(ctx)
+	if err != nil {
+		return "", err
+	}
 	callerWs := cwd
 	if p.Workspace != "" {
 		callerWs = p.Workspace

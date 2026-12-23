@@ -46,7 +46,7 @@ func TestDiagnosticsToolMissingPath(t *testing.T) {
 func TestDiagnosticsToolUnsupportedExt(t *testing.T) {
 	d := DiagnosticsTool{}
 	input, _ := json.Marshal(map[string]string{"path": "/tmp/test.xyz"})
-	_, err := d.Execute(context.Background(), input)
+	_, err := d.Execute(testCtx(), input)
 	if err == nil {
 		t.Fatal("expected error for unsupported extension")
 	}

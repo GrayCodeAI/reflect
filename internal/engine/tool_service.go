@@ -1034,6 +1034,7 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		BackgroundManager:   s.EnsureBackgroundManager(),
 		ReadOnlyBash:        s.ReadOnlyBash(),
 		WorkingDir:          s.WorkingDir(),
+		SetWorkingDir:       s.SetWorkingDir,
 		AvailableTools:      available,
 		Registry:            s.registry,
 		AutoCommit:          s.AutoCommit(),

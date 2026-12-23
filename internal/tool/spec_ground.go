@@ -59,7 +59,7 @@ func (SpecGroundTool) Execute(ctx context.Context, input json.RawMessage) (strin
 		return "", err
 	}
 
-	cwd, err := os.Getwd()
+	cwd, err := workspaceDir(ctx)
 	if err != nil {
 		return "", err
 	}

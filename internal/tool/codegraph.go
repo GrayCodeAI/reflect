@@ -70,11 +70,8 @@ func (CodeGraphTool) Execute(ctx context.Context, input json.RawMessage) (string
 		return "", err
 	}
 
-	root := p.Root
-	if root == "" {
-		root = "."
-	}
-	if err := validatePathAllowed(ctx, root); err != nil {
+	root, err := workspacePath(ctx, p.Root)
+	if err != nil {
 		return "", err
 	}
 	if p.MaxDepth <= 0 {
@@ -131,7 +128,7 @@ func (CodeGraphTool) Execute(ctx context.Context, input json.RawMessage) (string
 	case "coupling":
 		return couplingCodeGraph(cg, p.MaxNodes)
 	case "cross_repo":
-		return crossRepoCodeGraph(p.Query, p.MaxNodes)
+		return crossRepoCodeGraph(ctx, p.Query, p.MaxNodes)
 	case "semantic_search":
 		return semanticSearchCodeGraph(cg, p.Query, p.MaxNodes)
 	case "hybrid_search":
@@ -666,13 +663,16 @@ func couplingCodeGraph(cg *codegraph.CodeGraph, topN int) (string, error) {
 	return msg, nil
 }
 
-func crossRepoCodeGraph(query string, maxNodes int) (string, error) {
+func crossRepoCodeGraph(ctx context.Context, query string, maxNodes int) (string, error) {
 	if query == "" {
 		return "", fmt.Errorf("query is required for cross_repo")
 	}
 
 	// Auto-discover repos with .codegraph/
-	cwd, _ := os.Getwd()
+	cwd, err := workspaceDir(ctx)
+	if err != nil {
+		return "", err
+	}
 	parentDir := filepath.Dir(cwd)
 	var repos []string
 

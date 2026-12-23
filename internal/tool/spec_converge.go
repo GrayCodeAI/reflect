@@ -63,7 +63,7 @@ func (ConvergeTool) Execute(ctx context.Context, input json.RawMessage) (string,
 	}
 
 	// Use the existing convergence assessment from spec engine
-	report := assessConvergence(slug)
+	report := assessConvergence(ctx, slug)
 
 	var b strings.Builder
 	if report.Converged {
@@ -90,7 +90,7 @@ func (ConvergeTool) Execute(ctx context.Context, input json.RawMessage) (string,
 		b.WriteString(report.Summary)
 
 		if p.AppendTasks {
-			tasksPath, err := appendConvergenceTasks(slug, report)
+			tasksPath, err := appendConvergenceTasks(ctx, slug, report)
 			if err != nil {
 				b.WriteString(fmt.Sprintf("\n\nFailed to append tasks: %v", err))
 			} else {
@@ -115,8 +115,8 @@ type convergenceResult struct {
 	Summary   string
 }
 
-func assessConvergence(slug string) convergenceResult {
-	dir, err := specsDir()
+func assessConvergence(ctx context.Context, slug string) convergenceResult {
+	dir, err := specsDir(ctx)
 	if err != nil {
 		return convergenceResult{
 			Summary: fmt.Sprintf("cannot access specs: %v", err),
@@ -187,7 +187,7 @@ func assessConvergence(slug string) convergenceResult {
 
 	// Check REQ coverage: orphan REQs in code, missing REQ citations
 	if specContent != "" {
-		cwd, _ := os.Getwd()
+		cwd, _ := workspaceDir(ctx)
 		codeFiles := spec.ScanCodeForReqIDs(cwd)
 		var allCodeIDs []string
 		for _, ids := range codeFiles {
@@ -224,12 +224,12 @@ func assessConvergence(slug string) convergenceResult {
 	return result
 }
 
-func appendConvergenceTasks(slug string, report convergenceResult) (string, error) {
+func appendConvergenceTasks(ctx context.Context, slug string, report convergenceResult) (string, error) {
 	if report.Converged {
 		return "", nil
 	}
 
-	dir, err := specsDir()
+	dir, err := specsDir(ctx)
 	if err != nil {
 		return "", err
 	}

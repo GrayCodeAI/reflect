@@ -57,11 +57,8 @@ func (ImpactTool) Execute(ctx context.Context, input json.RawMessage) (string, e
 		return "", err
 	}
 
-	root := p.Root
-	if root == "" {
-		root = "."
-	}
-	if err := validatePathAllowed(ctx, root); err != nil {
+	root, err := workspacePath(ctx, p.Root)
+	if err != nil {
 		return "", err
 	}
 	if p.Depth <= 0 {

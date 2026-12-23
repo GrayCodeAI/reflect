@@ -68,15 +68,8 @@ func (MultiEditTool) Execute(ctx context.Context, input json.RawMessage) (string
 	if len(p.Edits) == 0 {
 		return "", fmt.Errorf("at least one edit is required")
 	}
-	p.FilePath = resolveToolPath(ctx, p.FilePath)
-	if err := validatePathAllowed(ctx, p.FilePath); err != nil {
+	if p.FilePath, err = editPath(ctx, p.FilePath); err != nil {
 		return "", err
-	}
-	if reason := IsSensitivePath(p.FilePath); reason != "" {
-		return "", fmt.Errorf("blocked: %s", reason)
-	}
-	if tc := GetToolContext(ctx); tc != nil && tc.Protected != nil && tc.Protected.IsProtected(p.FilePath) {
-		return "", fmt.Errorf("path %s is protected (read-only)", p.FilePath)
 	}
 
 	data, err := readGuardedFile(ctx, p.FilePath)
