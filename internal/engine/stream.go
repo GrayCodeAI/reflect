@@ -262,6 +262,26 @@ func (s *Session) Stream(ctx context.Context) (<-chan StreamEvent, error) {
 	return ch, nil
 }
 
+// answerMessage is an answer of the model for the transcript. Neither its text
+// nor its thinking is empty: some APIs refuse that.
+func answerMessage(text, thinking string, calls []types.ToolCall) types.RelayMessage {
+	if text == "" {
+		text = " "
+	}
+	if strings.TrimSpace(thinking) == "" {
+		thinking = " "
+	}
+	return types.RelayMessage{Role: "assistant", Content: text, Thinking: thinking, ToolUse: calls}
+}
+
+// beforeInlineCalls cuts text where the model starts to write tool calls into it.
+func beforeInlineCalls(text string) string {
+	for _, mark := range []string{"<|tool_calls_section_begin|>", "<tool_call>"} {
+		text, _, _ = strings.Cut(text, mark)
+	}
+	return text
+}
+
 func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowTools bool) {
 	// emit sends an event to the consumer, but abandons the send (instead of
 	// blocking forever) if the context is already done — e.g. the consumer
@@ -725,6 +745,13 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		var stopReason string
 		var lastUsage *types.RelayUsage
 		var usageLedger streamUsageLedger
+		// keepText saves an answer that ends unfinished. The user has read it, so
+		// the model and a resumed session have to know it too.
+		keepText := func() {
+			if text := beforeInlineCalls(textContent.String()); strings.TrimSpace(text) != "" {
+				s.Persistence().AppendAssistantJournaled(answerMessage(text, thinkingContent.String(), nil))
+			}
+		}
 		resolvedProvider := strings.TrimSpace(s.ChatLLM().Provider())
 		resolvedModel := strings.TrimSpace(activeModel)
 
@@ -747,6 +774,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 				case <-ctx.Done():
 					result.Close()
 					interrupted = true
+					keepText()
 					return
 				case ev, ok := <-result.Events:
 					if !ok {
@@ -809,6 +837,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 						}
 						emit(StreamEvent{Type: "error", Content: ev.Error})
 						result.Close()
+						keepText()
 						return
 					case "done":
 						if ev.StopReason != "" {
@@ -875,6 +904,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 				retryTimer.Stop()
 				emit(StreamEvent{Type: "error", Content: "stream retry cancelled: " + ctx.Err().Error()})
 				result.Close()
+				keepText()
 				return
 			}
 
@@ -907,6 +937,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		}
 		if streamErr != nil {
 			emit(StreamEvent{Type: "error", Content: formatStreamErrorChain(streamErr)})
+			keepText()
 			return
 		}
 
@@ -951,6 +982,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		// checkGuardConditions) enforces the same budget as this explicit check.
 		limits.SetCostUSD(s.CostValue().TotalUSD())
 		if limits.MaxBudgetUSD() > 0 && s.CostValue().TotalUSD() >= limits.MaxBudgetUSD() {
+			keepText()
 			emit(StreamEvent{Type: "content", Content: fmt.Sprintf("\n\nBudget limit reached ($%.2f spent of $%.2f).", s.CostValue().TotalUSD(), limits.MaxBudgetUSD())})
 			emit(StreamEvent{Type: "done", StopReason: StopUsageLimit})
 			return
@@ -963,6 +995,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		// hard UsageLimits are configured.
 		if ub := s.usageBudgetIfSet(); ub != nil {
 			if err := ub.RecordRequest(usageTotalTokens(lastUsage), s.CostValue().TotalUSD(), textContent.String()); err != nil {
+				keepText()
 				s.emitUsageLimitExceeded(ch, err)
 				return
 			}
@@ -971,7 +1004,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		// Check for inline tool calls in text (some providers embed tool calls in
 		// text): Moonshot/kimi <|tool_calls_section_begin|> or Hermes/Nous
 		// <tool_call> (Qwen and most OpenAI-compatible local models).
-		if len(toolCalls) == 0 && (strings.Contains(textContent.String(), "<|tool_calls_section_begin|>") || strings.Contains(textContent.String(), "<tool_call>")) {
+		if len(toolCalls) == 0 && beforeInlineCalls(textContent.String()) != textContent.String() {
 			cleanText, engineCalls := gateway.ParseInlineToolCalls(textContent.String())
 			inlineCalls := engineCalls
 			if len(inlineCalls) > 0 {
@@ -1043,11 +1076,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		// change behavior while they migrate to the facade.
 		if allowTools && !managesResilience && finalStopReason(stopReason) == StopMaxTokens && len(toolCalls) == 0 && recoveryCount < maxRecoveryRetries {
 			recoveryCount++
-			assistantThinking := thinkingContent.String()
-			if strings.TrimSpace(assistantThinking) == "" {
-				assistantThinking = " "
-			}
-			s.Persistence().AppendAssistantJournaled(types.RelayMessage{Role: "assistant", Content: textContent.String(), Thinking: assistantThinking})
+			s.Persistence().AppendAssistantJournaled(answerMessage(textContent.String(), thinkingContent.String(), nil))
 			s.Persistence().AppendUserJournaled(types.RelayMessage{Role: "user", Content: "Continue from where you left off."})
 			continue
 		}
@@ -1079,15 +1108,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			case verifyloop.OutcomeFixNeeded:
 				feedback := verifyCycle.Feedback(round)
 				emit(StreamEvent{Type: "tool_result", ToolName: "AutoVerify", ToolID: verifyID, ToolState: ToolStateFailed, Content: feedback})
-				assistThinking := thinkingContent.String()
-				if strings.TrimSpace(assistThinking) == "" {
-					assistThinking = " "
-				}
-				assistContent := textContent.String()
-				if assistContent == "" {
-					assistContent = " "
-				}
-				s.Persistence().AppendAssistantJournaled(types.RelayMessage{Role: "assistant", Content: assistContent, Thinking: assistThinking})
+				s.Persistence().AppendAssistantJournaled(answerMessage(textContent.String(), thinkingContent.String(), nil))
 				s.Persistence().AppendUserJournaled(types.RelayMessage{Role: "user", Content: feedback})
 				continue
 			case verifyloop.OutcomePassed:
@@ -1120,11 +1141,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 				}
 			}
 			if textContent.Len() > 0 {
-				assistantThinking := thinkingContent.String()
-				if strings.TrimSpace(assistantThinking) == "" {
-					assistantThinking = " "
-				}
-				s.Persistence().AppendAssistantJournaled(types.RelayMessage{Role: "assistant", Content: textContent.String(), Thinking: assistantThinking})
+				s.Persistence().AppendAssistantJournaled(answerMessage(textContent.String(), thinkingContent.String(), nil))
 				// Auto-remember corrections and learnings. Best-effort
 				// fire-and-forget, bounded so a hung backend cannot leak.
 				if s.MemorySvc().Memory() != nil && shouldRemember(textContent.String()) {
@@ -1239,20 +1256,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			wrote = true
 			s.Tools().snapshotBeforeWrite(ctx, strings.Join(writeNames, ", "))
 		}
-		assistContent := textContent.String()
-		if assistContent == "" && len(toolCalls) > 0 {
-			assistContent = " " // non-empty to satisfy APIs that reject empty content
-		}
-		assistantThinking := thinkingContent.String()
-		if strings.TrimSpace(assistantThinking) == "" {
-			assistantThinking = " "
-		}
-		call := types.RelayMessage{
-			Role:     "assistant",
-			Content:  assistContent,
-			Thinking: assistantThinking,
-			ToolUse:  toolCalls,
-		}
+		call := answerMessage(textContent.String(), thinkingContent.String(), toolCalls)
 		// If the process dies while a tool runs, the call must not be unknown.
 		s.Persistence().logUnsaved(call)
 		results := s.Tools().ExecuteAll(tool.WithRunContext(ctx, background), toolCalls, ch, turnCount, textContent.String())

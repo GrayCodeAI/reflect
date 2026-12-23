@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,8 +16,9 @@ import (
 // turnsClient answers each model call with the next scripted turn, then
 // repeats the last.
 type turnsClient struct {
-	turns [][]types.RelayStreamEvent
-	calls int
+	turns  [][]types.RelayStreamEvent
+	calls  int
+	before func() // called before each answer
 }
 
 func (c *turnsClient) Chat(context.Context, []types.RelayMessage, types.ChatOptions) (*types.RelayResponse, error) {
@@ -26,6 +28,9 @@ func (c *turnsClient) Chat(context.Context, []types.RelayMessage, types.ChatOpti
 func (c *turnsClient) StreamChatContinue(context.Context, []types.RelayMessage, types.ChatOptions, types.ContinuationConfig) (*types.StreamResult, error) {
 	turn := c.turns[min(c.calls, len(c.turns)-1)]
 	c.calls++
+	if c.before != nil {
+		c.before()
+	}
 	ch := make(chan types.RelayStreamEvent, len(turn))
 	for _, ev := range turn {
 		ch <- ev
@@ -119,6 +124,7 @@ func TestStreamReportsWhyTheTurnEnded(t *testing.T) {
 type stalledClient struct {
 	turnsClient
 	starts bool
+	says   string
 }
 
 func (c *stalledClient) StreamChatContinue(ctx context.Context, _ []types.RelayMessage, _ types.ChatOptions, _ types.ContinuationConfig) (*types.StreamResult, error) {
@@ -127,7 +133,7 @@ func (c *stalledClient) StreamChatContinue(ctx context.Context, _ []types.RelayM
 		return nil, ctx.Err()
 	}
 	ch := make(chan types.RelayStreamEvent, 1)
-	ch <- types.RelayStreamEvent{Type: "content", Content: "half an ans"}
+	ch <- types.RelayStreamEvent{Type: "content", Content: cmp.Or(c.says, "half an ans")}
 	return &types.StreamResult{Events: ch}, nil
 }
 
@@ -153,6 +159,64 @@ func TestStreamReportsAnInterruptedTurn(t *testing.T) {
 				t.Fatalf("answer started = %v: the turn ended with %+v, want done for the reason %q", starts, last, StopTimeout)
 			}
 		}
+	}
+}
+
+// The user has read what the model said before its answer broke off. The model
+// and a resumed session have to know it too.
+func TestAnUnfinishedAnswerStaysInTheConversation(t *testing.T) {
+	const half = "The bug is in discount.go, line 12."
+	stream := func(events ...types.RelayStreamEvent) *turnsClient {
+		return &turnsClient{turns: [][]types.RelayStreamEvent{events}}
+	}
+	text := types.RelayStreamEvent{Type: "content", Content: half}
+	done := types.RelayStreamEvent{Type: "done", StopReason: "end_turn", Usage: &types.RelayUsage{PromptTokens: 120, CompletionTokens: 80}}
+	costly := stream(text, done)
+	for _, tc := range []struct {
+		name   string
+		client ChatClient
+		setup  func(*Session)
+	}{
+		{"interrupted", &stalledClient{starts: true, says: half}, nil},
+		{"the provider failed", stream(text, types.RelayStreamEvent{Type: "error", Error: "invalid request"}), nil},
+		{"broke off in a tool call", stream(text, types.RelayStreamEvent{Type: "content", Content: "<tool_call>{"}, types.RelayStreamEvent{Type: "error", Error: "invalid request"}), nil},
+		{"the budget is spent", costly, func(s *Session) {
+			s.LifecycleSvc().Limits().SetMaxBudgetUSD(1)
+			costly.before = func() { s.RestoreSpendUSD(2) }
+		}},
+		{"the token limit is reached", stream(text, done), func(s *Session) {
+			if err := s.SetUsageLimits(UsageLimits{TokenBudget: 150}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewSession("", "mock-model", "test", tool.NewRegistry(noopTool{}))
+			s.SetTestClient(tc.client)
+			if tc.setup != nil {
+				tc.setup(s)
+			}
+			s.AddUser("please refactor the parser module")
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer cancel()
+			ch, err := s.Stream(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var shown string
+			for ev := range ch {
+				if ev.Type == "content" {
+					shown += ev.Content
+				}
+			}
+			if !strings.Contains(shown, half) {
+				t.Fatalf("shown: %q", shown)
+			}
+			kept := s.Persistence().Messages()
+			if last := kept[len(kept)-1]; last.Role != "assistant" || last.Content != half {
+				t.Fatalf("the conversation ends with %+v", last)
+			}
+		})
 	}
 }
 

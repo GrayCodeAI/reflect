@@ -1185,22 +1185,21 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 	if result.isErr {
 		result.state = ToolStateFailed
 		result.reason = ToolReasonExecutionError
-		if timedOut {
-			result.state = ToolStateTimedOut
-			result.reason = ToolReasonTimeout
-		} else if errors.Is(execErr, context.Canceled) {
-			result.state = ToolStateCancelled
-			result.reason = ToolReasonCancelled
-		}
 		// Preserve any partial output the tool produced before failing so the
 		// LLM can see what happened, then append the error. A deadline that
 		// won surfaces the structured TOOL_TIMEOUT vocabulary so the model sees
 		// how long it waited instead of a raw "context deadline exceeded".
+		reason := execErr.Error()
 		if timedOut {
-			result.output = output + "\n\nError: tool call timed out after " + timeout.String() + " (code TOOL_TIMEOUT)"
-		} else {
-			result.output = output + "\n\nError: " + execErr.Error()
+			result.state = ToolStateTimedOut
+			result.reason = ToolReasonTimeout
+			reason = "tool call timed out after " + timeout.String() + " (code TOOL_TIMEOUT)"
+		} else if errors.Is(execErr, context.Canceled) {
+			result.state = ToolStateCancelled
+			result.reason = ToolReasonCancelled
+			reason = "cancelled before it finished"
 		}
+		result.output = output + "\n\nError: " + reason
 	}
 	// Also after a failure: a tool can stop halfway through its files.
 	changes.done(func(before, after shownFile) {
