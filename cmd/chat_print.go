@@ -169,13 +169,13 @@ func runPrintWithMode(text string, mode engine.WorkMode) error {
 				writePrintUsageEvent(sessionID, ev.Usage)
 			}
 		case "error":
-			return finish(errors.New(ev.Content))
+			return finish(runFailed("", ev.Content))
 		case "done":
 			return finish(ev.Incomplete())
 		}
 	}
 	if err := <-streamErrors; err != nil {
-		return finish(err)
+		return finish(runFailed("", err.Error()))
 	}
 	return finish(errors.New("the run ended without a result"))
 }

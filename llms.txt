@@ -30,7 +30,7 @@ Run all of these before proposing changes:
 - `internal/contracts/` — cross-repo DTO contracts: `types`, `graph`, `agent`, `policy`, `review`, `verify`, `events`, `harness`.
 - `internal/config/` settings, budget tracking, agent personas; `internal/token/` token counting and compression; `internal/mcp/` MCP client; `internal/daemon/` + `internal/api/` background HTTP/SSE server and HTTP API.
 - `internal/observability/` metrics, logging, tracing; `internal/resilience/` circuit breaker, rate limiting, retries; `internal/context/repomap` AST repo map; `internal/intelligence/` code intelligence.
-- Safety and hygiene packages: `internal/pathsafe`, `internal/toolsafety`, `internal/safewrite`, `internal/securitylog`, `internal/crash`; adopted-capability packages: `internal/smartrouting`, `internal/conversationarc`, `internal/relevanceprune`, `internal/replaycache`, `internal/errhint`, `internal/circuitbreaker`, `internal/installtxn`, `internal/testrunner`.
+- Safety and hygiene packages: `internal/pathsafe`, `internal/toolsafety`, `internal/safewrite`, `internal/securitylog`, `internal/crash`; adopted-capability packages: `internal/smartrouting`, `internal/conversationarc`, `internal/relevanceprune`, `internal/replaycache`, `internal/circuitbreaker`, `internal/installtxn`, `internal/testrunner`.
 - ~60 more focused packages live under `internal/` (run `ls internal/` for the full list); nothing outside the repo imports them.
 - `scripts/` — boundary-guard, workspace, and release scripts behind the Makefile targets. `testdata/` fixtures. `api/openapi.yaml` validated OpenAPI spec. `.github/actions/reflect` bundled CI GitHub Action.
 

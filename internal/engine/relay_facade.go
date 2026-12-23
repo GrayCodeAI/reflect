@@ -1,10 +1,12 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/token"
+	"github.com/GrayCodeAI/reflect/internal/reflecterr"
 	"github.com/GrayCodeAI/reflect/internal/types"
 	relayengine "github.com/GrayCodeAI/relay/engine"
 )
@@ -145,10 +147,7 @@ func formatStreamErrorChain(err error) string {
 	if err == nil {
 		return ""
 	}
-	if chain := relayengine.ErrorChain(err); chain != "" {
-		return chain
-	}
-	return err.Error()
+	return reflecterr.Reason(cmp.Or(relayengine.ErrorChain(err), err.Error()))
 }
 
 func (s *Session) tryImageOffloadRecovery(ctx context.Context, err error, alreadyRetried bool) bool {

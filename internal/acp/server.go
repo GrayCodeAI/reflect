@@ -41,6 +41,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
+	"github.com/GrayCodeAI/reflect/internal/reflecterr"
 
 	"github.com/GrayCodeAI/reflect/internal/attachment"
 	agentcontracts "github.com/GrayCodeAI/reflect/internal/contracts/agent"
@@ -992,6 +993,9 @@ func (s *Server) runPrompt(turnCtx context.Context, as *acpSession, p promptPara
 		return errCodeInternal, "save session: " + err.Error(), ""
 	}
 	if failure != "" {
+		if hint := reflecterr.ClassifyError(errors.New(failure)).Hint; hint != "" {
+			failure += "\n" + hint
+		}
 		// Not "refusal": that tells the client the model declined and the
 		// prompt won't be part of the conversation.
 		return errCodeInternal, failure, ""

@@ -215,9 +215,23 @@ fixed `daemon.log` under its run directory (`DaemonRunDir()/daemon.log`).
 | Code | Meaning |
 |------|---------|
 | `0` | Success |
-| `1` | Error |
+| `1` | The task isn't finished, for example because of a turn limit or failing checks, or another error |
+| `2` | Wrong flags or arguments |
+| `3` | The provider didn't accept the key |
+| `4` | The provider is down or can't be reached |
+| `5` | Too many requests, or the provider account needs credits |
+| `6` | A time limit |
+| `7` | A tool or an MCP server failed |
+| `8` | A policy or a permission stopped it |
+| `9` | A setting is wrong, or no model is chosen |
+| `10` | The prompt is too long for the model |
+| `11` | The provider has no such model |
+| `12` | The disk is full |
 | `130` | Interrupted (SIGINT) |
 | `143` | Terminated (SIGTERM) |
+
+`exit_code` in the JSON output is the same number. A script can wait and try
+again after `4` and `5`, and has to ask somebody after `3`, `9` and `11`.
 
 ---
 

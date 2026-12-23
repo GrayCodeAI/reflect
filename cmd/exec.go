@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -12,10 +13,12 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
+	"github.com/GrayCodeAI/reflect/internal/reflecterr"
 	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 
 	"github.com/spf13/cobra"
@@ -23,7 +26,6 @@ import (
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/engine/streaming"
-	"github.com/GrayCodeAI/reflect/internal/errhint"
 	"github.com/GrayCodeAI/reflect/internal/multiagent/agents"
 	"github.com/GrayCodeAI/reflect/internal/notify"
 	"github.com/GrayCodeAI/reflect/internal/observability/logger"
@@ -57,6 +59,7 @@ var (
 type ExitCodeError struct {
 	Code int
 	Err  error
+	Hint string // what the user can do about it, if that's known
 
 	signal os.Signal // what ended the command, if a signal did
 }
@@ -77,6 +80,36 @@ func (e *ExitCodeError) Error() string {
 }
 
 func (e *ExitCodeError) Unwrap() error { return e.Err }
+
+// usageError marks a mistake in the command line.
+func usageError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &ExitCodeError{Code: reflecterr.ExitUsage, Err: err}
+}
+
+// markUsageErrors does that for the flags and arguments of every command.
+var markUsageErrors = sync.OnceFunc(func() {
+	rootCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError(err) })
+	var mark func(*cobra.Command)
+	mark = func(c *cobra.Command) {
+		if check := c.Args; check != nil {
+			c.Args = func(c *cobra.Command, args []string) error { return usageError(check(c, args)) }
+		}
+		for _, sub := range c.Commands() {
+			mark(sub)
+		}
+	}
+	mark(rootCmd)
+})
+
+// runFailed is the failure of a run without the interface. Scripts go by its
+// exit code, so that has to tell a wrong key from a busy provider.
+func runFailed(what, reason string) *ExitCodeError {
+	class := reflecterr.ClassifyError(errors.New(reason))
+	return &ExitCodeError{Code: class.ExitCode, Err: errors.New(what + reason), Hint: class.Hint}
+}
 
 // ExecResult is the structured output for --output-format json.
 type ExecResult struct {
@@ -170,14 +203,12 @@ func runExec(command *cobra.Command, args []string) error {
 	if execJSON {
 		execOutputFormat = "json"
 	}
-	if err := validateExecOutput(execOutputFormat, execFanout); err != nil {
-		return err
-	}
-	if err := validateExecRecipeCombo(execRecipePath, execFanout); err != nil {
-		return err
-	}
-	if err := validateExecSpace(execSpace, execFanout); err != nil {
-		return err
+	if err := cmp.Or(
+		validateExecOutput(execOutputFormat, execFanout),
+		validateExecRecipeCombo(execRecipePath, execFanout),
+		validateExecSpace(execSpace, execFanout),
+	); err != nil {
+		return usageError(err)
 	}
 	var recipe *Recipe
 	if execRecipePath != "" {
@@ -405,12 +436,6 @@ func runExec(command *cobra.Command, args []string) error {
 			}
 		case "error":
 			execErr = ev.Content
-			if execOutputFormat == "text" {
-				_, _ = fmt.Fprintf(os.Stderr, "\n%s\n", auditTint("error: "+ev.Content, errorCoral))
-				if h := errhint.CLIHint(errors.New(ev.Content)); h != "" {
-					_, _ = fmt.Fprintf(os.Stderr, "%s\n", auditTint("  hint: "+h, textMuted))
-				}
-			}
 			if execOutputFormat == "stream-json" {
 				_ = jsonEnc.Encode(map[string]interface{}{
 					"type":    "error",
@@ -461,13 +486,17 @@ func runExec(command *cobra.Command, args []string) error {
 		}
 	}
 
-	exitCode := 0
+	var failed *ExitCodeError
 	if execErr != "" {
-		exitCode = 1
+		failed = runFailed("exec failed: ", execErr)
 	}
 	signalled := interruptedBy(ctx)
 	if signalled != nil {
-		execErr, exitCode = signalled.Error(), signalled.Code
+		failed, execErr = signalled, signalled.Error()
+	}
+	exitCode := 0
+	if failed != nil {
+		exitCode = failed.Code
 	}
 	sessionID := record.ID
 
@@ -534,16 +563,9 @@ func runExec(command *cobra.Command, args []string) error {
 			}
 			fmt.Fprintf(os.Stderr, "%s\n", auditTint(summary, textMuted))
 		}
-		if signalled != nil {
-			if !execEphemeral {
-				_, _ = fmt.Fprintf(os.Stderr, "The session is saved. Go on with: reflect exec --resume %s \"...\"\n", sessionID)
-			}
-			return signalled
+		if signalled != nil && !execEphemeral {
+			_, _ = fmt.Fprintf(os.Stderr, "The session is saved. Go on with: reflect exec --resume %s \"...\"\n", sessionID)
 		}
-		if exitCode != 0 {
-			return fmt.Errorf("exec failed: %s", execErr)
-		}
-		return nil
 	}
 
 	if execOutputFormat == "json" || execOutputFormat == "stream-json" {
@@ -577,18 +599,15 @@ func runExec(command *cobra.Command, args []string) error {
 		}
 	}
 
-	if signalled != nil {
-		return signalled
-	}
-	if exitCode != 0 {
-		return &ExitCodeError{Code: exitCode, Err: fmt.Errorf("exec failed: %s", execErr)}
+	if failed != nil {
+		return failed
 	}
 	return nil
 }
 
 func resolveExecPrompt(args []string) (string, error) {
 	if len(args) == 0 {
-		return "", fmt.Errorf("prompt is required (provide as argument or pipe via stdin with '-')")
+		return "", usageError(errors.New("prompt is required (provide as argument or pipe via stdin with '-')"))
 	}
 	if args[0] == "-" {
 		data, err := io.ReadAll(os.Stdin)
@@ -1203,7 +1222,7 @@ func execOnceInWorktree(prompt string, attemptIdx int, gha GHAContext) (*ExecRes
 
 	exitCode := 0
 	if execErr != "" {
-		exitCode = 1
+		exitCode = runFailed("", execErr).Code
 	}
 	if !execEphemeral {
 		if err := persistExecSession(&session.Session{ID: sessionID}, sess); err != nil {

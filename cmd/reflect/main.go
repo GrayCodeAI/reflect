@@ -112,6 +112,9 @@ func main() {
 		// reason (auth vs rate-limit vs network) instead of seeing a bare 1.
 		var exitErr *cmd.ExitCodeError
 		if errors.As(err, &exitErr) {
+			if exitErr.Hint != "" {
+				fmt.Fprintln(os.Stderr, exitErr.Hint)
+			}
 			exitErr.Exit()
 		}
 		os.Exit(reflecterr.ClassifyExitCode(err))

@@ -113,7 +113,7 @@ Reference:
   history       Search and browse command history
   install       Install a plugin from a local directory or GitHub repo
   lifeboat      Inspect or remove saved lifeboats captured before compaction
-  login         Store a provider API key (read from stdin)
+  login         Store a provider API key
   manpage       Generate man page in roff format
   mv            Move a directory and relocate its saved session history
   ps            List and control daemon and background sessions
@@ -161,7 +161,7 @@ Flags:
       --max-budget-usd float               maximum estimated API spend in USD
       --max-turns int                      maximum number of agentic turns in non-interactive mode
       --mcp stringArray                    MCP server command
-  -m, --model string                       model to use (from relay catalog; see /models)
+  -m, --model string                       model to use (reflect models list shows them)
       --no-auto-catalog-refresh            disable automatic catalog refresh when cache is missing, empty, or stale
       --no-session-persistence             disable session persistence in print mode
       --output-fields string               comma-separated field whitelist for --output-format json (e.g. "result,session_id")

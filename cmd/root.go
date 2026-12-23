@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -124,6 +125,7 @@ Run reflect and use /config to set up your first provider.`, registeredProviderC
 	// not just the bare root command. This keeps `reflect --cwd X <sub>` working
 	// and validates the path once, early.
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		slog.SetDefault(slog.New(terminalLog{out: cmd.ErrOrStderr()}))
 		// Composition root: wire env-gated media/STT backends before any
 		// subcommand builds its tool catalog or session. No-op unless
 		// REFLECT_MEDIA=1 / REFLECT_STT=1 (see cmd/media_backends.go). This
@@ -154,7 +156,7 @@ Run reflect and use /config to set up your first provider.`, registeredProviderC
 		}
 		toolsFlagSet = cmd.Flags().Changed("tools")
 		if err := validateRootFlags(); err != nil {
-			return err
+			return usageError(err)
 		}
 		if err := reflectconfig.SetRunOverride(settingsFlag); err != nil {
 			return fmt.Errorf("--settings: %w", err)
@@ -252,7 +254,7 @@ Run reflect and use /config to set up your first provider.`, registeredProviderC
 }
 
 func init() {
-	rootCmd.Flags().StringVarP(&model, "model", "m", "", "model to use (from relay catalog; see /models)")
+	rootCmd.Flags().StringVarP(&model, "model", "m", "", "model to use (reflect models list shows them)")
 	rootCmd.Flags().BoolVarP(&printMode, "print", "p", false, "print response and exit")
 	rootCmd.Flags().StringVar(&promptFlag, "prompt", "", "send a single prompt and exit (legacy alias for --print)")
 	rootCmd.Flags().StringVar(&outputFormat, "output-format", "text", `output format for --print: "text", "json", "stream-json", or "transcript"`)
@@ -1146,6 +1148,7 @@ func executeRoot() error {
 	// Assign help groups after every package init() has registered its
 	// command, so the grouping sees the complete command tree.
 	groupRootCommands()
+	markUsageErrors()
 	defer mountedHarness.Store(nil)
 	// They run in process groups of their own, so nothing else ends them.
 	defer func() { _ = tool.CloseAllMCPServers() }()

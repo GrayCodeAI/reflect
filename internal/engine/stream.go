@@ -608,7 +608,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			}
 		}
 		if strings.TrimSpace(activeModel) == "" {
-			emit(StreamEvent{Type: "error", Content: "no model selected — open /config → Models and pick one"})
+			emit(StreamEvent{Type: "error", Content: "no model is selected"})
 			return
 		}
 
@@ -839,7 +839,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 						if isRetryableStreamError(streamErr) {
 							break // break switch, will check in outer loop
 						}
-						emit(StreamEvent{Type: "error", Content: ev.Error})
+						emit(StreamEvent{Type: "error", Content: formatStreamErrorChain(streamErr)})
 						result.Close()
 						endUnfinished()
 						return

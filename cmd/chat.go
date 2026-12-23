@@ -5,8 +5,6 @@ import (
 	cryptorand "crypto/rand"
 	"errors"
 	"fmt"
-	"io"
-	"log"
 	"log/slog"
 	"math/rand"
 	"os"
@@ -772,9 +770,9 @@ func runChat() error {
 		m.waiting = true
 	}
 
-	// Suppress library log output (e.g. relay retry warnings) from corrupting the TUI.
-	// Must be set BEFORE tea.NewProgram so no initialization logs leak through.
-	log.SetOutput(io.Discard)
+	// Log lines, also those of the log package, would end up in the middle of
+	// the interface.
+	slog.SetDefault(slog.New(slog.DiscardHandler))
 
 	// A signal, also the one of a terminal that closes, quits like the user
 	// does, so the session is saved.

@@ -42,6 +42,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - ACP `initialize` answers every client with version 1. It used to refuse clients that ask for another version.
 - ACP requests for an unknown session fail with `-32002`, as the protocol says, instead of `-32602`.
 - ACP permission requests no longer expire after five minutes. Reflect withdraws them when their turn ends.
+- `reflect exec` and `reflect -p` end with the same exit code for the same failure, in every output format, and the guide lists them all. `reflect exec` always ended with 1 for JSON output, and wrong flags and arguments, which are 2 now, ended with 1 everywhere.
 
 ### Security
 
@@ -120,6 +121,10 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - `reflect stats` and the daemon's `/v1/stats` show your sessions, tools, models and costs. They read a file that Reflect never wrote and were always empty. `reflect usage --json` has the start and end of its time window.
 - `reflect recover`, `/recover`, `--recover` and `reflect doctor` name only sessions that stopped in the middle of a turn, with an ID that `reflect recover` accepts. They named every saved session.
 - The examples for scripts in the headless guide work: the answer of `reflect -p --output-format json` is in `result`.
+- An error from a provider is shown in the provider's own words, with one hint that fits, in the terminal interface, `reflect exec`, `reflect -p` and ACP. The interface hid the words, so a message such as "your organization must be verified" was lost.
+- The kind of a failure comes from its HTTP status. Any `429`, `500` or `401` in the text counted before, also in a request id, so a refused request could be called a rate limit or a wrong key.
+- Headless runs say once what went wrong, without the log lines of every attempt. Warnings are one line each.
+- Error messages no longer name the commands `/models` and `/provider`, which don't exist.
 
 ## [1.3.1] — 2026-12-15
 

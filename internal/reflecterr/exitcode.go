@@ -30,11 +30,11 @@ const (
 
 // ClassifyExitCode maps an error to a stable exit code from the taxonomy above.
 //
-// The actual pattern matching lives in classify() so the human-readable
+// The actual pattern matching lives in ClassifyError so the human-readable
 // message (ClassifyErrorMessage) and the exit code never disagree about what
 // kind of failure occurred.
 //
 // A nil error yields ExitOK; an unrecognized error yields ExitGeneral.
 func ClassifyExitCode(err error) int {
-	return classify(err).exitCode
+	return ClassifyError(err).ExitCode
 }
