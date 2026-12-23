@@ -62,6 +62,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - Cancelling a turn, a timeout and the end of Reflect also end what a command, hook, check, plugin or language server has started. A test run or a server could go on in the background, and a cancelled turn could wait for it.
 - `Ctrl+C`, `kill` or a closed terminal during `reflect exec` or `reflect -p` ends the running command and saves the session, and Reflect prints how to continue it. The command used to go on, and the session was lost.
 - A crash of Reflect saves the session. It only said so.
+- Resuming a session no longer warns about a "relational invariant violation". The warning came for every healthy session, and clients showed it when Reflect ended.
 - A `Bash` call that leaves a program running in the background, such as `server &`, no longer counts as failed.
 - Clients see which checks run after an edit, and cancelling works during them. Checks that were cancelled no longer count as failed.
 - In a run without a user, a refused tool call says that nobody can approve it, instead of "denied by user".

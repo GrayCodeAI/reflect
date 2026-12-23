@@ -37,6 +37,25 @@ func TestValidateRelationsToolResultWithoutCall(t *testing.T) {
 	}
 }
 
+// Reflect writes its messages without the number of their turn.
+func TestValidateRelationsMessageWithoutTurn(t *testing.T) {
+	log := func(m Message) []Event {
+		return []Event{
+			mkEvent(TurnStart, 1, BoundaryFact{Turn: 1}),
+			mkEvent(StepStart, 2, BoundaryFact{Turn: 1, Step: 1}),
+			mkEvent(AssistantMsg, 3, m),
+			mkEvent(StepEnd, 4, BoundaryFact{Turn: 1, Step: 1}),
+			mkEvent(TurnEnd, 5, TurnEndFact{Turn: 1, Reason: "completed"}),
+		}
+	}
+	if err := ValidateRelations(log(Message{Role: "assistant", Content: "hi"})); err != nil {
+		t.Errorf("a message without a turn: %v", err)
+	}
+	if err := ValidateRelations(log(Message{Role: "assistant", Content: "hi", Turn: 2, Step: 1})); err == nil {
+		t.Error("a message of another turn passed")
+	}
+}
+
 func TestValidateRelationsUnclosedTurnFails(t *testing.T) {
 	events := []Event{
 		mkEvent(TurnStart, 1, BoundaryFact{Turn: 1}),

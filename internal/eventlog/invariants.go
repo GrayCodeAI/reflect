@@ -170,6 +170,9 @@ func ValidateRelations(events []Event) error {
 			if !ok {
 				return fmt.Errorf("eventlog: assistant/message has wrong payload type at index %d", i)
 			}
+			if f.Turn == 0 && f.Step == 0 {
+				continue // Reflect's own messages don't record their turn
+			}
 			if trace.openTurn != f.Turn {
 				return fmt.Errorf("eventlog: assistant/message names turn %d but open is %d (index %d)", f.Turn, trace.openTurn, i)
 			}
