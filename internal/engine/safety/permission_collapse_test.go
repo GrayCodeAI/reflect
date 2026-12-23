@@ -28,6 +28,10 @@ func TestGoldenDecisionTable_TierToolClassifier(t *testing.T) {
 		{"Bash", map[string]interface{}{"command": "git status"}, [3]DecisionOutcome{DecisionAsk, DecisionAllow, DecisionAllow}},         // safe shell (classifier)
 		{"Bash", map[string]interface{}{"command": "python -c 'print(1)'"}, [3]DecisionOutcome{DecisionAsk, DecisionAsk, DecisionAllow}}, // unsafe shell (classifier)
 		{"WebFetch", map[string]interface{}{"url": "https://example.com"}, [3]DecisionOutcome{DecisionAsk, DecisionAllow, DecisionAllow}},
+		{"Download", map[string]interface{}{"destination": "data/x.json"}, [3]DecisionOutcome{DecisionAsk, DecisionAllow, DecisionAllow}},
+		{"Download", map[string]interface{}{"destination": ".git/config"}, [3]DecisionOutcome{DecisionAsk, DecisionAsk, DecisionAllow}}, // unsafe write
+		{"Screenshot", map[string]interface{}{"path": "../shot.png"}, [3]DecisionOutcome{DecisionAsk, DecisionAsk, DecisionAllow}},
+		{"Browser", map[string]interface{}{"action": "content"}, [3]DecisionOutcome{DecisionAsk, DecisionAllow, DecisionAllow}},
 	}
 	for _, c := range cases {
 		for i, mode := range modes {

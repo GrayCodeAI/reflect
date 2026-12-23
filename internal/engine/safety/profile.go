@@ -148,7 +148,8 @@ func (p *AutonomyProfile) Overrides() map[string]bool {
 // the profile's flags and overrides.
 //
 // isSafe indicates the specific Bash invocation was classified as safe (e.g.
-// read-only git). Network tools are gated by AutoNetwork.
+// read-only git). Network tools are gated by AutoNetwork; isSafe is false when
+// the call saves a file in a place that a write has to ask for.
 func (p *AutonomyProfile) NeedsPermission(toolName string, isSafe bool) bool {
 	p.mu.RLock()
 	level := p.Level
@@ -174,7 +175,7 @@ func (p *AutonomyProfile) NeedsPermission(toolName string, isSafe bool) bool {
 			return !isSafe
 		}
 		if isNetworkTool(toolName) {
-			return !autoNetwork
+			return !autoNetwork || !isSafe
 		}
 		// Bash: safe (read-only) commands auto-allow; otherwise ask unless
 		// explicitly overridden on, so common read-only shell calls

@@ -578,6 +578,8 @@ func (pe *PermissionEngine) evaluateToolDecision(ctx context.Context, tc ToolCal
 		} else {
 			isSafe = false
 		}
+	} else if path := savedFile(toolName, tc.Args); path != "" {
+		isSafe = isSafeFileWrite(path)
 	}
 	// When a Profile is active (always, after NewPermissionEngine) it consults
 	// The profile is normally initialized by NewPermissionEngine. Construct a

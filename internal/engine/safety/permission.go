@@ -561,6 +561,19 @@ func pathArgument(args map[string]interface{}) (string, bool) {
 	return "", false
 }
 
+// savedFile returns the file in which a network tool saves its result, or "".
+func savedFile(toolName string, args map[string]interface{}) string {
+	switch toolName {
+	case "Download":
+		path, _ := args["destination"].(string)
+		return path
+	case "Screenshot", "Browser":
+		path, _ := args["path"].(string)
+		return path
+	}
+	return ""
+}
+
 // isSafeFileWrite reports whether writing to path is safe to auto-approve
 // without a prompt: it must stay inside the current project, must not touch a
 // sensitive/secret file, and must not live under .git. Mirrors the Bash
