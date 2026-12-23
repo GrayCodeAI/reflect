@@ -23,9 +23,9 @@ var acpCmd = &cobra.Command{
 	Use:   "acp",
 	Short: "Run reflect as an Agent Client Protocol (ACP) server",
 	Long: "Run reflect as an ACP server over stdio (JSON-RPC 2.0) so editors such as " +
-		"Zed can drive it. Reflect implements ACP v1 (pinned; v2 preview clients " +
-		"are rejected at initialize). Tool-permission prompts are routed back to " +
-		"the client via session/request_permission.",
+		"Zed can drive it. Reflect implements ACP v1. Tool-permission prompts are " +
+		"routed back to the client via session/request_permission, and clients can " +
+		"change the mode, the model and the approval level of each session.",
 	RunE: runACP,
 }
 
@@ -74,6 +74,9 @@ func runACP(cmd *cobra.Command, _ []string) error {
 
 	if plan, err := activeHarnessPlan(); err == nil && plan.Choice("tools") == "tools.standard" {
 		srv.SetMCPLoader(loadClientMCP)
+	}
+	if usingRelayModel() {
+		srv.SetModelSource(acpModels{settings})
 	}
 
 	return srv.ServeStdio(ctx)

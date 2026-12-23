@@ -130,8 +130,11 @@ func TestACP_PromptUnknownSession(t *testing.T) {
 	msgs := runServer(t, testFactory, []string{
 		`{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"nope","prompt":[{"type":"text","text":"hi"}]}}`,
 	})
-	if len(msgs) != 1 || msgs[0].Error == nil || msgs[0].Error.Code != errCodeInvalidParams {
-		t.Fatalf("expected invalid-params error for unknown session, got %+v", msgs)
+	if len(msgs) != 1 || msgs[0].Error == nil || msgs[0].Error.Code != errCodeResourceNotFound {
+		t.Fatalf("expected resource-not-found error for unknown session, got %+v", msgs)
+	}
+	if data, _ := msgs[0].Error.Data.(map[string]any); data["sessionId"] != "nope" {
+		t.Fatalf("the error doesn't name the session: %+v", msgs[0].Error)
 	}
 }
 
@@ -191,7 +194,7 @@ func TestACP_SessionLoad(t *testing.T) {
 	if loadMsg == nil {
 		t.Fatalf("missing session/load response in %+v", msgs)
 	}
-	if len(replayed) != 2 || replayed[0] != "user_message_chunk:Hello from prior session" || replayed[1] != "agent_message_chunk:Hello! How can I help you?" {
+	if len(replayed) != 3 || replayed[0] != "user_message_chunk:Hello from prior session" || replayed[1] != "agent_message_chunk:Hello! How can I help you?" || replayed[2] != "usage_update:" {
 		t.Fatalf("unexpected replayed history: %v", replayed)
 	}
 	if loadMsg.Error != nil {

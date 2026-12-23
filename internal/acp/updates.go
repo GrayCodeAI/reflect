@@ -1,12 +1,12 @@
 package acp
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/engine/cost"
 	"github.com/GrayCodeAI/reflect/internal/session"
 )
 
@@ -39,8 +39,12 @@ func toolCall(id, name, summary, status, cwd string, input map[string]any) map[s
 		"title":         title,
 		"kind":          kind,
 		"status":        status,
-		// The bare name, for clients with their own view of known tools.
+		"name":          name,
+		// The same for clients from before ACP had the field.
 		"_meta": map[string]any{"tool_name": name},
+	}
+	if name == "AutoVerify" {
+		update["title"] = "Automatic checks"
 	}
 	if len(input) > 0 {
 		update["rawInput"] = input
@@ -48,12 +52,15 @@ func toolCall(id, name, summary, status, cwd string, input map[string]any) map[s
 	if path := toolPath(kind, cwd, input); path != "" {
 		update["locations"] = []any{map[string]any{"path": path}}
 	}
+	if diffs := inputDiffs(name, cwd, input); len(diffs) > 0 {
+		update["content"] = diffs
+	}
 	return update
 }
 
 // toolPath is the absolute path of the file a read, edit or delete is about.
 func toolPath(kind, cwd string, input map[string]any) string {
-	if kind != "read" && kind != "edit" && kind != "delete" {
+	if kind != "read" && kind != "search" && kind != "edit" && kind != "delete" {
 		return ""
 	}
 	for _, key := range []string{"file_path", "path", "notebook_path"} {
@@ -75,16 +82,24 @@ func toolPath(kind, cwd string, input map[string]any) string {
 	return ""
 }
 
-// sessionModes is ACP v1's SessionModeState.
+// sessionModes is ACP v1's SessionModeState, for clients without support for
+// configuration options.
 func sessionModes(sess *engine.Session) map[string]any {
-	return map[string]any{
-		"availableModes": []any{
-			map[string]any{"id": "plan", "name": "Plan", "description": "Explore and plan without changing files"},
-			map[string]any{"id": "act", "name": "Act", "description": "Make changes, asking for permission where needed"},
-			map[string]any{"id": "review", "name": "Review", "description": "Review code without changing files"},
-		},
-		"currentModeId": string(sess.WorkMode()),
+	var modes []any
+	for _, m := range workModes {
+		modes = append(modes, map[string]any{"id": m.id, "name": m.name, "description": m.description})
 	}
+	return map[string]any{"availableModes": modes, "currentModeId": string(sess.WorkMode())}
+}
+
+// usageChanged tells the client how full the context is and what the session
+// has cost so far. A cost that rests on a guessed price is left out.
+func (s *Server) usageChanged(sessionID string, sess *engine.Session, used int) {
+	update := map[string]any{"sessionUpdate": "usage_update", "used": used, "size": sess.ContextWindowSize()}
+	if !sess.CostValue().Snapshot().Unpriced && cost.PriceKnown(sess.Model()) {
+		update["cost"] = map[string]any{"amount": sess.SpentUSD(), "currency": "USD"}
+	}
+	s.sessionUpdate(sessionID, update)
 }
 
 // acpStopReason maps the reason a turn ended to ACP v1's StopReason.
@@ -114,6 +129,7 @@ func (s *Server) replayHistory(sessionID string, sess *engine.Session, msgs []se
 			results[r.ToolUseID] = append(results[r.ToolUseID], r)
 		}
 	}
+	var ids callIDs
 	calls := make(map[string]int)
 	for _, m := range msgs {
 		if strings.TrimSpace(m.Thinking) != "" {
@@ -134,10 +150,6 @@ func (s *Server) replayHistory(sessionID string, sess *engine.Session, msgs []se
 		for _, call := range m.ToolUse {
 			n := calls[call.ID]
 			calls[call.ID]++
-			id := call.ID
-			if n > 0 {
-				id = fmt.Sprintf("%s#%d", call.ID, n+1)
-			}
 			status, output := "failed", "No result was recorded: the turn was interrupted."
 			if n < len(results[call.ID]) {
 				status, output = "completed", results[call.ID][n].Content
@@ -146,8 +158,13 @@ func (s *Server) replayHistory(sessionID string, sess *engine.Session, msgs []se
 				}
 			}
 			input, summary := sess.Tools().RedactedInput(call.Name, call.Arguments)
-			update := toolCall(id, call.Name, summary, status, sess.WorkingDir(), input)
-			update["content"] = toolOutput(output)
+			update := toolCall(ids.unique(call.ID), call.Name, summary, status, sess.WorkingDir(), input)
+			// A failed edit changed nothing, so it shows no diff.
+			diffs, _ := update["content"].([]any)
+			if status != "completed" {
+				diffs = nil
+			}
+			update["content"] = append(diffs, toolOutput(output)...)
 			s.sessionUpdate(sessionID, update)
 		}
 	}

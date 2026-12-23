@@ -5,28 +5,34 @@
 //
 // Protocol pin: ACP v1 only (ProtocolVersion). The implementation is
 // hand-rolled JSON-RPC — no generated SDK/schema code is vendored. A client
-// requesting any other protocolVersion (including v2 preview shapes) is
-// rejected gracefully at initialize; unknown/v2 methods get
-// method-not-found rather than being misinterpreted.
+// that asks for another version is told that this server speaks v1, as the
+// protocol requires, and decides itself whether to go on; unknown/v2 methods
+// get method-not-found rather than being misinterpreted.
 //
-// Scope: the core agent-side methods (initialize, session/new, session/load,
-// session/resume, session/list, session/close, session/prompt, session/cancel), streamed session/update notifications, and
-// client-routed tool approvals via session/request_permission mapped onto
-// the permission engine's bool callback (allow once / reject once, plus
-// session-scoped exact always outcomes). Extension-consent decisions during
-// session builds bridge onto the same request (consent.go). Loading a session
-// replays its messages and tool calls; resuming one does not. The client's MCP
-// servers join the session's tools (mcp.go). File reads/writes use reflect's
-// local tools: the client's fs and terminal methods are never called.
+// Scope: the agent-side methods for sessions (new, load, resume, list, close,
+// delete, set_title, set_mode, set_config_option), prompts and cancelling,
+// streamed session/update notifications, and client-routed tool approvals via
+// session/request_permission mapped onto the permission engine's bool callback
+// (allow once / reject once, plus session-scoped exact always outcomes).
+// Extension-consent decisions during session builds bridge onto the same
+// request (consent.go). A model's questions become forms (questions.go).
+// Loading a session replays its messages and tool calls; resuming one does
+// not. A running turn is saved as it goes, so a killed server loses little.
+// The client's MCP servers join the session's tools (mcp.go). File
+// reads/writes use reflect's local tools: the client's fs and terminal methods
+// are never called.
 package acp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -59,6 +65,9 @@ const (
 	errCodeMethodNotFound = -32601
 	errCodeInvalidParams  = -32602
 	errCodeInternal       = -32603
+
+	// errCodeResourceNotFound is ACP's code for a session it doesn't know.
+	errCodeResourceNotFound = -32002
 )
 
 type rpcMessage struct {
@@ -73,6 +82,7 @@ type rpcMessage struct {
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
 }
 
 // Server is an ACP server bound to a single stdio peer.
@@ -80,6 +90,10 @@ type Server struct {
 	factory          SessionFactory
 	workspaceFactory WorkspaceFactory
 	loadMCP          MCPLoader
+	models           ModelSource
+
+	// clientForms means the client can show a form (ACP elicitation).
+	clientForms atomic.Bool
 
 	// store is the durable attachment service for inline image admission.
 	// When nil, image prompt content is rejected as not advertised.
@@ -128,11 +142,29 @@ const maxACPSessions = 64
 type acpSession struct {
 	sess     *engine.Session
 	cancel   context.CancelFunc
+	prompt   json.RawMessage // ID of the request that started the turn
 	turnDone <-chan struct{}
 	retired  chan struct{}
 	lock     *session.LockFile
-	record   *session.Session
 	mcp      []MCPServer
+	calls    sessionCalls
+
+	// Guarded by the server's mutex: the model to use once the running turn
+	// ends, what stops a title request, and whether this is on its way out.
+	nextModel *Model
+	stopTitle context.CancelFunc
+	leaving   bool
+	// work counts the prompts that are not completely done; see settle.
+	work sync.WaitGroup
+
+	// mu guards what is saved.
+	mu     sync.Mutex
+	record *session.Session
+	// modelErr says why the model chosen for this session can't be used.
+	modelErr error
+	// savedAt and saveTook space out the saves during a turn.
+	savedAt  time.Time
+	saveTook time.Duration
 }
 
 // NewServer creates an ACP server that builds sessions via factory.
@@ -208,35 +240,36 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	readErr := make(chan error, 1)
 	go func() {
 		defer close(requests)
-		scanner := bufio.NewScanner(r)
-		scanner.Buffer(make([]byte, 0, 1024*1024), 8*1024*1024)
-		for scanner.Scan() {
-			line := scanner.Bytes()
-			if len(line) == 0 {
-				continue
-			}
+		lines := bufio.NewReader(r)
+		for {
+			line, cut, err := readLine(lines, maxMessageBytes)
 			var msg rpcMessage
-			if err := json.Unmarshal(line, &msg); err != nil {
+			switch {
+			case cut:
+				s.writeError(messageID(line), errCodeInvalidRequest, fmt.Sprintf("the message is longer than %d MiB", maxMessageBytes>>20))
+			case len(line) == 0:
+			case json.Unmarshal(line, &msg) != nil:
 				// JSON-RPC requires id:null on a parse error.
-				s.writeMessage(rpcMessage{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{Code: errCodeParseError, Message: "parse error"}})
-				continue
-			}
-			// A message with no method but with a result/error is a response
-			// to a server-initiated request (e.g. session/request_permission).
-			// Route it immediately, even while dispatch below is blocked in a
-			// handler (session build consent prompt) waiting on that reply.
-			if msg.Method == "" && (msg.Result != nil || msg.Error != nil) {
+				s.writeError(json.RawMessage("null"), errCodeParseError, "parse error")
+			case msg.Method == "" && (msg.Result != nil || msg.Error != nil):
+				// A message with no method but with a result/error is a response
+				// to a server-initiated request (e.g. session/request_permission).
+				// Route it immediately, even while dispatch below is blocked in a
+				// handler (session build consent prompt) waiting on that reply.
 				s.routeResponse(msg)
-				continue
+			default:
+				select {
+				case requests <- msg:
+				case <-ctx.Done():
+					return
+				}
 			}
-			select {
-			case requests <- msg:
-			case <-ctx.Done():
+			if err != nil {
+				if !errors.Is(err, io.EOF) {
+					readErr <- err
+				}
 				return
 			}
-		}
-		if err := scanner.Err(); err != nil {
-			readErr <- err
 		}
 	}()
 
@@ -264,28 +297,74 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	return nil // clean EOF
 }
 
-// handleInitialize negotiates the pinned ACP v1 protocol. Clients that
-// request any other version (for example a v2 preview client) are rejected
-// with invalid-params instead of being silently served v1 shapes. Clients
-// that omit protocolVersion (older/internal callers) get the v1 reply.
+// maxMessageBytes has room for the most pictures one prompt may carry
+// (attachment.DefaultLimits), in base64, and for 8 MiB of text.
+const maxMessageBytes = 64 << 20
+
+// readLine returns the next line without its end. Of a line longer than limit
+// it returns only the start and skips the rest.
+func readLine(r *bufio.Reader, limit int) (line []byte, cut bool, err error) {
+	for {
+		part, err := r.ReadSlice('\n')
+		switch {
+		case cut:
+		case len(line)+len(part) > limit:
+			line, cut = line[:min(len(line), 4096)], true
+		default:
+			line = append(line, part...)
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return bytes.TrimRight(line, "\r\n"), cut, err
+		}
+	}
+}
+
+// messageID finds the ID in the start of a message, or returns null.
+func messageID(start []byte) json.RawMessage {
+	decoder := json.NewDecoder(bytes.NewReader(start))
+	if open, err := decoder.Token(); err == nil && open == json.Delim('{') {
+		for {
+			key, err := decoder.Token()
+			var value json.RawMessage
+			if err != nil || decoder.Decode(&value) != nil {
+				break
+			}
+			if key == "id" {
+				return value
+			}
+		}
+	}
+	return json.RawMessage("null")
+}
+
+// handleInitialize answers with ACP v1 whatever version the client asks for:
+// the protocol has the agent name the latest version it supports, and leaves
+// it to the client to disconnect.
 func (s *Server) handleInitialize(msg rpcMessage) {
 	var p struct {
-		ProtocolVersion *float64 `json:"protocolVersion"`
+		ProtocolVersion    *float64        `json:"protocolVersion"`
+		ClientCapabilities json.RawMessage `json:"clientCapabilities"`
 	}
-	if len(msg.Params) > 0 {
-		if err := json.Unmarshal(msg.Params, &p); err != nil {
-			s.writeError(msg.ID, errCodeInvalidParams, "unsupported ACP protocolVersion")
-			return
-		}
-		if p.ProtocolVersion != nil && *p.ProtocolVersion != float64(ProtocolVersion) {
-			s.writeError(msg.ID, errCodeInvalidParams,
-				fmt.Sprintf("unsupported ACP protocol version %v: reflect implements ACP v%d", *p.ProtocolVersion, ProtocolVersion))
-			return
-		}
+	if len(msg.Params) > 0 && json.Unmarshal(msg.Params, &p) != nil {
+		s.writeError(msg.ID, errCodeInvalidParams, "protocolVersion must be a number")
+		return
+	}
+	var client struct {
+		Elicitation struct {
+			Form *struct{} `json:"form"`
+		} `json:"elicitation"`
+	}
+	s.clientForms.Store(json.Unmarshal(p.ClientCapabilities, &client) == nil && client.Elicitation.Form != nil)
+	meta := map[string]any{}
+	if s.imageCapable {
+		// The key Qwen Code uses: clients leave out pictures over the limit.
+		limits := s.store.ImageLimits()
+		meta["imageCapability"] = map[string]any{"maxBytes": limits.MaxImageBytes, "maxImagesPerTurn": limits.MaxImagesPerMessage}
 	}
 	s.reply(msg.ID, map[string]any{
 		"protocolVersion": ProtocolVersion,
 		"agentCapabilities": map[string]any{
+			"_meta":        meta,
 			"loadSession":  true,
 			"listSessions": true,
 			"promptCapabilities": map[string]any{
@@ -300,6 +379,8 @@ func (s *Server) handleInitialize(msg rpcMessage) {
 				"list":   map[string]any{},
 				"resume": map[string]any{},
 				"close":  map[string]any{},
+				"delete": map[string]any{},
+				"title":  map[string]any{},
 			},
 		},
 		"agentInfo": map[string]any{"name": "reflect", "title": "Reflect", "version": mcp.ClientVersion()},
@@ -336,8 +417,14 @@ func (s *Server) handle(ctx context.Context, msg rpcMessage) {
 		// session/set_mode is the ACP v1 wire name (params modeId);
 		// session/setMode is reflect's internal alias. Both are accepted.
 		s.handleSetMode(msg)
+	case "session/set_config_option":
+		s.handleSetConfigOption(msg)
+	case "session/set_title":
+		s.handleSetTitle(msg)
 	case "session/close":
 		s.handleCloseSession(msg)
+	case "session/delete":
+		s.handleDeleteSession(msg)
 	case "session/watchEvents":
 		select {
 		case s.watchers <- struct{}{}:
@@ -358,6 +445,8 @@ func (s *Server) handle(ctx context.Context, msg rpcMessage) {
 		s.handlePrompt(ctx, msg)
 	case "session/cancel":
 		s.handleCancel(msg)
+	case "$/cancel_request":
+		s.handleCancelRequest(msg)
 	default:
 		if len(msg.ID) > 0 {
 			s.writeError(msg.ID, errCodeMethodNotFound, "method not found: "+msg.Method)
@@ -388,35 +477,21 @@ func (s *Server) handleSetMode(msg rpcMessage) {
 	}
 	as := s.lookupSession(p.SessionID)
 	if as == nil {
-		s.writeError(msg.ID, errCodeInvalidParams, "unknown sessionId")
+		s.writeUnknownSession(msg.ID, p.SessionID)
 		return
 	}
-	s.mu.Lock()
-	busy := as.cancel != nil
-	s.mu.Unlock()
-	if busy {
-		s.writeError(msg.ID, errCodeInvalidParams, "session has an active prompt")
+	if err := s.setMode(as, engine.WorkMode(p.mode())); err != nil {
+		code := errCodeInternal
+		if errors.Is(err, errInvalidOption) {
+			code = errCodeInvalidParams
+		}
+		s.writeError(msg.ID, code, err.Error())
 		return
 	}
-	oldMode := as.sess.WorkMode()
-	if err := as.sess.SetWorkMode(engine.WorkMode(p.mode())); err != nil {
-		s.writeError(msg.ID, errCodeInvalidParams, err.Error())
-		return
-	}
-	if err := as.persist(); err != nil {
-		_ = as.sess.SetWorkMode(oldMode)
-		s.writeError(msg.ID, errCodeInternal, "save session mode: "+err.Error())
-		return
-	}
-	s.reply(msg.ID, map[string]any{
-		"sessionId": p.SessionID,
-		"workMode":  string(as.sess.WorkMode()),
-	})
-	// ACP v1: notify the client of the mode change via session/update.
-	s.sessionUpdate(p.SessionID, map[string]any{
-		"sessionUpdate": "current_mode_update",
-		"currentModeId": string(as.sess.WorkMode()),
-	})
+	mode := as.sess.WorkMode()
+	s.reply(msg.ID, map[string]any{"sessionId": p.SessionID, "workMode": string(mode)})
+	s.modeChanged(p.SessionID, mode)
+	s.optionsChanged(p.SessionID, as)
 }
 
 type statusParams struct {
@@ -432,7 +507,7 @@ func (s *Server) handleStatus(msg rpcMessage) {
 	}
 	as := s.lookupSession(p.SessionID)
 	if as == nil {
-		s.writeError(msg.ID, errCodeInvalidParams, "unknown sessionId")
+		s.writeUnknownSession(msg.ID, p.SessionID)
 		return
 	}
 	snapshot := statussnapshot.New()
@@ -528,8 +603,9 @@ func (s *Server) handleSessionNew(msg rpcMessage) {
 	}
 
 	s.reply(msg.ID, map[string]any{
-		"sessionId": id,
-		"modes":     sessionModes(sess),
+		"sessionId":     id,
+		"modes":         sessionModes(sess),
+		"configOptions": s.configOptions(as),
 		// Reflect extensions (ignored by clients that only read sessionId).
 		"reflect": map[string]any{
 			"workMode":   string(sess.WorkMode()),
@@ -569,7 +645,7 @@ func (s *Server) openSession(msg rpcMessage, replay bool) {
 		if replay {
 			s.replayHistory(p.SessionID, as.sess, session.FromRuntimeMessages(as.sess.RawMessages()))
 		}
-		s.replyLoaded(msg.ID, p.SessionID, as.sess)
+		s.replyLoaded(msg.ID, p.SessionID, as)
 		return
 	}
 	var lock *session.LockFile
@@ -585,8 +661,12 @@ func (s *Server) openSession(msg rpcMessage, replay bool) {
 
 	// 1. Load persisted session
 	persisted, err := session.Load(p.SessionID)
+	if errors.Is(err, session.ErrNotFound) || session.ValidateID(p.SessionID) != nil {
+		s.writeUnknownSession(msg.ID, p.SessionID)
+		return
+	}
 	if err != nil {
-		s.writeError(msg.ID, errCodeInvalidParams, fmt.Sprintf("session %q not found: %v", p.SessionID, err))
+		s.writeError(msg.ID, errCodeInternal, fmt.Sprintf("session %q can't be read: %v", p.SessionID, err))
 		return
 	}
 	if err := persisted.CheckWorkspace(nil); err != nil {
@@ -622,6 +702,9 @@ func (s *Server) openSession(msg rpcMessage, replay bool) {
 	problems := s.addClientMCP(sess, p.McpServers)
 	as := s.bindSession(p.SessionID, sess, record)
 	as.lock, as.mcp = lock, p.McpServers
+	if persisted.ModelChosen {
+		s.restoreModel(as, persisted.Provider, persisted.Model)
+	}
 	if err := s.register(p.SessionID, as); err != nil {
 		s.writeError(msg.ID, errCodeInvalidParams, err.Error())
 		return
@@ -633,16 +716,20 @@ func (s *Server) openSession(msg rpcMessage, replay bool) {
 	if replay {
 		s.replayHistory(p.SessionID, sess, persisted.Messages)
 	}
-	s.replyLoaded(msg.ID, p.SessionID, sess)
+	s.replyLoaded(msg.ID, p.SessionID, as)
 	s.reportMCP(p.SessionID, problems)
 }
 
-func (s *Server) replyLoaded(id json.RawMessage, sessionID string, sess *engine.Session) {
+func (s *Server) replyLoaded(id json.RawMessage, sessionID string, as *acpSession) {
 	s.reply(id, map[string]any{
-		"sessionId": sessionID, "model": sess.Model(),
-		"modes":        sessionModes(sess),
-		"messageCount": sess.MessageCount(), "status": "ready",
+		"sessionId": sessionID, "model": as.sess.Model(),
+		"modes":         sessionModes(as.sess),
+		"configOptions": s.configOptions(as),
+		"messageCount":  as.sess.MessageCount(), "status": "ready",
 	})
+	if as.sess.MessageCount() > 0 {
+		s.usageChanged(sessionID, as.sess, as.sess.ContextUsedTokens())
+	}
 }
 
 func (s *Server) handleSessionList(msg rpcMessage) {
@@ -726,32 +813,93 @@ func (s *Server) beginPrompt(ctx context.Context, msg rpcMessage) func() {
 	if as == nil || as.cancel != nil {
 		s.mu.Unlock()
 		if as == nil {
-			s.writeError(msg.ID, errCodeInvalidParams, "unknown sessionId")
+			s.writeUnknownSession(msg.ID, p.SessionID)
 		} else {
 			s.writeError(msg.ID, errCodeInvalidParams, "session has an active prompt")
 		}
 		return nil
 	}
 	turnCtx, cancel := context.WithCancel(ctx)
-	as.cancel = cancel
+	as.cancel, as.prompt = cancel, msg.ID
 	as.turnDone = turnCtx.Done()
+	as.work.Add(1)
 	s.mu.Unlock()
 	return func() {
+		defer as.work.Done()
 		defer cancel()
 		code, message, reason := s.runPrompt(turnCtx, as, p)
-		s.mu.Lock()
-		as.cancel = nil
-		as.turnDone = nil
-		s.mu.Unlock()
+		s.endTurn(p.SessionID, as)
 		if code != 0 {
 			s.writeError(msg.ID, code, message)
 			return
 		}
 		s.reply(msg.ID, map[string]any{"stopReason": reason})
+		if reason == "end_turn" {
+			s.titleSession(ctx, p.SessionID, as)
+		}
 	}
 }
 
+// endTurn makes the session ready for the next prompt, with the model chosen
+// while it was busy.
+func (s *Server) endTurn(sessionID string, as *acpSession) {
+	s.mu.Lock()
+	for as.nextModel != nil {
+		next := *as.nextModel
+		as.nextModel = nil
+		s.mu.Unlock()
+		if err := s.useModel(as, next); err != nil {
+			slog.Warn("acp: switch model after the turn", "session", sessionID, "error", err)
+			s.optionsChanged(sessionID, as)
+		}
+		s.mu.Lock()
+	}
+	as.cancel, as.prompt = nil, nil
+	as.turnDone = nil
+	s.mu.Unlock()
+}
+
+// titleSession names a session after its first answer. It runs after the
+// reply: nobody should wait for a title.
+func (s *Server) titleSession(ctx context.Context, sessionID string, as *acpSession) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s.mu.Lock()
+	if as.leaving || as.stopTitle != nil || !as.untitled() {
+		s.mu.Unlock()
+		return
+	}
+	as.stopTitle = cancel
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		as.stopTitle = nil
+		s.mu.Unlock()
+	}()
+	go func() {
+		select {
+		case <-s.disconnected:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	title, err := as.sess.GenerateTitle(ctx)
+	if err != nil || ctx.Err() != nil || !as.setTitle(title, false) {
+		return
+	}
+	if err := as.persist(); err != nil {
+		slog.Warn("acp: save session title", "session", sessionID, "error", err)
+	}
+	s.titleChanged(sessionID, title)
+}
+
 func (s *Server) runPrompt(turnCtx context.Context, as *acpSession, p promptParams) (int, string, string) {
+	as.mu.Lock()
+	modelErr := as.modelErr
+	as.mu.Unlock()
+	if modelErr != nil {
+		return errCodeInternal, modelErr.Error(), ""
+	}
 	// Admit the untrusted prompt into durable, ordered core content before
 	// any user message is queued. Images are validated and durably committed
 	// to the store first; the session spine is appended only after admission
@@ -799,6 +947,7 @@ func (s *Server) runPrompt(turnCtx context.Context, as *acpSession, p promptPara
 	if err != nil {
 		return errCodeInternal, "stream failed: " + err.Error(), ""
 	}
+	as.checkpoint(true)
 
 	reason := engine.StopEndTurn
 	var failure string
@@ -809,32 +958,27 @@ func (s *Server) runPrompt(turnCtx context.Context, as *acpSession, p promptPara
 		case "thinking":
 			s.sessionUpdate(p.SessionID, textChunk("agent_thought_chunk", ev.Content))
 		case "tool_use":
-			s.sessionUpdate(p.SessionID, toolCall(ev.ToolID, ev.ToolName, ev.Content, "in_progress", as.sess.WorkingDir(), ev.ToolInput))
+			s.showCall(p.SessionID, as, ev.ToolID, ev.ToolName, ev.Content, "in_progress", ev.ToolInput)
 		case "tool_result":
-			s.sessionUpdate(p.SessionID, map[string]any{
-				"sessionUpdate": "tool_call_update",
-				"toolCallId":    ev.ToolID,
-				"status":        toolCallStatus(ev.ToolState),
-				"content":       toolOutput(ev.Content),
-			})
+			s.finishCall(p.SessionID, as, ev)
+		case "usage":
+			if ev.Usage != nil {
+				s.usageChanged(p.SessionID, as.sess, ev.Usage.PromptTokens+ev.Usage.CompletionTokens)
+			}
+			as.checkpoint(false)
 		case "error":
 			failure = ev.Content
 		case "done":
 			reason = ev.StopReason
 		}
 	}
+	s.stopCalls(p.SessionID, as)
 	// Cancelling makes the provider call fail, but the client asked for it.
 	if turnCtx.Err() != nil {
 		reason, failure = engine.StopCancelled, ""
 	}
 	stopReason := acpStopReason(reason)
 
-	if failure == "" && reason == engine.StopEndTurn && as.record != nil && as.record.Name == "" {
-		if title, titleErr := as.sess.GenerateTitle(turnCtx); titleErr == nil {
-			as.record.Name = title
-			s.sessionUpdate(p.SessionID, map[string]any{"sessionUpdate": "session_info_update", "title": title})
-		}
-	}
 	if err := as.persist(); err != nil {
 		return errCodeInternal, "save session: " + err.Error(), ""
 	}
@@ -867,17 +1011,36 @@ func (s *Server) handleCancel(msg rpcMessage) {
 	}
 }
 
-// toolCallKind maps a reflect tool name to the ACP ToolCall kind enum
-// (read | edit | delete | execute | fetch | other).
+// handleCancelRequest cancels the turn of a withdrawn prompt. Every other
+// request is answered soon anyway.
+func (s *Server) handleCancelRequest(msg rpcMessage) {
+	var p struct {
+		RequestID json.RawMessage `json:"requestId"`
+	}
+	if err := json.Unmarshal(msg.Params, &p); err != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, as := range s.sessions {
+		if as.cancel != nil && bytes.Equal(as.prompt, p.RequestID) {
+			as.cancel()
+		}
+	}
+}
+
+// toolCallKind maps a reflect tool name to the ACP ToolCall kind enum.
 func toolCallKind(toolName string) string {
 	switch strings.ToLower(strings.TrimSpace(toolName)) {
-	case "read", "glob", "grep", "ls", "codesearch", "outline", "fuzzyfind", "codematch", "codegraph", "impact":
+	case "read", "smartread", "ls", "outline":
 		return "read"
-	case "write", "edit", "multiedit", "structurededit", "patch", "notebookedit", "atomicmultiedit", "organizeimports":
+	case "glob", "grep", "codesearch", "fuzzyfind", "codematch", "codegraph", "impact", "searchx", "githistory":
+		return "search"
+	case "write", "edit", "multiedit", "structurededit", "patch", "notebookedit", "atomicmultiedit", "organizeimports", "autoimport", "strreplaceeditor":
 		return "edit"
 	case "delete":
 		return "delete"
-	case "bash", "powershell", "agent", "taskrun", "terminalcreate", "terminalsend", "terminalkill":
+	case "bash", "powershell", "monitor", "runcode", "agent", "taskrun", "terminalcreate", "terminalsend", "terminalkill", "autoverify":
 		return "execute"
 	case "webfetch", "websearch", "browser", "download", "agenticfetch":
 		return "fetch"
@@ -898,7 +1061,9 @@ func toolCallStatus(state engine.ToolState) string {
 }
 
 // permissionFnFor returns a PermissionFn that asks the ACP client to approve a
-// tool call via session/request_permission, falling back to denial on timeout.
+// tool call via session/request_permission. The request stays open until the
+// client answers, the turn ends or the client disconnects: people leave agents
+// working and come back later.
 //
 // Mapping onto the permission engine API: the engine's callback is bool-only
 // (allow once / deny this once), so allow_always/reject_always are honored by
@@ -910,13 +1075,17 @@ func toolCallStatus(state engine.ToolState) string {
 // never-allow, and destructive fail-closed stages, so allow_always cannot
 // override those. toolName/identity ride along as reflect extensions next to
 // the spec-shaped toolCall/options.
-func (s *Server) permissionFnFor(sessionID string, permsvc *engine.PermissionService) func(safety.PermissionRequest) {
+func (s *Server) permissionFnFor(sessionID string, as *acpSession) func(safety.PermissionRequest) {
 	return func(req safety.PermissionRequest) {
-		allowed, always := s.requestPermissionOutcome(req.Context, permissionRequestParams(sessionID, req))
-		if always && permsvc != nil {
+		call := s.permissionCall(sessionID, as, req)
+		allowed, always := s.requestPermissionOutcome(req.Context, permissionRequestParams(sessionID, req, call))
+		if always {
 			// Best-effort only: a failed remember degrades to allow-once
 			// for this call (the bool below still honors the selection).
-			permsvc.RememberSessionExact(req.ToolName, req.Identity, allowed)
+			as.sess.PermSvc().RememberSessionExact(req.ToolName, req.Identity, allowed)
+		}
+		if callID, _ := call["toolCallId"].(string); allowed && req.ToolID != "" {
+			s.callStatus(sessionID, callID, "in_progress")
 		}
 		if req.Response != nil {
 			req.Response <- allowed
@@ -925,18 +1094,13 @@ func (s *Server) permissionFnFor(sessionID string, permsvc *engine.PermissionSer
 }
 
 // permissionRequestParams builds the ACP v1 session/request_permission
-// params for one engine PermissionRequest.
-func permissionRequestParams(sessionID string, req safety.PermissionRequest) map[string]any {
+// params for one engine PermissionRequest about call.
+func permissionRequestParams(sessionID string, req safety.PermissionRequest, call map[string]any) map[string]any {
 	return map[string]any{
 		"sessionId": sessionID,
 		"toolName":  req.ToolName,
 		"identity":  req.Identity,
-		"toolCall": map[string]any{
-			"toolCallId": req.ToolID,
-			"title":      req.Summary,
-			"kind":       toolCallKind(req.ToolName),
-			"status":     "pending",
-		},
+		"toolCall":  call,
 		"options": []any{
 			map[string]any{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
 			map[string]any{"optionId": "allow_always", "name": "Allow always (this session, exact call)", "kind": "allow_always"},
@@ -999,14 +1163,15 @@ func (s *Server) requestPermission(ctx context.Context, params map[string]any) b
 
 // requestPermissionOutcome is requestPermission plus the always flag.
 func (s *Server) requestPermissionOutcome(ctx context.Context, params map[string]any) (allowed, always bool) {
-	resp, ok := s.callContext(ctx, "session/request_permission", params, 5*time.Minute)
+	resp, ok := s.callContext(ctx, "session/request_permission", params, 0)
 	if !ok {
 		return false, false
 	}
 	return permissionOutcome(resp)
 }
 
-// call sends a server-initiated JSON-RPC request and waits for the response.
+// callContext sends a server-initiated JSON-RPC request and waits for the
+// response, without a time limit if timeout is zero.
 func (s *Server) callContext(ctx context.Context, method string, params any, timeout time.Duration) (rpcMessage, bool) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1031,18 +1196,22 @@ func (s *Server) callContext(ctx context.Context, method string, params any, tim
 	rawID, _ := json.Marshal(id)
 	s.writeMessage(rpcMessage{JSONRPC: "2.0", ID: rawID, Method: method, Params: mustRaw(params)})
 
+	var expired <-chan time.Time
+	if timeout > 0 {
+		expired = time.After(timeout)
+	}
 	select {
 	case resp := <-ch:
 		return resp, ctx.Err() == nil
-	case <-ctx.Done():
-		return rpcMessage{}, false
-	case <-turnDone:
-		return rpcMessage{}, false
 	case <-s.disconnected:
 		return rpcMessage{}, false
-	case <-time.After(timeout):
-		return rpcMessage{}, false
+	case <-ctx.Done():
+	case <-turnDone:
+	case <-expired:
 	}
+	// The client can stop asking the user; an answer would come too late.
+	s.writeMessage(rpcMessage{JSONRPC: "2.0", Method: "$/cancel_request", Params: mustRaw(map[string]any{"requestId": id})})
+	return rpcMessage{}, false
 }
 
 func (s *Server) routeResponse(msg rpcMessage) {
@@ -1072,6 +1241,14 @@ func (s *Server) reply(id json.RawMessage, result any) {
 
 func (s *Server) writeError(id json.RawMessage, code int, message string) {
 	s.writeMessage(rpcMessage{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: code, Message: message}})
+}
+
+// writeUnknownSession is ACP's answer for a session that doesn't exist or
+// isn't open here.
+func (s *Server) writeUnknownSession(id json.RawMessage, sessionID string) {
+	s.writeMessage(rpcMessage{JSONRPC: "2.0", ID: id, Error: &rpcError{
+		Code: errCodeResourceNotFound, Message: "unknown sessionId", Data: map[string]any{"sessionId": sessionID},
+	}})
 }
 
 func (s *Server) sessionUpdate(sessionID string, update map[string]any) {

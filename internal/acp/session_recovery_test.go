@@ -142,7 +142,7 @@ func TestInitializeAdvertisesWhatTheServerDoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	caps := got.AgentCapabilities
-	for _, name := range []string{"list", "resume", "close"} {
+	for _, name := range []string{"list", "resume", "close", "delete", "title"} {
 		if caps.SessionCapabilities[name] == nil {
 			t.Errorf("sessionCapabilities.%s is missing", name)
 		}
@@ -189,13 +189,14 @@ func TestLoadReplaysToolActivityWithoutRunningIt(t *testing.T) {
 		}
 		got = append(got, strings.Join(line, " | "))
 	}
-	want := []string{
+	want := []string{ // the usage comes after the reply
 		"user_message_chunk fix it",
 		"a | completed | Read | package x | " + filepath.Join(cwd, "x.go"),
 		"b | failed | Bash | boom",
 		"agent_message_chunk again",
 		"a#2 | completed | Read | package y | /abs/y.go",
 		"c | failed | Bash | No result was recorded: the turn was interrupted.",
+		"usage_update ",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("replay:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -229,8 +230,8 @@ func TestResumeRestoresWithoutReplay(t *testing.T) {
 	cwd := t.TempDir()
 	save(t, &session.Session{ID: "saved", CWD: cwd, Messages: []session.Message{{Role: "user", Content: "hello"}, {Role: "assistant", Content: "hi"}}})
 	msgs := runServerWith(t, srv, []string{request(1, "session/resume", map[string]any{"sessionId": "saved", "cwd": cwd})})
-	if got := updates(t, msgs); len(got) != 0 {
-		t.Fatalf("resume sent %v", got)
+	if got := updates(t, msgs); len(got) != 1 || got[0]["sessionUpdate"] != "usage_update" {
+		t.Fatalf("resume sent %v, want only the usage", got)
 	}
 	var loaded LoadSessionResult
 	if err := json.Unmarshal(replyTo(t, msgs, 1).Result, &loaded); err != nil || loaded.MessageCount != 2 {

@@ -31,7 +31,7 @@ func (s *Server) handleEvents(msg rpcMessage) {
 	}
 	as := s.lookupSession(p.SessionID)
 	if as == nil {
-		s.writeError(msg.ID, errCodeInvalidParams, "unknown sessionId")
+		s.writeUnknownSession(msg.ID, p.SessionID)
 		return
 	}
 	s.reply(msg.ID, eventPage(as, p))
@@ -80,7 +80,7 @@ func (s *Server) handleWatchEvents(ctx context.Context, msg rpcMessage) {
 	for {
 		as := s.lookupSession(p.SessionID)
 		if as == nil {
-			s.writeError(msg.ID, errCodeInvalidParams, "unknown sessionId")
+			s.writeUnknownSession(msg.ID, p.SessionID)
 			return
 		}
 		change := as.sess.Persistence().Journal().Changed()

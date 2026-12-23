@@ -360,6 +360,9 @@ func TestServer_ImageCapabilityAdvertisement(t *testing.T) {
 			PromptCapabilities struct {
 				Image bool `json:"image"`
 			} `json:"promptCapabilities"`
+			Meta struct {
+				ImageCapability struct{ MaxBytes, MaxImagesPerTurn int }
+			} `json:"_meta"`
 		} `json:"agentCapabilities"`
 	}
 	if err := json.Unmarshal(msgs[0].Result, &initResp); err != nil {
@@ -367,6 +370,10 @@ func TestServer_ImageCapabilityAdvertisement(t *testing.T) {
 	}
 	if !initResp.AgentCapabilities.PromptCapabilities.Image {
 		t.Fatalf("expected image capability advertised true, got %+v", initResp)
+	}
+	limits := initResp.AgentCapabilities.Meta.ImageCapability
+	if want := attachment.DefaultLimits(); limits.MaxBytes != want.MaxImageBytes || limits.MaxImagesPerTurn != want.MaxImagesPerMessage {
+		t.Fatalf("picture limits = %+v, want those of %+v", limits, want)
 	}
 }
 

@@ -22,12 +22,18 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 - **ACP session recovery:** `session/load` replays tool calls with their results, without running anything again. New `session/resume` restores a session without replaying it. `session/list` returns ACP v1's fields and filters by folder. Sessions offer their work modes in the ACP v1 form.
 - **ACP client MCP servers:** servers in `mcpServers` join the session, and their tools ask for permission. Reflect tells the user about each server it can't use.
+- **ACP session options:** clients can change the mode, the model and the approval level of a session, also while Reflect is working. A chosen model stays with its session.
+- **ACP session management:** clients can rename and delete sessions.
+- **ACP file changes, usage and questions:** clients get the diff of an edit before it is approved and after it is made, the context size and cost after each model request, and the agent's questions as forms.
 - **`stop_reason`** in `reflect exec` output, daemon chat responses and RPC `agent_settled` events says why a turn ended early.
 
 ### Changed
 
 - `reflect exec` and `reflect -p` exit with an error when the turn ends before the request is finished: at a turn, usage or output limit, in a loop, or with checks still failing. They used to report success.
 - ACP prompts that fail return a JSON-RPC error instead of the stop reason `refusal`.
+- ACP `initialize` answers every client with version 1. It used to refuse clients that ask for another version.
+- ACP requests for an unknown session fail with `-32002`, as the protocol says, instead of `-32602`.
+- ACP permission requests no longer expire after five minutes. Reflect withdraws them when their turn ends.
 
 ### Security
 
@@ -39,6 +45,11 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - `"tools": true` in a `custom_providers` entry no longer makes every chat with that provider fail.
 - `reflect -p` starts without the model catalog when the selected provider is one of your `custom_providers`.
 - ACP `session/load` works in the folder the client names. It used to stay in the folder the session was saved with.
+- ACP sessions are saved during a turn. A crash used to lose the whole turn.
+- ACP `session/close` stops the running turn. It used to fail until the turn ended.
+- ACP replies no longer wait for the session's title.
+- ACP clients see every tool call as its own, also when the model uses an ID twice.
+- A large picture in an ACP prompt no longer ends Reflect. Messages can have up to 64 MiB instead of 8 MiB, and a longer one is refused.
 - Questions to the user no longer time out after 60 seconds.
 - A tool call whose arguments were cut off, for example by the output limit, is not run. The tool used to run with its defaults.
 - The model request for a session's title is part of the usage and cost.
