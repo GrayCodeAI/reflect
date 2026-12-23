@@ -392,11 +392,6 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 		return m, nil
 
 	case "/recover":
-		candidates := sessionfeature.RecoveryCandidates()
-		if len(candidates) == 0 {
-			m.messages = append(m.messages, displayMsg{role: "system", content: "No interrupted sessions found."})
-			return m, nil
-		}
 		if len(parts) >= 2 {
 			// Resume specific session
 			var note string
@@ -417,7 +412,7 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 			m.autoScroll = false
 			return m, nil
 		}
-		m.messages = append(m.messages, displayMsg{role: "system", content: sessionfeature.RecoveryReport(candidates)})
+		m.messages = append(m.messages, displayMsg{role: "system", content: sessionfeature.RecoveryReport(sessionfeature.RecoveryCandidates())})
 		return m, nil
 
 	case "/resume":

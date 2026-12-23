@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/eventlog"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
 
@@ -45,8 +46,8 @@ type RecoveryCandidate struct {
 	Age             time.Duration
 }
 
-// ScanForRecovery scans the sessions directory for sessions that may have been
-// interrupted (have WAL files or unresolved tool calls).
+// ScanForRecovery finds the sessions that stopped in the middle of a turn. A
+// session that is open now isn't one of them.
 func ScanForRecovery() []RecoveryCandidate {
 	dir := sessionsDir()
 	entries, err := os.ReadDir(dir)
@@ -122,10 +123,36 @@ func analyzeSessionForRecovery(id string, now time.Time) *RecoveryCandidate {
 	unresolved := findUnresolvedTools(s.Messages)
 	candidate.UnresolvedTools = unresolved
 
-	// Classify interruption
-	candidate.Interruption, candidate.LastToolName, candidate.LastToolID = classifyInterruption(s.Messages)
-
+	candidate.Interruption, candidate.LastToolName, candidate.LastToolID = s.interruption()
+	if candidate.Interruption == InterruptionNone {
+		return nil
+	}
+	lock, err := AcquireLock(id)
+	if err != nil {
+		return nil // it is working
+	}
+	lock.Release()
 	return candidate
+}
+
+// interruption says what the session was doing when it stopped, and
+// InterruptionNone if its last turn came to an end.
+func (s *Session) interruption() (kind InterruptionType, toolName, toolID string) {
+	kind, toolName, toolID = classifyInterruption(s.Messages)
+	if open, _ := HasInterruptedTurn(s.Events); open {
+		if kind == InterruptionNone {
+			kind = InterruptionMidResponse
+		}
+		return kind, toolName, toolID
+	}
+	// A crash can leave messages that the event log lacks. Whether the last
+	// answer among them is whole, nobody knows.
+	events, err := eventlog.DecodeWire(s.Events)
+	logged := err == nil && len(events) > 0 && len(eventlog.ProjectMessages(events)) >= len(s.Messages)
+	if logged || kind == InterruptionMidResponse {
+		return InterruptionNone, "", ""
+	}
+	return kind, toolName, toolID
 }
 
 // findUnresolvedTools returns tool_use IDs that have no matching tool_result.
@@ -277,7 +304,7 @@ func ResumeSession(sessionID string) (*Session, string, error) {
 	}
 
 	// Detect interrupted turns
-	interruption, toolName, _ := classifyInterruption(s.Messages)
+	interruption, toolName, _ := s.interruption()
 	if interruption != InterruptionNone {
 		switch interruption {
 		case InterruptionMidTool:
@@ -378,11 +405,6 @@ func FormatRecoveryCandidates(candidates []RecoveryCandidate) string {
 	b.WriteString(strings.Repeat("─", 60) + "\n")
 
 	for i, c := range candidates {
-		shortID := c.SessionID
-		if len(shortID) > 8 {
-			shortID = shortID[:8]
-		}
-
 		var status string
 		switch c.Interruption {
 		case InterruptionMidTool:
@@ -398,7 +420,7 @@ func FormatRecoveryCandidates(candidates []RecoveryCandidate) string {
 		}
 
 		age := formatAge(c.Age)
-		b.WriteString(fmt.Sprintf("%d. [%s] %s\n", i+1, shortID, status))
+		b.WriteString(fmt.Sprintf("%d. [%s] %s\n", i+1, c.SessionID, status))
 		b.WriteString(fmt.Sprintf("   %s · %d msgs · %s\n\n", c.CWD, c.MessageCount, age))
 	}
 

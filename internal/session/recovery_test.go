@@ -1,9 +1,12 @@
 package session
 
 import (
+	"maps"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/eventlog"
 )
 
 // ---------------------------------------------------------------------------
@@ -122,6 +125,62 @@ func TestClassifyInterruption_RegularUserMessage(t *testing.T) {
 	interruption, _, _ := classifyInterruption(messages)
 	if interruption != InterruptionAwaitingInput {
 		t.Errorf("expected InterruptionAwaitingInput, got %s", interruption)
+	}
+}
+
+// `reflect recover` used to offer every session, as each ends with an answer.
+func TestScanFindsOnlyUnfinishedSessions(t *testing.T) {
+	setTestSessionsDir(t, t.TempDir())
+	prompt, answer := Message{Role: "user", Content: "fix it"}, Message{Role: "assistant", Content: "Done."}
+	call := Message{Role: "assistant", ToolUse: []ToolCall{{ID: "1", Name: "Bash"}}}
+	logged := func(finished bool, messages ...Message) []eventlog.WireEvent {
+		log := eventlog.New(nil)
+		log.AppendTurnStart(1)
+		for _, m := range messages {
+			log.AppendSurface(map[string]eventlog.Type{"user": eventlog.UserMessage, "assistant": eventlog.AssistantMsg}[m.Role],
+				eventlog.Message{Role: m.Role, Content: m.Content}, "append", 0, 0, nil)
+		}
+		if finished {
+			log.AppendTurnEnd(1, "stop")
+		}
+		wire, err := eventlog.MarshalWire(log.Snapshot())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wire
+	}
+	for _, s := range []*Session{
+		{ID: "finished", Messages: []Message{prompt, answer}, Events: logged(true, prompt, answer)},
+		{ID: "finished-without-log", Messages: []Message{prompt, answer}},
+		{ID: "failed", Messages: []Message{prompt}, Events: logged(true, prompt)},
+		{ID: "answering", Messages: []Message{prompt, answer}, Events: logged(false, prompt, answer)},
+		{ID: "tool-without-log", Messages: []Message{prompt, call}},
+		{ID: "crashed-later", Messages: []Message{prompt, answer}, Events: logged(true, prompt, answer)},
+		{ID: "working", Messages: []Message{prompt}, Events: logged(false, prompt)},
+	} {
+		if err := Save(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	crashedWAL(t, "crashed-later", Message{Role: "user", Content: "and now the tests"})
+	lock, err := AcquireLock("working")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+
+	got := map[string]InterruptionType{}
+	for _, c := range ScanForRecovery() {
+		got[c.SessionID] = c.Interruption
+	}
+	want := map[string]InterruptionType{
+		"answering": InterruptionMidResponse, "tool-without-log": InterruptionMidTool, "crashed-later": InterruptionAwaitingInput,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("interrupted: %v, want %v", got, want)
+	}
+	if _, note, err := ResumeSession("finished"); err != nil || strings.Contains(note, "interrupted") {
+		t.Errorf("resuming a finished session says %q, %v", note, err)
 	}
 }
 
@@ -248,8 +307,8 @@ func TestFormatRecoveryCandidates_SingleMidTool(t *testing.T) {
 		},
 	}
 	result := FormatRecoveryCandidates(candidates)
-	if !strings.Contains(result, "abc12345") {
-		t.Error("expected short session ID in output")
+	if !strings.Contains(result, "abc12345def") {
+		t.Error("expected the whole session ID, which `reflect recover` needs")
 	}
 	if !strings.Contains(result, "Bash") {
 		t.Error("expected tool name 'Bash' in output")

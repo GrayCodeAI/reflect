@@ -110,6 +110,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - The terminal UI uses the model of a `custom_providers` entry when you haven't chosen one, and the one given with `--provider` and `--model`. It answered every message with "finish setup", or took the saved model instead of the one given. It also no longer warns about a key for Anthropic if you never chose Anthropic. A model saved in another window doesn't switch this one.
 - The cost of a model without a listed price, such as one on your own server, is shown as unknown everywhere, also after resuming the session. The footer, `/cost`, `reflect usage`, `reflect cost` and JSON output showed a guess as if it were the price. A budget still counts such models by an estimate, and says so when it ends a run.
 - `reflect stats` and the daemon's `/v1/stats` show your sessions, tools, models and costs. They read a file that Reflect never wrote and were always empty. `reflect usage --json` has the start and end of its time window.
+- `reflect recover`, `/recover`, `--recover` and `reflect doctor` name only sessions that stopped in the middle of a turn, with an ID that `reflect recover` accepts. They named every saved session.
 - The examples for scripts in the headless guide work: the answer of `reflect -p --output-format json` is in `result`.
 
 ## [1.3.1] — 2026-12-15
