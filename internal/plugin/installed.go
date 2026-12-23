@@ -224,11 +224,11 @@ func InstalledTools(cwd string) ([]*PluginToolAdapter, error) {
 			slog.Warn("plugin tools withheld pending extension consent", "plugin", p.manifest.Name, "error", err)
 			continue
 		}
-		if err := p.validateTools(); err != nil {
-			return nil, err
-		}
-		if err := checkDependencies(p, packages); err != nil {
-			return nil, err
+		// Turning off or updating another plugin can break this one. That
+		// costs its tools, not the session.
+		if err := errors.Join(p.validateTools(), checkDependencies(p, packages)); err != nil {
+			slog.Warn("plugin tools left out", "plugin", p.manifest.Name, "error", err)
+			continue
 		}
 		dp := &DynamicPlugin{Plugin: *manifestV2ToPlugin(p.manifest, p.dir), ManifestV2: p.manifest, State: StateActive}
 		dm.plugins[dp.Name] = dp
@@ -236,7 +236,8 @@ func InstalledTools(cwd string) ([]*PluginToolAdapter, error) {
 			adapter := &PluginToolAdapter{plugin: dp, tool: t, manager: dm}
 			key := strings.ToLower(adapter.Name())
 			if seen[key] {
-				return nil, fmt.Errorf("multiple plugins provide tool %q", adapter.Name())
+				slog.Warn("plugin tool left out: another plugin provides it", "plugin", p.manifest.Name, "tool", adapter.Name())
+				continue
 			}
 			seen[key] = true
 			out = append(out, adapter)

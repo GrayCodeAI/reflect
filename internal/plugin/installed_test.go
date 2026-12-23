@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/GrayCodeAI/reflect/internal/hooks"
@@ -63,6 +64,58 @@ func TestInstalledToolsHonorScopeTrustAndShadowing(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertTools(1)
+}
+
+// Every new session asks for the tools, so an error here would stop them all.
+func TestABrokenPluginLosesOnlyItsOwnTools(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	t.Setenv("REFLECT_CONFIG_DIR", t.TempDir())
+	t.Setenv("REFLECT_MANAGED_PLUGINS", "")
+	project := t.TempDir()
+	write := func(m ManifestV2) {
+		t.Helper()
+		m.Version = "1.0.0"
+		if err := WriteManifestV2(filepath.Join(pluginsDir(), m.Name), &m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := func() []string {
+		t.Helper()
+		tools, err := InstalledTools(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, tool := range tools {
+			names = append(names, tool.plugin.Name)
+		}
+		slices.Sort(names)
+		return names
+	}
+	call := []ManifestTool{{Name: "call", Command: "cat"}}
+	write(ManifestV2{Name: "base", Tools: call})
+	write(ManifestV2{Name: "user", Tools: call, Dependencies: []string{"base"}})
+	write(ManifestV2{Name: "alone", Tools: call})
+	for _, name := range []string{"base", "user", "alone"} {
+		if err := SetInstalledEnabled(project, name, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := names(); !slices.Equal(got, []string{"alone", "base", "user"}) {
+		t.Fatalf("all plugins on: tools of %q", got)
+	}
+	if err := SetInstalledEnabled(project, "base", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(); !slices.Equal(got, []string{"alone"}) {
+		t.Errorf("base off: tools of %q", got)
+	}
+	if err := SetInstalledEnabled(project, "base", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(); !slices.Equal(got, []string{"alone", "base", "user"}) {
+		t.Errorf("base on again: tools of %q", got)
+	}
 }
 
 func TestInstalledDaemonOnlyRunsWhenToolIsCalled(t *testing.T) {
