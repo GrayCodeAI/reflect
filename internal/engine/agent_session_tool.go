@@ -568,6 +568,9 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 			}
 		}
 	}
+	if streamErr == nil {
+		streamErr = ctx.Err()
+	}
 
 	parentID := strings.TrimSpace(norm.ParentSession)
 	if parentID == "" {

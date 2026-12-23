@@ -223,3 +223,28 @@ func TestAgentTool_LookupReportsFailure(t *testing.T) {
 		t.Fatalf("failed sub-agent reported as %q: %q", env.Status, env.FullOutput)
 	}
 }
+
+// When a sub-agent fails, the model needs what it found so far and the place of
+// its unfinished work.
+func TestAgentTools_FailureKeepsPartialWork(t *testing.T) {
+	ctx := WithToolContext(t.Context(), &ToolContext{
+		AgentSpawnFn: func(context.Context, agentcontracts.SpawnRequest) (agentcontracts.SpawnResult, error) {
+			return agentcontracts.SpawnResult{
+				Status: agentcontracts.StatusFailed, Output: "half an answer", WorktreePath: "/work/fix", WorktreeKept: true,
+			}, context.DeadlineExceeded
+		},
+	})
+	out, err := AgentTool{}.Execute(ctx, json.RawMessage(`{"prompt":"fix it"}`))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("error = %v", err)
+	}
+	all, err := MultiAgentTool{}.Execute(ctx, json.RawMessage(`{"tasks":["fix it"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for tool, out := range map[string]string{"Agent": out, "MultiAgent": all} {
+		if !strings.Contains(out, "half an answer") || !strings.Contains(out, "/work/fix") {
+			t.Errorf("%s returned %q", tool, out)
+		}
+	}
+}

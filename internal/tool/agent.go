@@ -181,10 +181,12 @@ func (AgentTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 	}
 
 	res, err := tc.AgentSpawnFn(ctx, req)
-	if err != nil {
+	if err != nil && res.Output == "" && !res.WorktreeKept {
 		return "", err
 	}
-	return agentEnvelopeFromResult(res), nil
+	// After a failure, the model still gets what the sub-agent found and where
+	// its unfinished work is.
+	return agentEnvelopeFromResult(res), err
 }
 
 func agentEnvelopeWithID(id, status, output string) string {
@@ -380,7 +382,7 @@ func (MultiAgentTool) Execute(ctx context.Context, input json.RawMessage) (strin
 		if r.err != nil {
 			errRes := r.res
 			errRes.Status = "error"
-			errRes.Output = r.err.Error()
+			errRes.Output = strings.TrimSpace(r.err.Error() + "\n" + errRes.Output)
 			envelopes[i] = json.RawMessage(agentEnvelopeFromResult(errRes))
 		} else {
 			okRes := r.res

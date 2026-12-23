@@ -13,7 +13,8 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
-// scriptedModel answers each model call from the transcript it receives.
+// scriptedModel answers each model call from the transcript it receives. It
+// never answers if it returns nil.
 type scriptedModel func(messages []types.RelayMessage) []types.RelayStreamEvent
 
 func (m scriptedModel) Chat(context.Context, []types.RelayMessage, types.ChatOptions) (*types.RelayResponse, error) {
@@ -26,7 +27,9 @@ func (m scriptedModel) StreamChatContinue(_ context.Context, messages []types.Re
 	for _, ev := range events {
 		ch <- ev
 	}
-	close(ch)
+	if events != nil {
+		close(ch)
+	}
 	return &types.StreamResult{Events: ch}, nil
 }
 
@@ -210,5 +213,20 @@ func TestValidationReportIsComplete(t *testing.T) {
 	}
 	if got := git("branch", "--list", feat.Branch); got == "" {
 		t.Error("validation deleted the branch it was asked to judge")
+	}
+}
+
+func TestMissionWorkerOutOfTimeFails(t *testing.T) {
+	m, git := missionWithModel(t, func([]types.RelayMessage) []types.RelayStreamEvent { return nil })
+	m.Config.PerWorkerTimeout = 500 * time.Millisecond
+	m.Config.MaxRetriesPerFeat = 1
+	if err := m.Run(t.Context(), EngineWorker("test", "test-model", "system")); err != nil {
+		t.Fatal(err)
+	}
+	if feat := m.Features[0]; feat.Status != FeatureFailed {
+		t.Errorf("a worker that ran out of time is %q", feat.Status)
+	}
+	if got := git("worktree", "list"); strings.Contains(got, "\n") {
+		t.Errorf("worker worktree left behind:\n%s", got)
 	}
 }
