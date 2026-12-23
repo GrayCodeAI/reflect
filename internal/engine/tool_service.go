@@ -1391,6 +1391,9 @@ func (s *ToolService) PostProcess(ctx context.Context, result toolExecResult, tu
 		if isErr {
 			execErr = fmt.Errorf("%s", output)
 		}
+		if result.reason == ToolReasonPermission || result.reason == ToolReasonApproval {
+			execErr = errToolRefused
+		}
 		if toolResult := life.Pipeline().PostToolExecution(result.tc.Name, result.tc.Arguments, output, execErr); toolResult != nil {
 			if toolResult.StallWarning != "" {
 				output += "\n\n" + toolResult.StallWarning

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -435,6 +436,9 @@ func (p *IntegrationPipeline) PostResponse(response string, messages []types.Rel
 // PostToolExecution Pipeline
 // ---------------------------------------------------------------------------
 
+// errToolRefused marks a call that a rule or the user refused: it never ran.
+var errToolRefused = errors.New("tool call refused")
+
 // PostToolExecution runs checks after a tool completes: stall detection, lint,
 // test, error recovery, workspace state update, timeline record, and command
 // history update.
@@ -449,6 +453,9 @@ func (p *IntegrationPipeline) PostToolExecution(toolName string, args map[string
 	stallResult := p.StallDetector.Check()
 	if stallResult != nil && stallResult.IsStalled {
 		result.StallWarning = stallResult.Suggestion
+	}
+	if errors.Is(err, errToolRefused) {
+		return result // nothing to lint, to recover from or to record
 	}
 
 	// 2. Run lint if a file was edited
