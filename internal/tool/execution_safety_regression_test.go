@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/sandbox"
 	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/GrayCodeAI/reflect/internal/terminal"
 )
 
 func TestReadOnlyBashCannotWriteThroughSed(t *testing.T) {
@@ -39,6 +41,46 @@ func TestSandboxRejectsBackgroundExecution(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "sandbox") {
 		t.Fatalf("background execution must not bypass sandboxing: %v", err)
 	}
+}
+
+// Only Bash can run a command in the sandbox, so nothing else may run one.
+func TestSandboxKeepsCommandsOffTheHost(t *testing.T) {
+	storage.SetTestDirs(t, t.TempDir())
+	fakePowerShell(t)
+	tools := map[Tool]string{
+		JobsTool{}:       `{"action":"run","command":"touch made"}`,
+		MonitorTool{}:    `{"command":"touch made"}`,
+		PowerShellTool{}: `{"command":"touch made"}`,
+		TerminalCreateTool{Store: terminal.NewStore()}: `{"command":"touch made"}`,
+	}
+	for name, cfg := range map[string]*sandbox.Config{
+		"settings":          nil,
+		"sandboxed session": {Mode: sandbox.ModeOS, Preset: sandbox.PresetWorkspaceWrite},
+	} {
+		t.Setenv("REFLECT_SANDBOX", "bwrap")
+		if cfg != nil {
+			t.Setenv("REFLECT_SANDBOX", "")
+		}
+		ctx := WithToolContext(t.Context(), &ToolContext{WorkingDir: t.TempDir(), Sandbox: cfg, TerminalOwner: func() string { return "s" }})
+		for tool, input := range tools {
+			if _, err := tool.Execute(ctx, json.RawMessage(input)); err == nil || !strings.Contains(err.Error(), "sandbox") {
+				t.Errorf("%s: %s left the sandbox: %v", name, tool.Name(), err)
+			}
+		}
+	}
+}
+
+// fakePowerShell puts a pwsh on PATH that runs its command with sh.
+func fakePowerShell(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX helper fixture")
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "pwsh"), []byte("#!/bin/sh\nexec sh -c \"$4\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func TestReadOnlyGitDisablesRepositoryPrograms(t *testing.T) {

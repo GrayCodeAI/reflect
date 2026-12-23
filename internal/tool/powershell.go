@@ -85,6 +85,9 @@ func (PowerShellTool) Execute(ctx context.Context, input json.RawMessage) (strin
 	if IsSuspicious(p.Command) || IsPowerShellSuspicious(p.Command) {
 		return "", fmt.Errorf("command blocked: flagged as suspicious")
 	}
+	if err := requireHostShell(ctx); err != nil {
+		return "", err
+	}
 
 	timeout := 120 * time.Second
 	if p.Timeout > 0 {

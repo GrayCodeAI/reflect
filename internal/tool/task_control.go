@@ -263,6 +263,9 @@ func (MonitorTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 	if err := validateShellCommand(ctx, strings.TrimSpace(p.Command)); err != nil {
 		return "", err
 	}
+	if err := requireHostShell(ctx); err != nil {
+		return "", err
+	}
 	maxRun := p.MaxRuntimeSec
 	if maxRun <= 0 {
 		maxRun = 300

@@ -134,6 +134,9 @@ func (JobsTool) Execute(ctx context.Context, input json.RawMessage) (string, err
 		if err := validateShellCommand(ctx, p.Command); err != nil {
 			return "", err
 		}
+		if err := requireHostShell(ctx); err != nil {
+			return "", err
+		}
 		label := p.Label
 		if label == "" {
 			label = p.Command

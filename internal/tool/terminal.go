@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GrayCodeAI/reflect/internal/config"
-
 	"github.com/GrayCodeAI/reflect/internal/terminal"
 )
 
@@ -30,9 +28,8 @@ func LocalPTYAllowedForSetting(setting, preset string) bool {
 }
 
 func terminalAccess(ctx context.Context, custom *terminal.Store, requested string) (*terminal.Store, string, error) {
-	settings := config.LoadSettings()
-	if !LocalPTYAllowedForSetting(settings.Sandbox, settings.SandboxPreset) {
-		return nil, "", fmt.Errorf("local terminals are unavailable with the configured sandbox")
+	if err := requireHostShell(ctx); err != nil {
+		return nil, "", err
 	}
 	owner := strings.TrimSpace(requested)
 	tc := GetToolContext(ctx)

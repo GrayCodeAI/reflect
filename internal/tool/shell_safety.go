@@ -2,9 +2,25 @@ package tool
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/GrayCodeAI/reflect/internal/sandbox"
 )
+
+// requireHostShell reports an error when commands have to run in a sandbox.
+// Every tool except Bash calls it, because they start their shell on the host.
+func requireHostShell(ctx context.Context) error {
+	cfg, err := resolveBashSandboxConfigCtx(ctx, sandbox.Config{})
+	if err != nil {
+		return err
+	}
+	if sandbox.Enabled(cfg) {
+		return errors.New("unavailable with the configured sandbox; run the command with Bash")
+	}
+	return nil
+}
 
 // validateShellCommand applies the full Bash safety stack to a shell command
 // string. It is shared by BashTool and the persistent-terminal tools so that
