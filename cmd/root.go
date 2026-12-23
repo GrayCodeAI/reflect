@@ -148,6 +148,9 @@ Run reflect and use /config to set up your first provider.`, registeredProviderC
 		if err := validateRootFlags(); err != nil {
 			return err
 		}
+		if err := reflectconfig.SetRunOverride(settingsFlag); err != nil {
+			return fmt.Errorf("--settings: %w", err)
+		}
 		if dangerouslySkipPermissions {
 			if err := confirmDangerousSkipPermissions(); err != nil {
 				return err

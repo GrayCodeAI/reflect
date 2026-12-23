@@ -503,7 +503,7 @@ func missionSessionFactory(settings reflectconfig.Settings, p profile.Plan) miss
 		if extRuntime := loadExtensionRuntime(""); extRuntime != nil {
 			sess.SetToolHooks(extRuntime.RegisterInterceptors)
 		}
-		return sess, nil
+		return sess, applyPermissionSettings(sess, settings)
 	}
 }
 

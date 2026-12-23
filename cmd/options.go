@@ -453,9 +453,6 @@ func configureSession(sess *engine.Session, settings reflectconfig.Settings, max
 }
 
 func configureSessionStartup(sess *engine.Session, settings reflectconfig.Settings, maxTurnsOverride ...int) error {
-	if err := reflectconfig.CheckGlobalSettings(); err != nil {
-		return err
-	}
 	p, err := activeHarnessPlan()
 	if err != nil {
 		return err
@@ -513,12 +510,8 @@ func configureSessionStartup(sess *engine.Session, settings reflectconfig.Settin
 	}
 	sess.SetVerifyLoopConfig(verifyCfg)
 
-	allowSpecs := append(append([]string{}, settings.AutoAllow...), settings.AllowedTools...)
-	allowSpecs = append(allowSpecs, parseToolListFromCLI(allowedToolsFlag)...)
-	denySpecs := append([]string{}, settings.DisallowedTools...)
-	denySpecs = append(denySpecs, parseToolListFromCLI(disallowedToolsFlag)...)
-	if !sess.PermSvc().ReplaceSessionRules(allowSpecs, denySpecs) {
-		return fmt.Errorf("initialize session permission rules: permission service unavailable")
+	if err := applyPermissionSettings(sess, settings); err != nil {
+		return err
 	}
 
 	if dryRunFlag {
@@ -633,6 +626,26 @@ func configureSessionStartup(sess *engine.Session, settings reflectconfig.Settin
 	if extRuntime := loadExtensionRuntime(sess.WorkingDir()); extRuntime != nil {
 		attachExtensions(sess, extRuntime)
 	}
+	return nil
+}
+
+// applyPermissionSettings gives sess the user's permission rules and overrides.
+// Setting the autonomy level later keeps them.
+func applyPermissionSettings(sess *engine.Session, settings reflectconfig.Settings) error {
+	if err := reflectconfig.CheckGlobalSettings(); err != nil {
+		return err
+	}
+	allowSpecs := append(append([]string{}, settings.AutoAllow...), settings.AllowedTools...)
+	allowSpecs = append(allowSpecs, parseToolListFromCLI(allowedToolsFlag)...)
+	denySpecs := append([]string{}, settings.DisallowedTools...)
+	denySpecs = append(denySpecs, parseToolListFromCLI(disallowedToolsFlag)...)
+	perm := sess.PermSvc()
+	if !perm.ReplaceSessionRules(allowSpecs, denySpecs) {
+		return fmt.Errorf("initialize session permission rules: permission service unavailable")
+	}
+	perm.SetNeverAllow(settings.NeverAllow)
+	perm.SetSpecAllowTests(settings.SpecAllowTests)
+	perm.ApplyAutonomyOverrides(settings.AutonomyOverrides)
 	return nil
 }
 

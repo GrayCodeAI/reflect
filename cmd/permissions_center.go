@@ -464,6 +464,9 @@ func savePermissionSettings(scope string, settings reflectconfig.Settings, level
 		target.AutoAllow = append([]string{}, settings.AutoAllow...)
 		target.AllowedTools = append([]string{}, settings.AllowedTools...)
 		target.DisallowedTools = append([]string{}, settings.DisallowedTools...)
+		target.NeverAllow = settings.NeverAllow
+		target.AutonomyOverrides = settings.AutonomyOverrides
+		target.SpecAllowTests = settings.SpecAllowTests
 		target.Autonomy = settings.Autonomy
 		target.AutonomyExplicit = true
 		if err := reflectconfig.SaveGlobal(target); err != nil {

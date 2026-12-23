@@ -62,6 +62,9 @@ func scriptedProvider(t *testing.T) string {
 		case strings.Contains(ask, "LOOP"):
 			finish = "tool_calls"
 			delta = fmt.Sprintf(`{"tool_calls":[{"index":0,"id":"c%d","type":"function","function":{"name":"Read","arguments":"{\"file_path\":\"note.txt\"}"}}]}`, len(req.Messages))
+		case strings.Contains(ask, "TOUCH") && req.Messages[len(req.Messages)-1].Role != "tool":
+			finish = "tool_calls"
+			delta = `{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"Bash","arguments":"{\"command\":\"touch touched\"}"}}]}`
 		case strings.Contains(ask, "CUT"):
 			finish = "length"
 		}
