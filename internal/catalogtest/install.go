@@ -18,7 +18,7 @@ var (
 )
 
 // InstallGlobal writes the test catalog to a temp file and sets RELAY_MODEL_CATALOG_PATH.
-// Call from TestMain; returns cleanup to unset env.
+// Call from TestMain; the returned cleanup undoes both.
 func InstallGlobal() (cleanup func()) {
 	globalOnce.Do(func() {
 		dir, err := os.MkdirTemp("", "reflect-catalog-*")
@@ -35,6 +35,7 @@ func InstallGlobal() (cleanup func()) {
 	})
 	return func() {
 		_ = os.Unsetenv("RELAY_MODEL_CATALOG_PATH")
+		_ = os.RemoveAll(filepath.Dir(globalPath))
 	}
 }
 
@@ -63,8 +64,9 @@ func ForgetPrices(t testing.TB, models ...string) {
 			t.Fatalf("catalogtest: no model %q", id)
 		}
 		delete(model, "context_window")
-		for _, offering := range catalog["offerings"].([]any) {
-			if offering := offering.(map[string]any); offering["canonical_model_id"] == id {
+		offerings, _ := catalog["offerings"].([]any)
+		for _, o := range offerings {
+			if offering, _ := o.(map[string]any); offering["canonical_model_id"] == id {
 				offering["pricing"] = map[string]any{"status": "unknown"}
 			}
 		}

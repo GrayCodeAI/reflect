@@ -233,10 +233,15 @@ tar -czf "$out/fake-1.0.0.tgz" -C "$out/pkg" .
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	downloads := t.TempDir()
+	t.Setenv("TMPDIR", downloads)
 	// The fake npm tarball lacks a package.json in the extraction root;
 	// Install must fail rather than installing an empty package.
 	if _, err := Install(context.Background(), "fake@1.0.0"); err == nil {
 		t.Fatal("expected error for npm tarball without package.json")
+	}
+	if left, err := os.ReadDir(downloads); err != nil || len(left) != 0 {
+		t.Errorf("the download is still there: %v, %v", left, err)
 	}
 }
 

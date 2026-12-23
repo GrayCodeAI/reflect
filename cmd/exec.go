@@ -933,12 +933,10 @@ func dispatchSkill(runner skillRunner, prompt string) (string, error) {
 }
 
 func createExecWorktree(repoDir, baseBranch, branch string) (string, error) {
-	cmd := exec.CommandContext(context.Background(), "mktemp", "-d")
-	out, err := cmd.Output()
+	wtPath, err := os.MkdirTemp("", "reflect-worktree-*")
 	if err != nil {
 		return "", err
 	}
-	wtPath := strings.TrimSpace(string(out))
 
 	gitCmd := exec.CommandContext(context.Background(), "git", "worktree", "add", "-b", branch, wtPath, baseBranch) // #nosec G204 -- fixed command 'git' with args, not user-controlled binary
 	gitCmd.Dir = repoDir
@@ -1220,7 +1218,6 @@ func execOnceInWorktree(prompt string, attemptIdx int, gha GHAContext) (*ExecRes
 		TokensIn:   totalIn,
 		TokensOut:  totalOut,
 		TurnsTaken: turns,
-		Duration:   time.Since(time.Now()).Round(time.Millisecond).String(),
 		Model:      effectiveModel,
 		Error:      execErr,
 		StopReason: stopReason,

@@ -67,6 +67,8 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - In a run without a user, a refused tool call says that nobody can approve it, instead of "denied by user".
 - `reflect sessions list` no longer shows the list of open permission requests as a session. Deleting a session deletes that list too.
 - `reflect exec --fanout` keeps to the autonomy level in your settings when `--auto` isn't given.
+- Worktrees for `reflect exec` and missions can be created on Windows.
+- Installing a package from npm no longer leaves its download in the temporary folder.
 - ACP `session/close` stops the running turn. It used to fail until the turn ended.
 - ACP replies no longer wait for the session's title.
 - ACP clients see every tool call as its own, also when the model uses an ID twice.

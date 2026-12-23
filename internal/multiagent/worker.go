@@ -371,11 +371,10 @@ func ReadOnlyValidationWorker(provider, model, systemPrompt string) WorkerFunc {
 // createWorktree checks out branch, created from baseBranch unless it exists, in
 // a temporary directory. Without a branch it checks out baseBranch detached.
 func createWorktree(ctx context.Context, repoDir, baseBranch, branch string) (string, error) {
-	dir, err := exec.CommandContext(ctx, "mktemp", "-d").Output()
+	wtPath, err := os.MkdirTemp("", "reflect-worktree-*")
 	if err != nil {
 		return "", err
 	}
-	wtPath := strings.TrimSpace(string(dir))
 
 	args := []string{"worktree", "add", "-b", branch, wtPath, baseBranch}
 	switch {
