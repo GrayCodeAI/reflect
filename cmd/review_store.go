@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -180,14 +181,19 @@ func (s *ReviewStore) Get(id int64) (*ReviewRecord, error) {
 	))
 }
 
-// GetBySHA retrieves the latest review for a commit.
+// GetBySHA retrieves the latest review for a commit, given in full or by the
+// start of its name. It returns nil if there is none.
 func (s *ReviewStore) GetBySHA(sha string) (*ReviewRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.scanOne(s.db.QueryRowContext(
+	r, err := s.scanOne(s.db.QueryRowContext(
 		context.Background(),
-		"SELECT id, sha, status, findings_json, report, max_severity, tokens_used, created_at, updated_at FROM reviews WHERE sha=? ORDER BY created_at DESC LIMIT 1", sha,
+		"SELECT id, sha, status, findings_json, report, max_severity, tokens_used, created_at, updated_at FROM reviews WHERE substr(sha, 1, length(?1))=?1 ORDER BY id DESC LIMIT 1", sha,
 	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return r, err
 }
 
 // ListOpen returns all reviews with open/pending/running status.

@@ -4,6 +4,7 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -72,47 +73,50 @@ Report each issue with: File, Line (approx), Severity (critical/high/medium/low)
 }
 
 // Run executes all concerns concurrently, then deduplicates and orders the
-// findings before producing the human-readable report.
-func Run(ctx context.Context, files []string, concerns []Concern, chat ChatFunc) ([]Finding, string) {
+// findings before producing the human-readable report. The error names the
+// concerns that could not be reviewed; the others may still have findings.
+func Run(ctx context.Context, files []string, concerns []Concern, chat ChatFunc) ([]Finding, string, error) {
 	if len(files) == 0 || len(concerns) == 0 {
-		return nil, "No files or concerns specified."
+		return nil, "No files or concerns specified.", nil
 	}
 	if chat == nil {
-		return nil, "No LLM chat function provided."
+		return nil, "No LLM chat function provided.", errors.New("no model to review with")
 	}
 
 	var mu sync.Mutex
 	var all []Finding
+	failed := make([]error, len(concerns))
 	var wg sync.WaitGroup
-	for _, concern := range concerns {
-		wg.Add(1)
-		go func(c Concern) {
-			defer wg.Done()
-			findings := runConcern(ctx, files, c, chat)
+	for i, concern := range concerns {
+		wg.Go(func() {
+			var findings []Finding
+			findings, failed[i] = RunConcern(ctx, files, concern, chat)
 			mu.Lock()
 			all = append(all, findings...)
 			mu.Unlock()
-		}(concern)
+		})
 	}
 	wg.Wait()
 
 	all = deduplicate(all)
 	sortFindings(all)
-	return all, FormatReport(all)
-}
-
-func runConcern(ctx context.Context, files []string, concern Concern, chat ChatFunc) []Finding {
-	response, err := chat(ctx, BuildPrompt(files, concern))
+	report, err := FormatReport(all), errors.Join(failed...)
 	if err != nil {
-		return nil
+		report = "The review is incomplete:\n" + err.Error() + "\n\n" + report
 	}
-	return ParseFindings(response, concern.Name)
+	return all, report, err
 }
 
-// RunConcern exposes one concern execution for composition and compatibility
-// adapters that need to inspect a single pipeline leg.
-func RunConcern(ctx context.Context, files []string, concern Concern, chat ChatFunc) []Finding {
-	return runConcern(ctx, files, concern, chat)
+// RunConcern reviews one concern.
+func RunConcern(ctx context.Context, files []string, concern Concern, chat ChatFunc) ([]Finding, error) {
+	response, err := chat(ctx, BuildPrompt(files, concern))
+	if err == nil && strings.TrimSpace(response) == "" {
+		err = errors.New("the model gave an empty answer")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", concern.Name, err)
+	}
+	return ParseFindings(response, concern.Name), nil
 }
 
 type llmFinding struct {

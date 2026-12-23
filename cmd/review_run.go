@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,16 +40,41 @@ func init() {
 	reviewCmd.AddCommand(reviewRunCmd)
 }
 
-func runReviewRun(_ *cobra.Command, args []string) error {
-	sha := args[0]
-
-	// Resolve short SHA to full.
-	if len(sha) < 40 {
-		out, err := exec.CommandContext(context.Background(), "git", "rev-parse", sha).Output() // #nosec G204 -- fixed command 'git' with args, not user-controlled binary
-		if err == nil {
-			sha = strings.TrimSpace(string(out))
-		}
+// reviewConcerns returns the concerns named in a comma-separated list, or all
+// of them for an empty one.
+func reviewConcerns(list string) ([]ReviewConcern, error) {
+	all := DefaultConcerns()
+	var names []string
+	for _, c := range all {
+		names = append(names, c.Name)
 	}
+	var concerns []ReviewConcern
+	for name := range strings.SplitSeq(list, ",") {
+		if name = strings.TrimSpace(name); name == "" {
+			continue
+		}
+		i := slices.Index(names, name)
+		if i < 0 {
+			return nil, fmt.Errorf("unknown concern %q (use: %s)", name, strings.Join(names, ", "))
+		}
+		concerns = append(concerns, all[i])
+	}
+	if len(concerns) == 0 {
+		return all, nil
+	}
+	return concerns, nil
+}
+
+func runReviewRun(_ *cobra.Command, args []string) error {
+	concerns, err := reviewConcerns(reviewRunConcerns)
+	if err != nil {
+		return silentErr(err, "read --concerns")
+	}
+	out, err := exec.CommandContext(context.Background(), "git", "rev-parse", "--verify", "--end-of-options", args[0]+"^{commit}").Output() // #nosec G204 -- fixed command 'git' with args, not user-controlled binary
+	if err != nil {
+		return silentErr(fmt.Errorf("%s: %w", args[0], err), "find the commit")
+	}
+	sha := strings.TrimSpace(string(out))
 
 	projectDir, _ := os.Getwd()
 	store, err := OpenReviewStore(projectDir)
@@ -141,25 +167,6 @@ func runReviewRun(_ *cobra.Command, args []string) error {
 	}
 
 	// Run Reflect's own multi-concern review pipeline through the provider.
-	concerns := DefaultConcerns()
-	if strings.TrimSpace(reviewRunConcerns) != "" {
-		wanted := map[string]bool{}
-		for _, c := range strings.Split(reviewRunConcerns, ",") {
-			if c = strings.TrimSpace(c); c != "" {
-				wanted[c] = true
-			}
-		}
-		var filtered []ReviewConcern
-		for _, c := range concerns {
-			if wanted[c.Name] {
-				filtered = append(filtered, c)
-			}
-		}
-		if len(filtered) > 0 {
-			concerns = filtered
-		}
-	}
-
 	model := selection.Model
 	if reviewRunModel != "" {
 		model = reviewRunModel
@@ -178,12 +185,16 @@ func runReviewRun(_ *cobra.Command, args []string) error {
 		return resp.Content, nil
 	}
 
-	findings, report := RunReviewPipeline(ctx, []string{diff}, concerns, chatFn)
+	findings, report, reviewErr := RunReviewPipeline(ctx, []string{diff}, concerns, chatFn)
 	result := reviewResultFromFindings(findings, report, len(concerns))
 
-	// Determine status based on findings.
+	// Determine status based on findings. An incomplete review has failed, so
+	// that it can run again.
 	status := ReviewStatusPassed
-	if len(result.Findings) > 0 {
+	switch {
+	case reviewErr != nil:
+		status = ReviewStatusFailed
+	case len(result.Findings) > 0:
 		status = ReviewStatusOpen
 	}
 
@@ -196,8 +207,11 @@ func runReviewRun(_ *cobra.Command, args []string) error {
 	done(2)
 	finish()
 
-	if !reviewRunBackground {
+	if !reviewRunBackground && (reviewErr == nil || len(result.Findings) > 0) {
 		printReviewSummary(sha, result)
+	}
+	if reviewErr != nil {
+		return silentErr(reviewErr, "the review is incomplete")
 	}
 	return nil
 }
@@ -262,14 +276,11 @@ func reviewResultFromFindings(findings []ReviewFinding, report string, concerns 
 }
 
 func getCommitDiff(sha string) (string, error) {
-	// For the first commit, diff against empty tree.
-	out, err := exec.CommandContext(context.Background(), "git", "diff-tree", "-p", sha).Output() // #nosec G204 -- fixed git executable
+	// The first commit counts as new files, a merge as what it brings in.
+	out, err := exec.CommandContext(context.Background(), "git", "show", "--format=", "--patch", "-m", "--first-parent",
+		"--no-color", "--no-ext-diff", "--end-of-options", sha).Output() // #nosec G204 -- fixed git executable
 	if err != nil {
-		// Fallback: diff against parent.
-		out, err = exec.CommandContext(context.Background(), "git", "diff", sha+"^", sha).Output() // #nosec G204 -- fixed command 'git' with args, not user-controlled binary
-		if err != nil {
-			return "", fmt.Errorf("git diff for %s: %w", sha[:8], err)
-		}
+		return "", fmt.Errorf("git diff for %s: %w", sha[:min(8, len(sha))], err)
 	}
 	return string(out), nil
 }

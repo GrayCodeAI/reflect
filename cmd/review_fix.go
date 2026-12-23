@@ -64,13 +64,18 @@ func runReviewFix(_ *cobra.Command, args []string) error {
 		return nil
 	}
 
+	failed := 0
 	for _, r := range reviews {
 		fmt.Printf("%s %s\n", auditTint(icons.Bolt(), toolGold), auditTint(fmt.Sprintf("Fixing review #%d (%s)...", r.ID, r.SHA[:8]), textPrimary))
 		if err := fixReview(store, r); err != nil {
 			fmt.Printf("%s %s\n", auditTint(icons.CloseThick(), errorCoral), auditTint(fmt.Sprintf("Review #%d (%s): %v", r.ID, r.SHA[:8], err), errorCoral))
+			failed++
 			continue
 		}
 		fmt.Printf("%s %s\n", auditTint(icons.CheckBold(), doneGreen), auditTint(fmt.Sprintf("Review #%d (%s) fixed", r.ID, r.SHA[:8]), doneGreen))
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d of %d reviews could not be fixed", failed, len(reviews))
 	}
 	return nil
 }

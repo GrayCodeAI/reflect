@@ -18,7 +18,7 @@ func DefaultConcerns() []ReviewConcern {
 	return reviewfeature.DefaultConcerns()
 }
 
-func RunReviewPipeline(ctx context.Context, files []string, concerns []ReviewConcern, chatFn ReviewChatFn) ([]ReviewFinding, string) {
+func RunReviewPipeline(ctx context.Context, files []string, concerns []ReviewConcern, chatFn ReviewChatFn) ([]ReviewFinding, string, error) {
 	return reviewfeature.Run(ctx, files, concerns, chatFn)
 }
 
@@ -34,7 +34,7 @@ func parseReviewFindings(response, concernName string) []ReviewFinding {
 	return reviewfeature.ParseFindings(response, concernName)
 }
 
-func reviewForConcern(ctx context.Context, files []string, concern ReviewConcern, chatFn ReviewChatFn) []ReviewFinding {
+func reviewForConcern(ctx context.Context, files []string, concern ReviewConcern, chatFn ReviewChatFn) ([]ReviewFinding, error) {
 	return reviewfeature.RunConcern(ctx, files, concern, chatFn)
 }
 

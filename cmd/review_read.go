@@ -204,14 +204,16 @@ func runReviewList(_ *cobra.Command, _ []string) error {
 // resolveReview finds a review by numeric ID or SHA prefix.
 func resolveReview(store *ReviewStore, ref string) (*ReviewRecord, error) {
 	if id, err := strconv.ParseInt(ref, 10, 64); err == nil {
-		r, err := store.Get(id)
-		if err != nil {
-			return nil, fmt.Errorf("review #%d not found", id)
+		// The start of a commit's name can be all digits, too.
+		if r, err := store.Get(id); err == nil {
+			return r, nil
 		}
-		return r, nil
 	}
 	r, err := store.GetBySHA(ref)
 	if err != nil {
+		return nil, fmt.Errorf("load the review of %s: %w", ref, err)
+	}
+	if r == nil {
 		return nil, fmt.Errorf("no review found for %s", ref)
 	}
 	return r, nil

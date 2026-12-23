@@ -79,7 +79,7 @@ func TestDeduplicateFindings(t *testing.T) {
 }
 
 func TestRunReviewPipeline_Empty(t *testing.T) {
-	findings, report := RunReviewPipeline(context.Background(), nil, DefaultConcerns(), func(context.Context, string) (string, error) {
+	findings, report, _ := RunReviewPipeline(context.Background(), nil, DefaultConcerns(), func(context.Context, string) (string, error) {
 		return "[]", nil
 	})
 	if len(findings) != 0 {
@@ -91,7 +91,7 @@ func TestRunReviewPipeline_Empty(t *testing.T) {
 }
 
 func TestRunReviewPipeline_NilChatFn(t *testing.T) {
-	_, report := RunReviewPipeline(context.Background(), []string{"main.go"}, DefaultConcerns(), nil)
+	_, report, _ := RunReviewPipeline(context.Background(), []string{"main.go"}, DefaultConcerns(), nil)
 	if !strings.Contains(report, "No LLM") {
 		t.Errorf("expected 'No LLM' message, got %q", report)
 	}
@@ -105,7 +105,7 @@ func TestRunReviewPipeline_WithMockLLM(t *testing.T) {
 		return "[]", nil
 	}
 
-	findings, report := RunReviewPipeline(context.Background(), []string{"auth.go"}, DefaultConcerns(), mockChat)
+	findings, report, _ := RunReviewPipeline(context.Background(), []string{"auth.go"}, DefaultConcerns(), mockChat)
 	if len(findings) == 0 {
 		t.Fatal("expected at least one finding from mock LLM")
 	}

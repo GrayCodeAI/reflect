@@ -51,6 +51,10 @@ func commitToReview(t *testing.T, boxKey bool) (sha string, asked func() map[str
 			names[name] = names[name] || r.Method == http.MethodPost
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
+			if body, err := io.ReadAll(r.Body); err != nil || strings.Contains(string(body), "refuse this one") {
+				http.Error(w, `{"error": {"message": "refused"}}`, http.StatusBadRequest)
+				return
+			}
 			_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"[]"},"finish_reason":"stop"}]}`)
 		}))
 		t.Cleanup(server.Close)
@@ -150,5 +154,80 @@ func TestReviewKeepsToTheChosenProvider(t *testing.T) {
 				t.Fatalf("err = %v, asked: %v; want only my-box asked, and only with its key", err, asked())
 			}
 		})
+	}
+}
+
+// A commit without a review could not be reviewed at all, and a review whose
+// calls to the model failed counted as passed.
+func TestReviewRunSaysWhetherItReviewed(t *testing.T) {
+	commitToReview(t, true)
+	commit := func(text string) string {
+		t.Helper()
+		if err := os.WriteFile("b.go", []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "change"}} {
+			if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		out, err := exec.Command("git", "rev-parse", "HEAD").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	for text, want := range map[string]ReviewStatus{"package b\n": ReviewStatusPassed, "// refuse this one\n": ReviewStatusFailed} {
+		sha := commit(text)
+		err := runReviewRun(nil, []string{sha[:10]})
+		if (err == nil) != (want == ReviewStatusPassed) {
+			t.Errorf("reviewing %q: %v", text, err)
+		}
+		if r, err := openReviews(t).GetBySHA(sha); err != nil || r == nil || r.Status != want {
+			t.Errorf("the review of %q is %+v (%v), want it %s", text, r, err, want)
+		}
+	}
+
+	if err := runReviewRun(nil, []string{"no-such-commit"}); err == nil {
+		t.Error("a commit that does not exist was reviewed")
+	}
+	if _, err := reviewConcerns("bugs, typo"); err == nil {
+		t.Error("an unknown concern was accepted")
+	}
+	if got, err := reviewConcerns("bugs"); err != nil || len(got) != 1 {
+		t.Errorf("one concern gives %v (%v)", got, err)
+	}
+}
+
+// Both used to look empty, so they passed.
+func TestReviewSeesTheFirstCommitAndMerges(t *testing.T) {
+	t.Chdir(t.TempDir())
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	commit := func(file string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte("text of "+file+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		git("add", ".")
+		git("commit", "-q", "-m", file)
+	}
+	git("init", "-q", "-b", "main")
+	commit("first.txt")
+	git("switch", "-q", "-c", "topic")
+	commit("topic.txt")
+	git("switch", "-q", "main")
+	commit("main.txt")
+	git("merge", "-q", "--no-edit", "topic")
+	for rev, want := range map[string]string{"HEAD~2": "first.txt", "HEAD": "topic.txt"} {
+		if diff, err := getCommitDiff(git("rev-parse", rev)); err != nil || strings.Count(diff, "diff --git") != 1 || !strings.Contains(diff, "+text of "+want) {
+			t.Errorf("the change of %s is %q (%v), want only %s", rev, diff, err, want)
+		}
 	}
 }

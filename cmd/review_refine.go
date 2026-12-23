@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -152,8 +153,13 @@ func fixReviewRefine(store *ReviewStore, r *ReviewRecord) error {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
+	before := getLatestCommitSHA()
 	if err := cmd.Run(); err != nil {
 		return err
+	}
+	// Only a commit can be reviewed again.
+	if getLatestCommitSHA() == before {
+		return errors.New("the agent made no commit")
 	}
 	return store.SetStatus(r.ID, ReviewStatusFixed)
 }

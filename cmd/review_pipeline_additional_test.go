@@ -27,7 +27,7 @@ func TestReviewForConcern(t *testing.T) {
 	mockChat := func(_ context.Context, _ string) (string, error) {
 		return `[{"file":"handler.go","line":15,"severity":"high","message":"nil deref","fix":"add nil check"}]`, nil
 	}
-	findings := reviewForConcern(context.Background(), []string{"handler.go"}, concern, mockChat)
+	findings, _ := reviewForConcern(context.Background(), []string{"handler.go"}, concern, mockChat)
 	if len(findings) != 1 {
 		t.Fatalf("expected 1 finding, got %d", len(findings))
 	}
