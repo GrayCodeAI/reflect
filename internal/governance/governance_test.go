@@ -291,3 +291,75 @@ func TestManagedPolicyPath(t *testing.T) {
 		t.Fatal("expected a managed policy path")
 	}
 }
+
+// A row that is not understood may be the one that forbids something. "Deny"
+// used to be read as an allow, and an unknown scope was skipped.
+func TestPolicyWithUnknownRowsIsRefused(t *testing.T) {
+	for _, row := range []Capability{
+		{Scope: "bash", Action: "Deny"},
+		{Scope: "bash", Action: ""},
+		{Scope: "filesystem", Action: ActionDeny},
+	} {
+		if _, err := BuildProfile("policy", Document{Version: 1, Capabilities: []Capability{row}}); err == nil {
+			t.Errorf("a policy with %+v loads", row)
+		}
+	}
+}
+
+func TestPolicyKnowsToolsByAllTheirNames(t *testing.T) {
+	policy := func(doc Document) *Engine {
+		t.Helper()
+		doc.Version = 1
+		layer, err := BuildProfile("policy", doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := New()
+		e.SetPolicy(layer)
+		return e
+	}
+	mcp := policy(Document{Capabilities: []Capability{{Scope: "mcp", Action: ActionDeny}}})
+	for _, tool := range []string{"mcp__linear__create_issue", "ReadMcpResourceTool"} {
+		if mcp.Evaluate(tool, tool).Allowed {
+			t.Errorf("the scope mcp doesn't cover %s", tool)
+		}
+	}
+	if !mcp.Evaluate("Read", "a.go").Allowed {
+		t.Error("the scope mcp covers Read")
+	}
+	flat := policy(Document{DeniedTools: []string{"web_fetch", "MCPTool"}})
+	for _, tool := range []string{"WebFetch", "mcp__linear__create_issue"} {
+		if flat.Evaluate(tool).Allowed {
+			t.Errorf("denied_tools doesn't cover %s", tool)
+		}
+	}
+}
+
+func TestPolicyPatterns(t *testing.T) {
+	t.Setenv("HOME", "/home/dev")
+	layer, err := BuildProfile("policy", Document{
+		Version:        1,
+		Capabilities:   []Capability{{Scope: "bash", Action: ActionDeny, Pattern: "*curl*"}},
+		SensitivePaths: []string{"~/.aws/*", "*.pem", "/srv/keys/*"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := New()
+	e.SetPolicy(layer)
+	if e.Evaluate("Bash", "curl https://example.com/x").Allowed {
+		t.Error("*curl* doesn't match a command with a slash")
+	}
+	for file, allowed := range map[string]bool{
+		"/home/dev/.aws/credentials": false,
+		"/home/dev/app/tls/ca.pem":   false,
+		"/srv/keys/one":              false,
+		"/srv/keys":                  false,
+		"/srv/keys.md":               true,
+		"/home/dev/app/main.go":      true,
+	} {
+		if got := e.EvaluateFiles("/tmp/x", file); got.Allowed != allowed {
+			t.Errorf("%s: allowed = %v (%s), want %v", file, got.Allowed, got.Reason, allowed)
+		}
+	}
+}

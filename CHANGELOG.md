@@ -38,6 +38,9 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 ### Security
 
 - Reflect no longer sends a prompt to another provider when the selected one is Ollama or one of your `custom_providers` and can't be used, for example because its key is missing. It stops and says so. It used to switch to any configured provider, cloud ones included, without telling you.
+- Your permission rules hold for every tool that does the same thing. `never_allow: ["Bash(git push*)"]` also stops a push through Git, Jobs, Monitor or a terminal, and a rule for `Write` or `Edit` with a pattern also stops MultiEdit, Patch and the others, through a link and under a tool's second name. These used to get around the rule.
+- In semi-auto mode, Reflect asks before it writes through a link that leads out of the session's folder.
+- The administrator policy (`security_policy.json`) covers all tools, tools of MCP servers included. A policy with an unknown action or scope is refused, and with it every tool call. `"action": "Deny"` used to count as allow.
 
 ### Fixed
 
@@ -56,6 +59,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - Asking the council no longer limits the rest of the session to one turn.
 - Missions no longer count a worker, a validation or a plan that was cut off as finished.
 - After an edit the agent hears only about real syntax errors in that file, and once. It used to be told that names from other files of a Go package are undefined, that a missing `tsc` or `rustc` is an error in the code, and everything twice.
+- `reflect governance explain` gives the answer that a session would.
 
 ## [1.3.1] — 2026-12-15
 

@@ -844,6 +844,15 @@ func (s *ToolService) RedactedInput(name string, args map[string]any) (input map
 // retry, and raw execution. PostProcess and CompleteResult
 // own the remaining result lifecycle.
 func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, override tool.Tool, ch chan<- StreamEvent, turn int, intent string) toolExecResult {
+	candidate := override
+	if candidate == nil && s.registry != nil {
+		candidate, _ = s.registry.Get(tc.Name)
+	}
+	if candidate != nil {
+		// The model can call a tool by an alias, but rules, policies and
+		// workspace paths only know its name.
+		tc.Name = candidate.Name()
+	}
 	tc.Arguments = tool.WorkspaceArguments(canonicalToolName(tc.Name), tc.Arguments, s.WorkingDir())
 	result := toolExecResult{tc: tc, state: ToolStateValidating}
 	input, summary := s.RedactedInput(tc.Name, tc.Arguments)
@@ -888,10 +897,6 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 	// Dynamic tools may be registered after the session's initial permission
 	// snapshot. Observe the concrete implementation immediately before policy
 	// evaluation so external MCP/plugin tools cannot inherit registry trust.
-	candidate := override
-	if candidate == nil && s.registry != nil {
-		candidate, _ = s.registry.Get(tc.Name)
-	}
 	if external, ok := candidate.(tool.UntrustedTool); ok && external.Untrusted() {
 		s.deps.permissions.MarkToolUntrusted(tc.Name)
 	}
@@ -1059,6 +1064,11 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		PermissionCheck: func(pctx context.Context, name string, args map[string]interface{}) (bool, string) {
 			if s.deps.permissions == nil {
 				return false, "permission service is unavailable"
+			}
+			if s.registry != nil {
+				if t, ok := s.registry.Get(name); ok {
+					name = t.Name()
+				}
 			}
 			d := s.deps.permissions.EvaluateTool(pctx, safety.ToolCallInfo{Name: name, Args: args, WorkingDir: s.WorkingDir()})
 			if d.Outcome == safety.DecisionAllow {

@@ -45,8 +45,13 @@ the same way on load (Basic→Manual, Full→Semi-auto), never loosening.
 Set with:
 
 ```
-/autonomy tier semi-auto
+/permission mode semi-auto
 ```
+
+`/autonomy` is an older name of `/permission` and works the same way.
+
+In `semi-auto`, Reflect writes files without asking only inside the folder of
+the session. For a link, the place it leads to counts.
 
 ---
 
@@ -62,6 +67,10 @@ Bash(git *) — matches `git status`, `git commit`, etc.
 Bash(git * main) — matches `git checkout main`
 ```
 
+A rule that forbids something is checked against each command of a line, so
+`Bash(git push*)` also stops `cd app && git push`. It holds for every tool that
+runs a command: Bash, PowerShell, Git, Jobs, Monitor and the terminal tools.
+
 ### Path Rules
 
 ```toml
@@ -70,11 +79,63 @@ Edit(src/**/*.go) — matches Go files under src/
 Read(/Users/**/secrets/*) — matches secrets anywhere
 ```
 
+A `Write` or `Edit` rule with a pattern that forbids something holds for every
+tool that changes files, such as MultiEdit, Patch and Refactor. A link counts as
+the file it leads to.
+
 ### MCP Rules
 
 ```toml
 MCPTool(linear__*) — matches all tools from linear server
 ```
+
+---
+
+## Administrator Policy
+
+An administrator can limit what Reflect may do on a computer. Nothing in a
+session, in the settings or in a project can allow what this policy forbids. It
+is a JSON file that only the administrator should be able to change:
+
+| System | File |
+|--------|------|
+| Linux | `/etc/reflect/security_policy.json` |
+| macOS | `/Library/Application Support/Reflect/security_policy.json` |
+
+```json
+{
+  "version": 1,
+  "capabilities": [
+    { "scope": "bash", "action": "deny", "pattern": "git push*", "reason": "use the merge queue" },
+    { "scope": "network", "action": "deny", "pattern": "https://internal.example.com/*" }
+  ],
+  "denied_tools": ["Download"],
+  "sensitive_paths": ["/srv/keys/*", "~/.ssh/*"]
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `capabilities` | Rows that `deny` or `allow` a scope: `bash`, `filesystem_read`, `filesystem_write`, `filesystem_delete`, `network`, `secrets`, `spec`, `mcp` or `code_intel`. Without a `pattern` a row is for every call. A `deny` always wins. |
+| `denied_tools` | Tools that can't be used. `MCPTool` stands for all tools of MCP servers. |
+| `denied_bash` | Patterns of commands that can't be run. |
+| `sensitive_paths` | Files that no tool may use, whether a tool names them or a command does. |
+| `fail_closed` | With `true`, everything that no row allows is denied. |
+
+Reflect refuses every tool call while the file exists but can't be read, or has
+an action or scope it doesn't know. Check a policy before you install it:
+
+```bash
+reflect governance validate policy.json
+reflect governance explain Bash "cd app && git push" --path policy.json
+reflect governance show                      # the policy in effect
+```
+
+A policy judges what a call says. It can't know which files a program opens by
+itself, what a variable or a pattern such as `*` stands for in a command, or
+what a command typed into a terminal piece by piece will be. Use a
+[sandbox](18-execution-and-permissions.md) or the permissions of the operating
+system where that matters.
 
 ---
 
@@ -130,6 +191,9 @@ REFLECT_CLASSIFIER_AUTO=1 reflect
 ```
 
 Either switch alone leaves the mode disabled and behavior unchanged.
+
+The model sees the whole command, or the file for other tools. A command longer
+than 16 KiB is handled as if this mode was off.
 
 | Situation | Result |
 |-----------|--------|

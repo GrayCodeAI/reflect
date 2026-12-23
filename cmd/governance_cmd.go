@@ -3,9 +3,11 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 	"github.com/GrayCodeAI/reflect/internal/governance"
 	"github.com/spf13/cobra"
 )
@@ -97,7 +99,7 @@ var governanceValidateCmd = &cobra.Command{
 }
 
 var governanceExplainCmd = &cobra.Command{
-	Use:   "explain <tool> [summary]",
+	Use:   "explain <tool> [command|file|url]",
 	Short: "Evaluate a tool call against the policy and show the decision",
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -108,11 +110,17 @@ var governanceExplainCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		eng := governance.New()
-		eng.SetPolicy(layer)
-
-		dec := eng.Evaluate(toolName, summary)
+		pe := safety.NewPermissionEngine()
+		pe.Governance = governance.New()
+		pe.Governance.SetPolicy(layer)
+		cwd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
 		scopes := governance.ScopesForTool(toolName)
+		// The same decision as in a session, which also looks at each command
+		// of a line and at the file behind a link.
+		dec := pe.GovernanceDecision(safety.ToolCallInfo{Name: toolName, Args: callArguments(toolName, scopes, summary), WorkingDir: cwd})
 		scoped := "(ungoverned scope)"
 		if len(scopes) > 0 {
 			scoped = strings.Join(scopeNames(scopes), ", ")
@@ -141,6 +149,28 @@ var governanceExplainCmd = &cobra.Command{
 		}
 		return nil
 	},
+}
+
+// callArguments returns the arguments with which a tool runs the command or uses
+// the file or address in text.
+func callArguments(toolName string, scopes []governance.ScopeName, text string) map[string]any {
+	switch {
+	case text == "":
+		return nil
+	case toolName == "Git":
+		subcommand, rest, _ := strings.Cut(strings.TrimPrefix(text, "git "), " ")
+		args := map[string]any{"subcommand": subcommand}
+		for _, arg := range strings.Fields(rest) {
+			list, _ := args["args"].([]any)
+			args["args"] = append(list, arg)
+		}
+		return args
+	case slices.Contains(scopes, "bash"):
+		return map[string]any{"command": text, "input": text, "action": "run"}
+	case slices.Contains(scopes, "network"):
+		return map[string]any{"url": text}
+	}
+	return map[string]any{"path": text}
 }
 
 func init() {

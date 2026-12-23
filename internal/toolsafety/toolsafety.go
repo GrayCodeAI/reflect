@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -224,6 +225,22 @@ func expandCommandPathVariables(command string) string {
 	return strings.NewReplacer(`"`, "", `'`, "").Replace(command)
 }
 
+// CommandWords returns the words of a shell command as the paths that they may
+// be: without quotes, and with the home directory and configured directories
+// filled in.
+func CommandWords(command string) []string {
+	words := strings.FieldsFunc(expandCommandPathVariables(command), commandPathSeparators)
+	homeDir := home.MustDir()
+	for i, word := range words {
+		word = strings.Trim(word, ",:")
+		if below, ok := strings.CutPrefix(word, "~/"); ok && homeDir != "" {
+			word = homeDir + "/" + below
+		}
+		words[i] = word
+	}
+	return slices.DeleteFunc(words, func(word string) bool { return word == "" })
+}
+
 // CommandReferencesSensitivePath returns a non-empty reason when a shell
 // command string references a credential file that the file tools already
 // block via IsSensitivePath (SSH keys, ~/.aws/credentials, .env, provider
@@ -252,20 +269,9 @@ func CommandReferencesSensitivePath(command string) string {
 			return "command references a configured credential path, blocked for security"
 		}
 	}
-	homeDir := home.MustDir()
-	for _, tok := range strings.FieldsFunc(command, commandPathSeparators) {
-		tok = strings.Trim(tok, ",:")
-		if tok == "" || !strings.ContainsAny(tok, "/.") {
+	for _, tok := range CommandWords(command) {
+		if !strings.ContainsAny(tok, "/.") {
 			continue
-		}
-		// Expand a leading tilde so ~/.ssh/id_rsa and $HOME-relative forms
-		// normalize to the same shape as absolute paths.
-		if homeDir != "" {
-			if strings.HasPrefix(tok, "~/") {
-				tok = homeDir + tok[1:]
-			} else if strings.HasPrefix(tok, "$HOME/") {
-				tok = homeDir + tok[len("$HOME"):]
-			}
 		}
 		// Keep Bash aligned with the Read/Edit/Write path policy, including a
 		// provider.json rooted at RELAY_CONFIG_DIR. ResolvePath also handles

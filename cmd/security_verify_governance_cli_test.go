@@ -110,6 +110,47 @@ func TestGovernanceExplainAllow(t *testing.T) {
 	}
 }
 
+// The command has to say what a session would do, not what the bare text of the
+// call looks like.
+func TestGovernanceExplainAgreesWithTheEngine(t *testing.T) {
+	dir := t.TempDir()
+	policy := filepath.Join(dir, "policy.json")
+	doc := `{
+		"version": 1,
+		"capabilities": [
+			{"scope": "bash", "action": "deny", "pattern": "git push*"},
+			{"scope": "network", "action": "deny", "pattern": "https://internal.example.com/*"}
+		],
+		"sensitive_paths": ["/srv/keys/*"]
+	}`
+	if err := os.WriteFile(policy, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ tool, text, want string }{
+		{"Bash", "cd app && git push", "DENY"},
+		{"Bash", "cat /srv/keys/one", "DENY"},
+		{"Bash", "git status", "ALLOW"},
+		{"Jobs", "git push origin main", "DENY"},
+		{"Git", "push origin main", "DENY"},
+		{"Git", "status", "ALLOW"},
+		{"WebFetch", "https://internal.example.com/a", "DENY"},
+		{"WebFetch", "https://example.com/a", "ALLOW"},
+		{"Read", "/srv/keys/one", "DENY"},
+	} {
+		out, err := runRoot("governance", "explain", tc.tool, tc.text, "--path", policy)
+		if err != nil || !strings.Contains(out, tc.want) {
+			t.Errorf("explain %s %q = %v\n%s\nwant %s", tc.tool, tc.text, err, out, tc.want)
+		}
+	}
+
+	if err := os.WriteFile(policy, []byte(strings.Replace(doc, `"deny"`, `"Deny"`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runRoot("governance", "validate", policy); err == nil {
+		t.Errorf("a policy with the action Deny is reported as valid:\n%s", out)
+	}
+}
+
 func TestGovernanceExplainNoPolicy(t *testing.T) {
 	withTempState(t, func(string) {
 		// No policy installed and no --path: should error helpfully.

@@ -464,7 +464,7 @@ func (pe *PermissionEngine) evaluateToolDecision(ctx context.Context, tc ToolCal
 	// org ceiling: deny in either layer denies regardless of what the agent
 	// or user grants at lower layers.
 	if pe.Governance != nil {
-		if d := pe.evaluateGovernance(tc); !d.Allowed {
+		if d := pe.GovernanceDecision(tc); !d.Allowed {
 			if recordTelemetry && pe.Metrics != nil {
 				pe.Metrics.RecordGovernanceDenial(tc.Name)
 			}
@@ -575,12 +575,12 @@ func (pe *PermissionEngine) evaluateToolDecision(ctx context.Context, tc ToolCal
 		// stays inside the project and avoids sensitive/secret files. Unsafe
 		// writes prompt even at the auto-safe tier.
 		if path, ok := pathArgument(tc.Args); ok {
-			isSafe = isSafeFileWrite(path)
+			isSafe = isSafeFileWrite(tc.WorkingDir, path)
 		} else {
 			isSafe = false
 		}
 	} else if path := savedFile(toolName, tc.Args); path != "" {
-		isSafe = isSafeFileWrite(path)
+		isSafe = isSafeFileWrite(tc.WorkingDir, path)
 	}
 	// When a Profile is active (always, after NewPermissionEngine) it consults
 	// The profile is normally initialized by NewPermissionEngine. Construct a
@@ -812,6 +812,14 @@ func (pe *PermissionEngine) lookupRememberedRule(tc ToolCallInfo) (bool, bool, s
 		}
 		allowed = allowed || ok && i < len(real)
 	}
+	if files := changedFiles(tc); len(files) > 0 {
+		for _, rule := range pe.Rules.Rules() {
+			if !rule.Allow && rule.Active(time.Now()) && changesFile(rule.Tool, rule.Pattern) &&
+				slices.ContainsFunc(files, func(file string) bool { return permissions.DenyRuleMatches(rule.Tool, rule.Pattern, file) }) {
+				return false, true, "Permission denied (rule)."
+			}
+		}
+	}
 	if allowed {
 		return true, true, "Permission allowed by remembered rule."
 	}
@@ -856,13 +864,51 @@ func (pe *PermissionEngine) checkNeverAllow(tc ToolCallInfo) (bool, string) {
 			}
 		}
 	}
+	for _, file := range changedFiles(tc) {
+		for _, spec := range rules {
+			tool, pattern := parseRuleSpec(spec)
+			if tool = canonicalToolName(tool); changesFile(tool, pattern) && permissions.DenyRuleMatches(tool, pattern, file) {
+				return true, spec
+			}
+		}
+	}
 	return false, ""
 }
 
-// evaluateGovernance holds the complete action against the administrator's
-// policy: for a shell line, also every command it runs.
-func (pe *PermissionEngine) evaluateGovernance(tc ToolCallInfo) governance.Decision {
-	forms := permissions.CommandForms(canonicalToolName(tc.Name), ToolIdentity(tc.Name, tc.Args))
+// GovernanceDecision holds a call only against the administrator's policy.
+func (pe *PermissionEngine) GovernanceDecision(tc ToolCallInfo) governance.Decision {
+	if !pe.Governance.Configured() {
+		return pe.Governance.Evaluate(tc.Name) // also denies if the policy is broken
+	}
+	if files := pe.Governance.EvaluateFiles(namedFiles(tc)...); !files.Allowed {
+		return files
+	}
+	line, shell := shellLine(tc)
+	if !shell {
+		// Patterns know a call by its file, the name of its tool, its address or
+		// all its arguments. As for other rules, a file behind a link is only
+		// allowed by its real name.
+		real, other := ruleNames(tc)
+		texts := []string{canonicalToolName(tc.Name)}
+		for _, name := range real {
+			texts = append(texts, name.text)
+		}
+		if url, _ := tc.Args["url"].(string); url != "" {
+			texts = append(texts, url)
+		}
+		decision := pe.Governance.Evaluate(tc.Name, texts...)
+		for _, name := range other {
+			if d := pe.Governance.Evaluate(tc.Name, name.text); decision.Allowed && !d.Allowed && d.Rule != "not_governed" {
+				return d
+			}
+		}
+		return decision
+	}
+	// A shell line is as good as the worst command it runs.
+	forms := permissions.CommandForms("Bash", line)
+	if canonicalToolName(tc.Name) == "PowerShell" {
+		forms = permissions.CommandForms("PowerShell", line)
+	}
 	decision := pe.Governance.Evaluate(tc.Name, forms[0])
 	for _, form := range forms[1:] {
 		d := pe.Governance.Evaluate(tc.Name, form)

@@ -444,7 +444,11 @@ func ruleNames(tc ToolCallInfo) (real, other []ruleName) {
 		if remote, ok := strings.CutPrefix(inv.name, "mcp__"); ok {
 			real = append(real, ruleName{"MCPTool", remote, ""})
 		}
-		return real, nil
+		if line, ok := shellLine(tc); ok && inv.name != "Bash" {
+			// What Bash must not run, no other tool may run either.
+			other = append(other, ruleName{"Bash", line, line})
+		}
+		return real, other
 	}
 	policy := ToolPolicyFor(inv.name)
 	changes := hasCapability(policy, CapabilityFilesystemWrite) || hasCapability(policy, CapabilityFilesystemDelete)
@@ -490,6 +494,117 @@ func workFile(tc ToolCallInfo) string {
 		}
 	}
 	return ""
+}
+
+// shellLine returns the command that a call runs or types into a shell. Bash is
+// only one of the tools for that.
+func shellLine(tc ToolCallInfo) (line string, ok bool) {
+	text := func(key string) string { s, _ := tc.Args[key].(string); return s }
+	switch canonicalToolName(tc.Name) {
+	case "Bash", "PowerShell", "Monitor", "TerminalCreate":
+		return text("command"), true
+	case "TerminalSend":
+		return text("input"), true
+	case "Jobs":
+		return text("command"), text("action") == "run"
+	case "Git":
+		line = "git " + text("subcommand")
+		args, _ := tc.Args["args"].([]any)
+		for _, arg := range args {
+			word := fmt.Sprint(arg)
+			if word == "" || strings.ContainsFunc(word, func(r rune) bool {
+				return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("-_./:=@%+,^~", r)
+			}) {
+				word = "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
+			}
+			line += " " + word
+		}
+		return line, true
+	}
+	return "", false
+}
+
+// namedFiles returns the files that a call names, each by every name that a
+// rule may know it by. It can't know the files that a command finds by itself.
+func namedFiles(tc ToolCallInfo) []string {
+	var files []string
+	add := func(dir, name string) {
+		real, written := permissions.FileNames(dir, name)
+		for _, file := range slices.Concat(real, written) {
+			if !slices.Contains(files, file) {
+				files = append(files, file)
+			}
+		}
+	}
+	if line, ok := shellLine(tc); ok {
+		dirs := []string{tc.WorkingDir}
+		words := toolsafety.CommandWords(line)
+		for i, word := range words {
+			if i > 0 && slices.Contains([]string{"cd", "pushd", "-C"}, words[i-1]) {
+				if !filepath.IsAbs(word) {
+					word = filepath.Join(dirs[len(dirs)-1], word)
+				}
+				dirs = append(dirs, word)
+			}
+			for _, dir := range dirs {
+				if !strings.ContainsAny(word, "/.") {
+					// Most words are no files.
+					if _, err := os.Lstat(filepath.Join(dir, word)); err != nil {
+						continue
+					}
+				}
+				add(dir, word)
+			}
+		}
+		return files
+	}
+	known := isKnownTool(tc.Name)
+	var search func(key string, value any)
+	search = func(key string, value any) {
+		switch value := value.(type) {
+		case string:
+			switch {
+			case key == "patch":
+				for line := range strings.Lines(value) {
+					if _, name, ok := strings.Cut(line, " File:"); ok && strings.HasPrefix(line, "*** ") {
+						add(tc.WorkingDir, strings.TrimSpace(name))
+					}
+				}
+			case value == "" || strings.ContainsAny(value, "\n") || strings.Contains(value, "://"):
+			case !known || fileArgumentRe.MatchString(key):
+				add(tc.WorkingDir, value)
+			}
+		case []any:
+			for _, item := range value {
+				search(key, item)
+			}
+		case map[string]any:
+			for key, item := range value {
+				search(key, item)
+			}
+		}
+	}
+	search("", tc.Args)
+	return files
+}
+
+// fileArgumentRe matches the names of arguments in which the built-in tools
+// take files and directories.
+var fileArgumentRe = regexp.MustCompile(`path|file|dir$|destination|^root$|^cwd$|^source$`)
+
+// changesFile reports whether a rule against writing or editing one file is
+// meant for a call. A rule for all calls of Write says nothing about a file.
+func changesFile(tool, pattern string) bool {
+	return (tool == "Write" || tool == "Edit") && pattern != "" && pattern != "*"
+}
+
+// changedFiles returns the files that a call names if its tool changes files.
+func changedFiles(tc ToolCallInfo) []string {
+	policy := ToolPolicyFor(tc.Name)
+	if !hasCapability(policy, CapabilityFilesystemWrite) && !hasCapability(policy, CapabilityFilesystemDelete) {
+		return nil
+	}
+	return namedFiles(tc)
 }
 
 // argumentsText writes the arguments of a call, always in the same order.
@@ -658,49 +773,45 @@ func savedFile(toolName string, args map[string]interface{}) string {
 }
 
 // isSafeFileWrite reports whether writing to path is safe to auto-approve
-// without a prompt: it must stay inside the current project, must not touch a
-// sensitive/secret file, and must not live under .git. Mirrors the Bash
-// classifier's safe/unsafe split for file mutations (proposal E).
-func isSafeFileWrite(path string) bool {
+// without a prompt: it must stay inside the workspace, must not touch a
+// sensitive/secret file, and must not live under .git. All of that is also for
+// the file behind a link. Mirrors the Bash classifier's safe/unsafe split for
+// file mutations (proposal E).
+func isSafeFileWrite(workspace, path string) bool {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return false
 	}
-	if tool.IsSensitivePath(path) != "" {
-		return false
-	}
-	base := strings.ToLower(filepath.Base(path))
-	if base == ".env" || strings.HasPrefix(base, ".env.") {
-		return false
-	}
-	for _, ext := range []string{".pem", ".key", ".p12", ".pfx", ".crt"} {
-		if strings.HasSuffix(base, ext) {
-			return false
-		}
-	}
-	for _, needle := range []string{"credential", "secret", "token", "password"} {
-		if strings.Contains(base, needle) {
-			return false
-		}
-	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return false
-	}
-	if strings.Contains(filepath.ToSlash(abs), "/.git/") || strings.HasSuffix(filepath.ToSlash(abs), "/.git") {
-		return false
-	}
-	cwd, err := os.Getwd()
-	if err == nil && cwd != "" {
-		rel, err := filepath.Rel(cwd, abs)
-		if err != nil {
-			return false
-		}
-		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	real, written := permissions.FileNames(workspace, path)
+	for _, names := range [][]string{real, written} {
+		inside := slices.ContainsFunc(names, func(name string) bool { return !filepath.IsAbs(name) })
+		if !inside || slices.ContainsFunc(names, isGuardedFile) {
 			return false
 		}
 	}
 	return true
+}
+
+// isGuardedFile reports whether a file may hold secrets or belongs to Git.
+func isGuardedFile(path string) bool {
+	if tool.IsSensitivePath(path) != "" {
+		return true
+	}
+	base := strings.ToLower(filepath.Base(path))
+	if base == ".env" || strings.HasPrefix(base, ".env.") {
+		return true
+	}
+	for _, ext := range []string{".pem", ".key", ".p12", ".pfx", ".crt"} {
+		if strings.HasSuffix(base, ext) {
+			return true
+		}
+	}
+	for _, needle := range []string{"credential", "secret", "token", "password"} {
+		if strings.Contains(base, needle) {
+			return true
+		}
+	}
+	return slices.Contains(strings.Split(filepath.ToSlash(path), "/"), ".git")
 }
 
 func canonicalToolName(name string) string {

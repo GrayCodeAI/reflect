@@ -9,12 +9,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
+
+	"github.com/GrayCodeAI/reflect/internal/permissions"
 )
 
 // DefaultProfileName is the profile applied when a session does not name one.
@@ -33,17 +36,19 @@ const (
 
 // ScopeCatalog maps every known scope to the tool families it governs. The
 // evaluator is scope-name-agnostic: adding a capability is a data change in
-// this catalog, never an evaluator edit.
+// this catalog, never an evaluator edit. The tools of MCP servers have names
+// that nobody knows in advance; ScopesForTool puts them all under "mcp".
 var ScopeCatalog = map[ScopeName]string{
-	"bash":              "Bash",
-	"filesystem_read":   "Read,LS,Glob,Grep,SmartReader",
-	"filesystem_write":  "Write,Edit,StructuredEdit,MultiEdit,FileEdit",
+	"bash":              "Bash,PowerShell,Git,Jobs,Monitor,TerminalCreate,TerminalSend,RemoteRun",
+	"filesystem_read":   "Read,LS,Glob,Grep,SmartRead,Outline,FuzzyFind,CodeMatch,StrReplaceEditor,RemoteRead,RemoteList",
+	"filesystem_write":  "Write,Edit,StructuredEdit,MultiEdit,AtomicMultiEdit,StrReplaceEditor,NotebookEdit,Patch,Refactor,AutoImport,OrganizeImports,ResolveConflicts,EnterWorktree,ExitWorktree,Download,Screenshot,GenerateMedia,SQL,RemoteWrite",
 	"filesystem_delete": "Delete",
-	"network":           "WebFetch,WebSearch,Browser,Screenshot,Download",
-	"secrets":           "CoreMemoryRead,CoreMemorySearch",
-	"spec":              "Proposal,Specify,Design,Plan,Tasks,Clarify,Constitution,Analyze,Checklist,Converge",
-	"mcp":               "McpTool",
-	"code_intel":        "CodeSearch,CodeGraph,Impact,GitHistory,LSP",
+	"network":           "WebFetch,WebSearch,Browser,Screenshot,Download,AgenticFetch,SearchX,GitHub,Forge,pr_generate,TasksToIssues,BatchExec,GenerateMedia,DependencyAudit,SQL",
+	"secrets":           "CoreMemoryRead,CoreMemorySearch,RequestCredential,McpAuth",
+	"spec": "Proposal,Specify,Design,Plan,Tasks,Clarify,Constitution,Analyze,Checklist,Converge,Workflow,TasksToIssues,ApproveImplementation," +
+		"SpecInterview,SpecMockup,SpecAdvancePhase,SpecRestart,SpecStatus,SpecList,SpecEdit,SpecReset,SpecAdaptive,SpecAdr,SpecBdd,SpecBlast,SpecDrift,SpecGround,SpecLinks,SpecMaster,SpecParallel,SpecPlanVariations,SpecProgress,SpecProperties,SpecProvenance,SpecReview,SpecScale,SpecSuper,SpecTestFirst,SpecTestGen,SpecTrace,SpecVersion",
+	"mcp":        "MCPTool,ListMcpResourcesTool,ReadMcpResourceTool,McpAuth",
+	"code_intel": "CodeSearch,CodeGraph,Impact,GitHistory,LSP,MCPLSP",
 }
 
 // toolToScope reverse-indexes the catalog for evaluation.
@@ -65,18 +70,20 @@ func buildToolToScope() map[string][]ScopeName {
 
 // ScopesForTool returns the capability scopes governing a tool name.
 func ScopesForTool(toolName string) []ScopeName {
-	scopes := toolToScope[strings.TrimSpace(toolName)]
-	sorted := make([]ScopeName, len(scopes))
-	copy(sorted, scopes)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
-	return sorted
+	name := permissions.CanonicalToolName(toolName)
+	if isMCPTool(name) {
+		name = "MCPTool"
+	}
+	return slices.Sorted(slices.Values(toolToScope[name]))
 }
+
+func isMCPTool(name string) bool { return strings.HasPrefix(name, "mcp__") }
 
 // Capability is a single allow/deny row in a policy document.
 type Capability struct {
 	Scope   ScopeName `json:"scope"`
 	Action  Action    `json:"action"`
-	Pattern string    `json:"pattern,omitempty"` // glob over the tool summary; empty = all calls
+	Pattern string    `json:"pattern,omitempty"` // glob over the command, the file or the tool's name; empty = all calls
 	Reason  string    `json:"reason,omitempty"`
 }
 
@@ -174,6 +181,13 @@ func (e *Engine) PolicyLoadFailed() (bool, error) {
 	return e.loadFailed, e.loadErr
 }
 
+// Configured reports whether there is a policy to hold calls against.
+func (e *Engine) Configured() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.policy != nil
+}
+
 // SetPolicy installs an in-memory policy ceiling. Exported so embedding
 // hosts and tests can install a policy without touching the filesystem.
 // Installing a policy (even nil, to explicitly clear one) clears any
@@ -238,17 +252,28 @@ func buildLayer(name string, doc Document) (*Layer, error) {
 		DeniedBash:     append([]string(nil), doc.DeniedBash...),
 		SensitivePaths: append([]string(nil), doc.SensitivePaths...),
 	}
+	// A row that can't be understood must not be skipped: it could be the one
+	// that forbids something.
+	for i, row := range doc.Capabilities {
+		if row.Action != ActionAllow && row.Action != ActionDeny {
+			return nil, fmt.Errorf("governance: capability %d: action %q is neither %q nor %q", i+1, row.Action, ActionAllow, ActionDeny)
+		}
+		if _, ok := ScopeCatalog[row.Scope]; !ok {
+			return nil, fmt.Errorf("governance: capability %d: unknown scope %q, want one of %v", i+1, row.Scope, slices.Sorted(maps.Keys(ScopeCatalog)))
+		}
+	}
 	for _, t := range doc.DeniedTools {
-		l.DeniedTools[strings.TrimSpace(t)] = struct{}{}
+		l.DeniedTools[permissions.CanonicalToolName(t)] = struct{}{}
 	}
 	return l, nil
 }
 
-// Evaluate checks a tool call. summary is the one-line tool summary used to
-// match pattern rows (e.g. the bash command text). The tightest-wins rule is:
-// any deny in either layer denies; otherwise any allow permits; otherwise the
-// request is denied when a layer is fail-closed, else not governed.
-func (e *Engine) Evaluate(toolName, summary string) Decision {
+// Evaluate checks a tool call. A pattern matches the call if it matches one of
+// texts, which say what the call does, e.g. its command or its file. The
+// tightest-wins rule is: any deny in either layer denies; otherwise any allow
+// permits; otherwise the request is denied when a layer is fail-closed, else
+// not governed.
+func (e *Engine) Evaluate(toolName string, texts ...string) Decision {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
@@ -269,14 +294,19 @@ func (e *Engine) Evaluate(toolName, summary string) Decision {
 	}
 
 	// Flat deny list at the policy ceiling is absolute.
-	if _, denied := e.policy.DeniedTools[strings.TrimSpace(toolName)]; denied {
+	name := permissions.CanonicalToolName(toolName)
+	_, denied := e.policy.DeniedTools[name]
+	if !denied && isMCPTool(name) {
+		_, denied = e.policy.DeniedTools["MCPTool"]
+	}
+	if denied {
 		return Decision{Allowed: false, Source: "policy", Rule: "denied_tools", Reason: "tool denied by policy ceiling"}
 	}
 
 	scopes := ScopesForTool(toolName)
 
 	// POLICY layer: deny wins; allow passes the layer only when matched.
-	policyDeny, policyAllow, governedByPolicy := evaluateLayer(e.policy, toolName, summary, scopes)
+	policyDeny, policyAllow, governedByPolicy := evaluateLayer(e.policy, texts, scopes)
 	if policyDeny {
 		return Decision{Allowed: false, Source: "policy", Scope: policyAllow.Scope, Rule: "capability", Reason: "denied by policy ceiling"}
 	}
@@ -286,7 +316,7 @@ func (e *Engine) Evaluate(toolName, summary string) Decision {
 	var profileDeny bool
 	var profileAllow Decision
 	if e.profile != nil {
-		profileDeny, profileAllow, _ = evaluateLayer(e.profile, toolName, summary, scopes)
+		profileDeny, profileAllow, _ = evaluateLayer(e.profile, texts, scopes)
 		if profileDeny {
 			return Decision{Allowed: false, Source: "profile", Scope: profileAllow.Scope, Rule: "capability", Reason: "denied by session profile"}
 		}
@@ -305,16 +335,40 @@ func (e *Engine) Evaluate(toolName, summary string) Decision {
 	return Decision{Allowed: true, Source: "ungoverned", Reason: "no matching capability"}
 }
 
+// EvaluateFiles checks the files that a call names against the sensitive paths,
+// which no tool may use, whatever else allows it.
+func (e *Engine) EvaluateFiles(files ...string) Decision {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.policy == nil {
+		return Decision{Allowed: true, Source: "unconfigured", Reason: "no governance policy loaded"}
+	}
+	for _, file := range files {
+		// With the slash "keys/*" is also for the directory itself.
+		names := []string{file, strings.TrimSuffix(file, "/") + "/"}
+		for _, layer := range []*Layer{e.policy, e.profile} {
+			if layer != nil && matchesAnyPattern(globMatch, layer.SensitivePaths, names...) {
+				return Decision{Source: layer.Name, Rule: "sensitive_paths", Reason: "sensitive path, denied by " + layer.Name + ": " + file}
+			}
+		}
+	}
+	return Decision{Allowed: true, Source: "ungoverned", Reason: "no sensitive path"}
+}
+
 // evaluateLayer returns (denyHit, allowHit, governed). denyHit means a deny
 // capability matched; allowHit carries the allow Decision when one matched.
-func evaluateLayer(l *Layer, toolName, summary string, scopes []ScopeName) (bool, Decision, bool) {
+func evaluateLayer(l *Layer, texts []string, scopes []ScopeName) (bool, Decision, bool) {
+	matches := globMatch
+	if slices.Contains(scopes, "bash") {
+		matches = commandMatch
+	}
 	denyHit := false
 	var allowHit Decision
 	for _, cap := range l.Capabilities {
-		if !scopeContains(cap.Scope, scopes) {
+		if !slices.Contains(scopes, cap.Scope) {
 			continue
 		}
-		if cap.Pattern != "" && !globMatch(cap.Pattern, summary) {
+		if cap.Pattern != "" && !matchesAnyPattern(matches, []string{cap.Pattern}, texts...) {
 			continue
 		}
 		if cap.Action == ActionDeny {
@@ -324,7 +378,7 @@ func evaluateLayer(l *Layer, toolName, summary string, scopes []ScopeName) (bool
 		}
 	}
 	// Sensitive-path protection is a deny-only floor at every layer.
-	if matchesAnyPattern(summary, append(l.SensitivePaths, l.DeniedBash...)) {
+	if matchesAnyPattern(matches, l.SensitivePaths, texts...) || matchesAnyPattern(matches, l.DeniedBash, texts...) {
 		denyHit = true
 	}
 	// A layer that names the scope with an allow grants; a layer with no
@@ -332,22 +386,18 @@ func evaluateLayer(l *Layer, toolName, summary string, scopes []ScopeName) (bool
 	return denyHit, allowHit, len(l.Capabilities) > 0 || len(l.DeniedTools) > 0
 }
 
-func scopeContains(scope ScopeName, scopes []ScopeName) bool {
-	for _, s := range scopes {
-		if s == scope {
-			return true
-		}
-	}
-	return false
+func matchesAnyPattern(matches func(pattern, text string) bool, patterns []string, texts ...string) bool {
+	return slices.ContainsFunc(patterns, func(pattern string) bool {
+		return slices.ContainsFunc(texts, func(text string) bool { return matches(pattern, text) })
+	})
 }
 
-func matchesAnyPattern(summary string, patterns []string) bool {
-	for _, p := range patterns {
-		if globMatch(p, summary) {
-			return true
-		}
-	}
-	return false
+// commandMatch is globMatch for shell commands. A slash ends no word there, so
+// "*curl*" is also for "curl https://example.com/x".
+func commandMatch(pattern, command string) bool {
+	slashless := strings.NewReplacer("/", "\x00")
+	matched, _ := filepath.Match(slashless.Replace(pattern), slashless.Replace(command))
+	return matched || globMatch(pattern, command)
 }
 
 // globMatch reports whether pattern matches subject with * wildcard and
@@ -356,6 +406,9 @@ func matchesAnyPattern(summary string, patterns []string) bool {
 // like ".ssh/*" matches "~/.ssh/config".
 func globMatch(pattern, subject string) bool {
 	if pattern == "" {
+		return true
+	}
+	if below, ok := strings.CutPrefix(pattern, "~/"); ok && globMatch(homePath()+"/"+below, subject) {
 		return true
 	}
 	norm := strings.ReplaceAll(subject, "~", homePath())
