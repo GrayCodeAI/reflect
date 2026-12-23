@@ -293,6 +293,38 @@ func TestPermissionPersistPowerShellUsesCommandRuleKind(t *testing.T) {
 	}
 }
 
+func TestPermissionPersistCoversOnlyTheCallOfATool(t *testing.T) {
+	m := newTestChatModel()
+	store := permissions.NewStableRuleStore(t.TempDir() + "/stable-rules.json")
+	if err := store.Load(); err != nil {
+		t.Fatal(err)
+	}
+	m.session.PermSvc().SetExactRuleStore(store)
+	pe := safety.NewPermissionEngine()
+	pe.ExactRules = store
+	for _, call := range []safety.ToolCallInfo{
+		{Name: "Monitor", Args: map[string]interface{}{"command": "npm test"}},
+		{Name: "ProjectVerify", Args: map[string]interface{}{}},
+	} {
+		req := safety.PermissionRequest{
+			PermissionRequest: contracts.PermissionRequest{
+				ToolName: call.Name, Summary: safety.ToolSummary(call.Name, call.Args), Identity: safety.ToolIdentity(call.Name, call.Args),
+			},
+			Response: make(chan bool, 1),
+		}
+		next, _ := m.Update(permissionAskMsg{req: req})
+		cm := requireChatModel(t, next)
+		cm.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+		if d := pe.EvaluateTool(t.Context(), call); d.Outcome != safety.DecisionAllow {
+			t.Errorf("%s: approved call = %s, want allow", call.Name, d.Outcome)
+		}
+		call.Args = map[string]interface{}{"command": "npm publish", "path": "/tmp/x"}
+		if d := pe.EvaluateTool(t.Context(), call); d.Outcome != safety.DecisionAsk {
+			t.Errorf("%s: another call = %s, want ask", call.Name, d.Outcome)
+		}
+	}
+}
+
 func TestPermissionPersistExactActionFailsClosedWithoutStore(t *testing.T) {
 	m := newTestChatModel()
 	req := safety.PermissionRequest{

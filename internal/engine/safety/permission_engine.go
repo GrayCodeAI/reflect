@@ -734,12 +734,12 @@ func (pe *PermissionEngine) syncExactRules() {
 	}
 	current := migratedExactRulesFromStore(pe.ExactRules)
 	// Reconcile against the migrated rules actually present in the shared
-	// primary store (ScopeProject + Exact marks them), not only this
+	// primary store (ScopeProject marks them), not only this
 	// engine copy's tracking slice: evaluation clones share Rules but
 	// discard their tracking after syncing, so clone-added rules must
 	// still be removable here when they are later revoked.
 	for _, existing := range pe.Rules.Rules() {
-		if existing.Scope == permissions.ScopeProject && existing.Exact && !containsRuleTuple(current, existing) {
+		if existing.Scope == permissions.ScopeProject && !containsRuleTuple(current, existing) {
 			pe.Rules.RemoveRule(existing)
 		}
 	}
@@ -767,6 +767,7 @@ func containsRuleTuple(rules []permissions.RememberedRule, want permissions.Reme
 // Edit), so the migrated rule uses tool "*" with the exact identity still
 // required — this preserves the legacy resolution behavior (including the
 // pre-prefix canonical form, whose whole canonical string is the identity).
+// A structured-tool rule that is only the name of a tool is for all its calls.
 func migratedExactRulesFromStore(store *permissions.StableRuleStore) []permissions.RememberedRule {
 	if store == nil {
 		return nil
@@ -781,11 +782,16 @@ func migratedExactRulesFromStore(store *permissions.StableRuleStore) []permissio
 		if snap.Decision == stableid.Allow {
 			source = permissions.SourceUserAllow
 		}
-		out = append(out, permissions.RememberedRule{
+		rule := permissions.RememberedRule{
 			Tool: "*", Identity: identity, Pattern: identity, Exact: true,
 			Allow: snap.Decision == stableid.Allow, Source: source,
 			Scope: permissions.ScopeProject, Label: "persisted exact rule",
-		})
+		}
+		out = append(out, rule)
+		if snap.Key.Kind == stableid.KindStructuredTool && !strings.Contains(identity, " ") {
+			rule.Tool, rule.Identity, rule.Pattern, rule.Exact = canonicalToolName(identity), "", "*", false
+			out = append(out, rule)
+		}
 	}
 	return out
 }

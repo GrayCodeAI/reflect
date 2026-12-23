@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
+	"github.com/GrayCodeAI/reflect/internal/permissions"
 	"github.com/GrayCodeAI/reflect/internal/permissions/stableid"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
@@ -323,10 +324,10 @@ func resolveConsentResponse(req *consentAskMsg, allowed bool) bool {
 }
 
 func exactPermissionKind(toolName string) stableid.Kind {
-	switch strings.ToLower(strings.TrimSpace(toolName)) {
-	case "bash", "powershell", "power_shell":
+	switch permissions.CanonicalToolName(toolName) {
+	case "Bash", "PowerShell":
 		return stableid.KindCommand
-	case "write", "edit", "notebookedit":
+	case "Write", "Edit", "MultiEdit", "StructuredEdit", "NotebookEdit":
 		return stableid.KindFileMutation
 	default:
 		return stableid.KindStructuredTool
@@ -352,6 +353,9 @@ func rememberExactPermissionForSession(sess *engine.Session, req *safety.Permiss
 		return 0, false
 	}
 	kind := exactPermissionKind(req.ToolName)
+	if kind == stableid.KindStructuredTool && !strings.Contains(identity, " ") {
+		identity += " {}" // the name alone would be a rule for every call
+	}
 	return sess.PermSvc().RememberExact(kind, stableid.CanonicalIdentity(kind, identity), identity, decision)
 }
 

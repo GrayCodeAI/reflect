@@ -2,6 +2,7 @@ package safety
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -381,6 +382,7 @@ func splitExactKey(key string) (toolName, identity string) {
 type toolInvocation struct {
 	name       string
 	identity   string
+	path       string
 	command    string
 	hasCommand bool
 	needsAsk   bool
@@ -398,9 +400,17 @@ func inspectToolInvocation(name string, args map[string]interface{}) toolInvocat
 			inv.hasCommand = true
 			inv.identity = cmd
 		}
-	case "Write", "Edit", "NotebookEdit":
+	case "Write", "Edit", "MultiEdit", "StructuredEdit", "NotebookEdit":
 		if path, ok := pathArgument(args); ok {
-			inv.identity = path
+			inv.path, inv.identity = path, path
+		}
+	case "Read", "SmartRead", "Outline", "LS":
+		if path, ok := pathArgument(args); ok {
+			inv.path, inv.identity = path, inv.name+" "+path
+		}
+	default:
+		if args != nil {
+			inv.identity = inv.name + " " + argumentsText(args)
 		}
 	}
 
@@ -418,6 +428,17 @@ func inspectToolInvocation(name string, args map[string]interface{}) toolInvocat
 	return inv
 }
 
+// argumentsText writes the arguments of a call, always in the same order.
+func argumentsText(args map[string]interface{}) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(args); err != nil {
+		return fmt.Sprint(args)
+	}
+	return strings.TrimSpace(b.String())
+}
+
 // toolNeedsPermission returns true for tools that modify state or need
 // command-specific scrutiny before execution.
 func ToolNeedsPermission(name string, args map[string]interface{}) bool {
@@ -430,12 +451,10 @@ func toolIdentity(name string, args map[string]interface{}) string {
 
 func toolSummary(name string, args map[string]interface{}) string {
 	inv := inspectToolInvocation(name, args)
-	identity := inv.identity
-	canonical := inv.name
-	if (canonical == "Bash" || canonical == "PowerShell") && len(identity) > 120 {
-		return toolsafety.TruncateToUTF8Boundary(identity, 120) + "..."
+	if inv.path == "" && len(inv.identity) > 120 {
+		return toolsafety.TruncateToUTF8Boundary(inv.identity, 120) + "..."
 	}
-	return identity
+	return strings.TrimSuffix(inv.identity, " {}")
 }
 
 // ToolIdentity returns the complete canonical action identity used by exact
@@ -478,7 +497,7 @@ func FormatPermissionDisplay(toolName, summary string) string {
 	policy := ToolPolicyFor(toolName)
 	risk := string(ActionRisk(toolName, map[string]interface{}{"command": summary}))
 	why := permissionWhyLine(toolName, RiskLevel(risk), policy)
-	displaySummary := sanitizePermissionDisplay(summary)
+	displaySummary := sanitizePermissionDisplay(strings.TrimPrefix(summary, toolName+" "))
 	if displaySummary == "" {
 		displaySummary = toolName
 	}

@@ -501,3 +501,57 @@ func TestSemiAuto_JudgesTheWholeLongCommand(t *testing.T) {
 		t.Fatalf("command hidden behind the display limit: outcome=%s (%s), want ask", d.Outcome, d.Reason)
 	}
 }
+
+// "Always" answers the call that was shown, not every call of the tool.
+func TestExactApprovalCoversOnlyThatCall(t *testing.T) {
+	for _, tt := range []struct {
+		tool, shown     string
+		approved, other map[string]interface{}
+	}{
+		{"MultiEdit", "b.go", map[string]interface{}{"path": "a.go"}, map[string]interface{}{"path": "b.go"}},
+		{"Read", "b.go", map[string]interface{}{"path": "a.go"}, map[string]interface{}{"path": "b.go"}},
+		{"Monitor", "npm publish", map[string]interface{}{"command": "npm test"}, map[string]interface{}{"command": "npm publish"}},
+		{"ProjectVerify", "/tmp/x", map[string]interface{}{}, map[string]interface{}{"path": "/tmp/x"}},
+		{"mcp__tracker__update", `"id":2`, map[string]interface{}{"id": 1}, map[string]interface{}{"id": 2}},
+	} {
+		pe := NewPermissionEngine()
+		pe.Autonomy = AutonomyManual
+		var shown []string
+		pe.PromptFn = func(req PermissionRequest) {
+			shown = append(shown, req.Summary)
+			pe.Memory.AlwaysAllowExact(req.ToolName, req.Identity)
+			req.Response <- true
+		}
+		for _, args := range []map[string]interface{}{tt.approved, tt.approved, tt.other} {
+			if ok, msg := pe.CheckTool(context.Background(), ToolCallInfo{Name: tt.tool, Args: args}); !ok {
+				t.Fatalf("%s %v: %s", tt.tool, args, msg)
+			}
+		}
+		if len(shown) != 2 || !strings.Contains(shown[1], tt.shown) {
+			t.Errorf("%s: asked about %q, want one question for each of the two calls", tt.tool, shown)
+		}
+	}
+}
+
+func TestStoredRuleForAToolCoversAllItsCalls(t *testing.T) {
+	store := permissions.NewStableRuleStore(filepath.Join(t.TempDir(), "stable-rules.json"))
+	if err := store.Load(); err != nil {
+		t.Fatal(err)
+	}
+	id, ok := store.Remember(stableid.KindStructuredTool, stableid.CanonicalIdentity(stableid.KindStructuredTool, "Bash"), "Bash", stableid.Deny)
+	if !ok {
+		t.Fatal("rule was not stored")
+	}
+	pe := NewPermissionEngine()
+	pe.Autonomy = AutonomyYOLO
+	pe.ExactRules = store
+	call := ToolCallInfo{Name: "Bash", Args: map[string]interface{}{"command": "git status"}}
+	if d := pe.CheckToolDecision(context.Background(), call); d.Outcome != DecisionDeny {
+		t.Errorf("denied tool = %s (%s), want deny", d.Outcome, d.Reason)
+	}
+	store.Revoke(id)
+	pe.MigrateLegacyRules()
+	if d := pe.CheckToolDecision(context.Background(), call); d.Outcome != DecisionAllow {
+		t.Errorf("after the rule was revoked = %s (%s), want allow", d.Outcome, d.Reason)
+	}
+}
