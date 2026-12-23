@@ -1009,6 +1009,12 @@ func (s *Session) sendToOtherSession(_ context.Context, targetID, message string
 	if s != nil && s.SessionID() != "" && targetID == s.SessionID() {
 		return fmt.Errorf("SESSION_MESSAGE_SELF: cannot send message to current session %q", targetID)
 	}
+	// A session that is open elsewhere would lose this message or its own work.
+	lock, err := session.AcquireExistingLock(targetID)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
 	target, err := session.Load(targetID)
 	if err != nil {
 		return err

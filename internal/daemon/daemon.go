@@ -1022,6 +1022,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	sess.SetPersistID(sessionID)
+	sess.KeepWAL(sessionID)
 	if s.browserTerminals != nil {
 		sess.Tools().SetTerminalStore(s.browserTerminals)
 	}
@@ -1198,6 +1199,7 @@ func (s *Server) streamWithQueuedTurns(ctx context.Context, sessionID string, se
 
 		// forward copies one generation's events into out. failed reports
 		// an error event was seen; ok is false when ctx ended the forward.
+		// Either way the generation has ended, so out closes after it.
 		forward := func(events <-chan engine.StreamEvent) (failed, ok bool) {
 			for ev := range events {
 				if ev.Type == "error" {
@@ -1206,6 +1208,8 @@ func (s *Server) streamWithQueuedTurns(ctx context.Context, sessionID string, se
 				select {
 				case out <- ev:
 				case <-ctx.Done():
+					for range events {
+					}
 					return failed, false
 				}
 			}
@@ -1316,7 +1320,7 @@ func drainRemainingQueuedPromptCount(sess *engine.Session) int {
 
 // streamSSE writes a streaming response as SSE events, observing client
 // disconnect via r.Context().Done() so the handler does not keep pushing
-// events to a dead connection. genCtx is the generation's own context: the
+// events to a dead connection. What the turn did until then is saved. genCtx is the generation's own context: the
 // engine ends a cancelled run without a "done" event, so only genCtx tells a
 // run stopped by POST /v1/cancel from one that finished.
 func streamSSE(genCtx context.Context, s *Server, w http.ResponseWriter, r *http.Request, events <-chan engine.StreamEvent, browserEvents <-chan browserEvent, sessionID string, req ChatRequest, sess *engine.Session, saved *reflectsession.Session, start time.Time) {
@@ -1332,6 +1336,18 @@ func streamSSE(genCtx context.Context, s *Server, w http.ResponseWriter, r *http
 	var streamErr, stopReason string
 	var droppedQueued int
 	var lastBrowserStatus string
+	ended := false
+	defer func() {
+		if ended {
+			return
+		}
+		s.cancelSession(sessionID)
+		for range events {
+		}
+		if err := persistDaemonSession(req, sess, saved); err != nil {
+			slog.Error("persist abandoned session failed", "err", err, "session_id", sessionID)
+		}
+	}()
 
 	for {
 		select {
@@ -1347,6 +1363,7 @@ func streamSSE(genCtx context.Context, s *Server, w http.ResponseWriter, r *http
 			return
 		case ev, ok := <-events:
 			if !ok {
+				ended = true
 				if saveErr := persistDaemonSession(req, sess, saved); saveErr != nil {
 					slog.Error("persist streaming session failed", "err", saveErr, "session_id", sessionID)
 					_, detail := sessionSaveError(saveErr)
@@ -1755,6 +1772,8 @@ func (s *Server) sessionLock(id string) *sync.Mutex {
 }
 
 func persistDaemonSession(req ChatRequest, sess *engine.Session, saved *reflectsession.Session) error {
+	wal := sess.Persistence().WAL()
+	mark := wal.Mark()
 	// Keep the durable record across both stream writes. It carries the store's
 	// revision and metadata owned by other frontends and delegated agents.
 	if saved.Name == "" {
@@ -1774,7 +1793,11 @@ func persistDaemonSession(req ChatRequest, sess *engine.Session, saved *reflects
 	saved.CacheReadTokens, saved.CacheWriteTokens = usage.CacheReadTokens, usage.CacheWriteTokens
 	saved.Messages = reflectsession.FromRuntimeMessages(sess.RawMessages())
 	saved.Events = sess.JournalWire()
-	return reflectsession.Save(saved)
+	if err := reflectsession.Save(saved); err != nil {
+		return err
+	}
+	wal.RemoveSaved(mark)
+	return nil
 }
 
 func sessionSaveError(err error) (int, ErrorResponse) {
