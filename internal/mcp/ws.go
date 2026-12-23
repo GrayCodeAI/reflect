@@ -247,13 +247,18 @@ func (s *WSServer) readLoop() {
 			if err := json.Unmarshal(payload, &msg); err != nil {
 				continue
 			}
-			if msg.ID == 0 {
+			if reply := msg.reply(); reply != nil {
+				_ = s.writeFrame(wsOpText, reply)
+				continue
+			}
+			id := msg.callID()
+			if id == 0 {
 				continue // notification
 			}
 			s.pendMu.Lock()
-			ch, ok := s.pending[msg.ID]
+			ch, ok := s.pending[id]
 			if ok {
-				delete(s.pending, msg.ID)
+				delete(s.pending, id)
 			}
 			s.pendMu.Unlock()
 			if !ok {

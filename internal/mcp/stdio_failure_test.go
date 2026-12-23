@@ -118,3 +118,16 @@ func TestCallEndsWhenServerStopsReading(t *testing.T) {
 		t.Fatal("the call after it did not end at its time limit")
 	}
 }
+
+func TestPingOfServerIsAnswered(t *testing.T) {
+	server := connectFaulty(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	got, err := server.CallTool(ctx, "ping", nil)
+	if err != nil {
+		t.Fatalf("the server's ping ended our call: %v", err)
+	}
+	if !strings.Contains(got, `"result":{}`) {
+		t.Fatalf("answer to the ping = %s", got)
+	}
+}

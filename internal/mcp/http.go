@@ -196,8 +196,7 @@ func (s *HTTPServer) parseSSEResponse(body io.Reader, id int) (json.RawMessage, 
 		if err := json.Unmarshal([]byte(data), &rpcResp); err != nil {
 			continue
 		}
-		// A message with a method is a request of the server, with its own ids.
-		if rpcResp.ID == id && rpcResp.Method == "" {
+		if rpcResp.callID() == id {
 			if rpcResp.Error != nil {
 				return nil, fmt.Errorf("mcp sse error %d: %s", rpcResp.Error.Code, rpcResp.Error.Message)
 			}

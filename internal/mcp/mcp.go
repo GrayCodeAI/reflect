@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -85,13 +86,36 @@ type jsonrpcRequest struct {
 
 type jsonrpcResponse struct {
 	JSONRPC string          `json:"jsonrpc"`
-	ID      int             `json:"id"`
+	ID      json.RawMessage `json:"id"`
 	Method  string          `json:"method,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
 	Error   *struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 	} `json:"error,omitempty"`
+}
+
+// callID returns the id of the call that m answers, or 0. A message with a
+// method is a request of the server, whose ids are its own: they may equal ours.
+func (m jsonrpcResponse) callID() int {
+	if m.Method != "" {
+		return 0
+	}
+	id, _ := strconv.Atoi(string(m.ID))
+	return id
+}
+
+// reply returns our answer if m is a request of the server, or nil. We offer
+// servers no capabilities, so ping is the only one that succeeds.
+func (m jsonrpcResponse) reply() []byte {
+	switch {
+	case m.Method == "" || len(m.ID) == 0:
+		return nil
+	case m.Method == "ping":
+		return fmt.Appendf(nil, `{"jsonrpc":"2.0","id":%s,"result":{}}`, m.ID)
+	default:
+		return fmt.Appendf(nil, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"method not found"}}`, m.ID)
+	}
 }
 
 const defaultCallTimeout = 30 * time.Second
@@ -181,12 +205,16 @@ func (s *Server) readLoop() {
 		if err := json.Unmarshal(line, &msg); err != nil {
 			continue
 		}
+		if reply := msg.reply(); reply != nil {
+			go func() { _ = s.write(reply) }() // must not hold up reading
+			continue
+		}
 		// If it has an ID, it's a response to a request
-		if msg.ID != 0 {
+		if id := msg.callID(); id != 0 {
 			s.pendMu.Lock()
-			ch, ok := s.pending[msg.ID]
+			ch, ok := s.pending[id]
 			if ok {
-				delete(s.pending, msg.ID)
+				delete(s.pending, id)
 			}
 			s.pendMu.Unlock()
 			if ok {
@@ -194,7 +222,7 @@ func (s *Server) readLoop() {
 					// Store error details so the caller can include them
 					// in the returned error instead of a generic message.
 					s.pendMu.Lock()
-					s.pendErrors[msg.ID] = fmt.Sprintf("code %d: %s", msg.Error.Code, msg.Error.Message)
+					s.pendErrors[id] = fmt.Sprintf("code %d: %s", msg.Error.Code, msg.Error.Message)
 					s.pendMu.Unlock()
 					ch <- nil // signal error via nil
 				} else {
