@@ -85,6 +85,12 @@ func TestStreamReportsWhyTheTurnEnded(t *testing.T) {
 		{"complete, OpenAI wording", [][]types.RelayStreamEvent{answer("all done", "stop")}, nil, StopEndTurn},
 		{"cut off", [][]types.RelayStreamEvent{answer("half an ans", "max_tokens")}, nil, StopMaxTokens},
 		{"cut off, OpenAI wording", [][]types.RelayStreamEvent{answer("half an ans", "length")}, nil, StopMaxTokens},
+		{"cut off, Responses API wording", [][]types.RelayStreamEvent{answer("half an ans", "max_output_tokens")}, nil, StopMaxTokens},
+		{"context window full", [][]types.RelayStreamEvent{answer("half an ans", "model_context_window_exceeded")}, nil, StopMaxTokens},
+		{"stopped by Relay for repeating itself", [][]types.RelayStreamEvent{answer("again and again and", "repeat")}, nil, StopLoop},
+		{"declined", [][]types.RelayStreamEvent{answer("I can", "refusal")}, nil, StopRefusal},
+		{"filtered", [][]types.RelayStreamEvent{answer("half an ans", "content_filter")}, nil, StopRefusal},
+		{"filtered, Gemini wording", [][]types.RelayStreamEvent{answer("half an ans", "PROHIBITED_CONTENT")}, nil, StopRefusal},
 		{"turn limit", [][]types.RelayStreamEvent{call}, func(s *Session) { setMaxTurns(s, 1) }, StopTurnLimit},
 		{"spend", [][]types.RelayStreamEvent{call}, func(s *Session) {
 			s.LifecycleSvc().Limits().SetMaxBudgetUSD(1)

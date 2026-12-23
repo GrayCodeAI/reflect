@@ -110,6 +110,8 @@ func acpStopReason(reason engine.StopReason) string {
 		return "max_tokens"
 	case engine.StopTurnLimit, engine.StopUsageLimit, engine.StopLoop, engine.StopTimeout:
 		return "max_turn_requests"
+	case engine.StopRefusal:
+		return "refusal"
 	case engine.StopCancelled:
 		return "cancelled"
 	default:

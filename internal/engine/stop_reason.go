@@ -1,6 +1,9 @@
 package engine
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // StopReason says why a turn ended. It travels on the "done" StreamEvent.
 type StopReason string
@@ -13,6 +16,7 @@ const (
 	StopTurnLimit    StopReason = "turn_limit"    // the configured number of model turns
 	StopUsageLimit   StopReason = "usage_limit"   // tokens, tool calls, spend or quota
 	StopLoop         StopReason = "loop"          // repetition without progress
+	StopRefusal      StopReason = "refusal"       // declined by the model, or filtered
 	StopChecksFailed StopReason = "checks_failed" // post-edit checks still fail
 	StopTimeout      StopReason = "timeout"
 	StopCancelled    StopReason = "cancelled"
@@ -32,6 +36,8 @@ func (e *IncompleteError) Error() string {
 		what = "usage limit reached"
 	case StopLoop:
 		what = "stopped after repeating without progress"
+	case StopRefusal:
+		what = "the model declined to answer, or a content filter stopped it"
 	case StopChecksFailed:
 		what = "checks still fail after the edits"
 	case StopTimeout:
@@ -53,10 +59,15 @@ func (ev StreamEvent) Incomplete() error {
 }
 
 // finalStopReason maps the provider's stop reason for a turn's last answer.
+// Relay passes on the words of each provider family.
 func finalStopReason(provider string) StopReason {
-	switch provider {
-	case "max_tokens", "length":
+	switch strings.ToLower(provider) {
+	case "max_tokens", "length", "max_output_tokens", "model_context_window_exceeded":
 		return StopMaxTokens
+	case "repeat": // Relay stopped a model that was repeating itself
+		return StopLoop
+	case "refusal", "content_filter", "safety", "recitation", "blocklist", "prohibited_content", "spii":
+		return StopRefusal
 	default:
 		return StopEndTurn
 	}

@@ -592,7 +592,7 @@ func collectPlanning(events <-chan engine.StreamEvent) (string, error) {
 			text.WriteString(ev.Content)
 		case ev.Type == "error":
 			failed = errors.New(ev.Content)
-		case ev.Type == "done" && ev.StopReason == engine.StopMaxTokens:
+		case ev.Type == "done" && ev.StopReason != engine.StopTurnLimit: // one turn is all it gets
 			failed = ev.Incomplete()
 		}
 	}

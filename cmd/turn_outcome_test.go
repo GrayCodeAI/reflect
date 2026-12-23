@@ -147,6 +147,9 @@ func TestCollectPlanningRejectsAPartialPlan(t *testing.T) {
 	}{
 		{"complete", engine.StreamEvent{Type: "done", StopReason: engine.StopEndTurn}, true},
 		{"cut off", engine.StreamEvent{Type: "done", StopReason: engine.StopMaxTokens}, false},
+		{"out of time", engine.StreamEvent{Type: "done", StopReason: engine.StopTimeout}, false},
+		{"declined", engine.StreamEvent{Type: "done", StopReason: engine.StopRefusal}, false},
+		{"its only turn", engine.StreamEvent{Type: "done", StopReason: engine.StopTurnLimit}, true},
 		{"failed", engine.StreamEvent{Type: "error", Content: "no key"}, false},
 	} {
 		events := make(chan engine.StreamEvent, 2)

@@ -424,6 +424,7 @@ func TestPromptTellsHowTheTurnEnded(t *testing.T) {
 	}{
 		{"complete", "end_turn", "", []types.RelayStreamEvent{text, {Type: "done", StopReason: "end_turn"}}},
 		{"cut off", "max_tokens", "", []types.RelayStreamEvent{text, {Type: "done", StopReason: "length"}}},
+		{"declined", "refusal", "", []types.RelayStreamEvent{text, {Type: "done", StopReason: "content_filter"}}},
 		{"turn limit", "max_turn_requests", "", call},
 		{"provider failure", "", "invalid api key", []types.RelayStreamEvent{text, {Type: "error", Error: "invalid api key"}}},
 	} {

@@ -91,7 +91,7 @@ components:
           description: Human-readable cap-drop notice (count only, no prompt content). Present only when prompts were dropped.
         stop_reason:
           type: string
-          enum: [max_tokens, turn_limit, usage_limit, loop, checks_failed, timeout, cancelled]
+          enum: [max_tokens, turn_limit, usage_limit, loop, refusal, checks_failed, timeout, cancelled]
           description: >-
             Why the turn ended before the request was finished. Absent when
             it finished. Also part of `event: done` on the SSE stream.
