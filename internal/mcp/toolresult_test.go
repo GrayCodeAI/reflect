@@ -43,6 +43,21 @@ func TestParseToolCallResult(t *testing.T) {
 			wantErr:  false,
 		},
 		{
+			// What GitHub's get_file_contents answers.
+			name:     "embedded resource text is kept",
+			raw:      `{"content":[{"type":"text","text":"downloaded text file"},{"type":"resource","resource":{"uri":"repo://o/r/main.go","mimeType":"text/plain","text":"package main"}}]}`,
+			wantText: "downloaded text file\npackage main",
+		},
+		{
+			name: "content that is not text is named",
+			raw: `{"content":[{"type":"image","data":"QUJD","mimeType":"image/png"},` +
+				`{"type":"resource","resource":{"uri":"repo://o/r/logo.bin","mimeType":"application/x-bin","blob":"QUJD"}},` +
+				`{"type":"resource_link","uri":"file:///tmp/report.txt","name":"report"},{"type":"text","text":"done"}]}`,
+			wantText: "[image, mime=image/png, base64 bytes=4]\n" +
+				"[blob resource repo://o/r/logo.bin, mime=application/x-bin, base64 bytes=4]\n" +
+				"[resource link file:///tmp/report.txt]\ndone",
+		},
+		{
 			name:     "undecodable result falls back to raw bytes",
 			raw:      `not json`,
 			wantText: "not json",

@@ -274,28 +274,35 @@ func (s *Server) ReadResource(uri string) (string, error) {
 		return "", err
 	}
 	var resp struct {
-		Contents []struct {
-			URI      string `json:"uri"`
-			MimeType string `json:"mimeType,omitempty"`
-			Text     string `json:"text,omitempty"`
-			Blob     string `json:"blob,omitempty"`
-		} `json:"contents"`
+		Contents []resourceContents `json:"contents"`
 	}
 	if err := json.Unmarshal(result, &resp); err != nil {
 		return string(result), nil
 	}
 	var out string
 	for _, c := range resp.Contents {
-		if c.Text != "" {
-			out += c.Text
-		} else if c.Blob != "" {
-			out += fmt.Sprintf("[blob resource %s, mime=%s, base64 bytes=%d]", c.URI, c.MimeType, len(c.Blob))
-		}
+		out += c.String()
 		if out != "" && !strings.HasSuffix(out, "\n") {
 			out += "\n"
 		}
 	}
 	return strings.TrimRight(out, "\n"), nil
+}
+
+// resourceContents is the content of a resource, either text or base64.
+type resourceContents struct {
+	URI      string `json:"uri"`
+	MimeType string `json:"mimeType,omitempty"`
+	Text     string `json:"text,omitempty"`
+	Blob     string `json:"blob,omitempty"`
+}
+
+// String returns the text, or a note that names a blob.
+func (c resourceContents) String() string {
+	if c.Text == "" && c.Blob != "" {
+		return fmt.Sprintf("[blob resource %s, mime=%s, base64 bytes=%d]", c.URI, c.MimeType, len(c.Blob))
+	}
+	return c.Text
 }
 
 // CallTool invokes a tool on the MCP server.
@@ -318,11 +325,18 @@ func (s *Server) CallTool(ctx context.Context, name string, args map[string]inte
 // self-correct — instead of mistaking a failure for a successful result.
 // reflect's own MCP server sets this flag (internal/mcp/server.go), so the client
 // must read it for symmetry. An undecodable result falls back to the raw bytes.
+//
+// Embedded resources count as text: that is how servers return file contents.
+// Other content is named, so that the model knows about it.
 func parseToolCallResult(result json.RawMessage) (string, error) {
 	var resp struct {
 		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+			Type     string           `json:"type"`
+			Text     string           `json:"text"`
+			Data     string           `json:"data"` // image and audio, as base64
+			MimeType string           `json:"mimeType"`
+			URI      string           `json:"uri"` // resource_link
+			Resource resourceContents `json:"resource"`
 		} `json:"content"`
 		IsError bool `json:"isError"`
 	}
@@ -330,10 +344,23 @@ func parseToolCallResult(result json.RawMessage) (string, error) {
 		return string(result), nil
 	}
 	var text string
-	for _, c := range resp.Content {
-		if c.Type == "text" {
-			text += c.Text
+	for i, c := range resp.Content {
+		var item string
+		switch {
+		case c.Type == "text":
+			item = c.Text
+		case c.Type == "resource":
+			item = c.Resource.String()
+		case c.Type == "resource_link":
+			item = fmt.Sprintf("[resource link %s]", c.URI)
+		case c.Data != "":
+			item = fmt.Sprintf("[%s, mime=%s, base64 bytes=%d]", c.Type, c.MimeType, len(c.Data))
 		}
+		// Consecutive text items are one text; anything else gets its own line.
+		if item != "" && text != "" && !strings.HasSuffix(text, "\n") && (c.Type != "text" || resp.Content[i-1].Type != "text") {
+			text += "\n"
+		}
+		text += item
 	}
 	if resp.IsError {
 		if text == "" {
