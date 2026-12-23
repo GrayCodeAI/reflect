@@ -61,6 +61,11 @@ type headPointer struct {
 	Hash string `json:"hash"`
 }
 
+// isAt reports whether ev is the entry the pointer names. That entry need not
+// be the last one: Append writes the entry first, so a process killed before it
+// moves the pointer leaves a valid chain that is longer.
+func (h headPointer) isAt(ev Event) bool { return ev.Seq == h.Seq && ev.Hash == h.Hash }
+
 // Log is the append-only hash-chained security event log.
 type Log struct {
 	mu      sync.Mutex
@@ -162,6 +167,11 @@ func (l *Log) loadChain() error {
 		}
 		return fmt.Errorf("securitylog: read log: %w", err)
 	}
+	head, headErr := l.readHead()
+	if headErr != nil && !os.IsNotExist(headErr) {
+		return fmt.Errorf("securitylog: read head: %w", headErr)
+	}
+	headFound := head.Seq == 0
 	for _, line := range splitLines(data) {
 		if len(line) == 0 {
 			continue
@@ -178,14 +188,11 @@ func (l *Log) loadChain() error {
 		}
 		l.seq = ev.Seq
 		l.last = ev.Hash
+		headFound = headFound || head.isAt(ev)
 	}
 
-	if head, err := l.readHead(); err == nil && head.Seq != 0 {
-		if head.Seq != l.seq || head.Hash != l.last {
-			return fmt.Errorf("securitylog: log tail does not match head pointer (truncated or tampered)")
-		}
-	} else if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("securitylog: read head: %w", err)
+	if !headFound {
+		return fmt.Errorf("securitylog: log tail does not match head pointer (truncated or tampered)")
 	}
 	return nil
 }
@@ -305,6 +312,14 @@ func verifyUnlocked(dir string) (int, error) {
 		return 0, fmt.Errorf("securitylog: invalid key size %d", len(key))
 	}
 
+	// The chain must still hold the entry named by the head pointer, which
+	// catches truncation of the tail.
+	var head headPointer
+	if data, err := os.ReadFile(filepath.Join(dir, headFileName)); err == nil {
+		_ = json.Unmarshal(data, &head)
+	}
+	headFound := head.Seq == 0
+
 	count := 0
 	prev := genesisHash
 	for _, line := range splitLines(data) {
@@ -324,18 +339,10 @@ func verifyUnlocked(dir string) (int, error) {
 		}
 		prev = ev.Hash
 		count++
+		headFound = headFound || head.isAt(ev)
 	}
-
-	// Confirm the chain tail matches the recorded head pointer, catching
-	// truncation of the tail.
-	var head headPointer
-	if data, err := os.ReadFile(filepath.Join(dir, headFileName)); err == nil {
-		_ = json.Unmarshal(data, &head)
-	}
-	if head.Seq != 0 {
-		if uint64(count) != head.Seq || prev != head.Hash {
-			return count, fmt.Errorf("securitylog: tail does not match head pointer (truncated)")
-		}
+	if !headFound {
+		return count, fmt.Errorf("securitylog: tail does not match head pointer (truncated)")
 	}
 	return count, nil
 }

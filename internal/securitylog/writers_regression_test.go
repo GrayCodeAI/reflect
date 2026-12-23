@@ -102,3 +102,43 @@ func TestCorruptLogIsPreservedAndNotExtended(t *testing.T) {
 		t.Fatal("corrupt evidence was rewritten")
 	}
 }
+
+// A process can be killed after it wrote an entry and before it moved the head
+// pointer. The chain is still whole then, so the log has to stay usable.
+func TestLogSurvivesKillBeforeHeadPointerMoves(t *testing.T) {
+	dir := t.TempDir()
+	writer, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Close() }()
+	if _, err := writer.Append(SeverityInfo, "test", "one", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	headPath := filepath.Join(dir, headFileName)
+	oldHead, err := os.ReadFile(headPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Append(SeverityInfo, "test", "two", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(headPath, oldHead, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if count, err := Verify(dir); err != nil || count != 2 {
+		t.Errorf("verify: count=%d error=%v", count, err)
+	}
+	reopened, err := New(dir)
+	if err != nil {
+		t.Fatalf("the log can never be opened again: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+	if _, err := reopened.Append(SeverityInfo, "test", "three", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := Verify(dir); err != nil || count != 3 {
+		t.Fatalf("verify after the next entry: count=%d error=%v", count, err)
+	}
+}
