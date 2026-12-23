@@ -283,6 +283,10 @@ func runExec(command *cobra.Command, args []string) error {
 		return err
 	}
 
+	if title, detail := engine.WithheldNote(cwd); title != "" && workspace.remote == nil {
+		_, _ = fmt.Fprintf(os.Stderr, "%s. %s\n", title, detail)
+	}
+
 	systemPrompt, err := buildSystemPromptWithOptions(cwd, true, true)
 	if err != nil {
 		return err

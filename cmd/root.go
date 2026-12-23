@@ -199,12 +199,11 @@ Run reflect and use /config to set up your first provider.`, registeredProviderC
 			if err := ensureCatalogBeforeAgent(context.Background(), true); err != nil {
 				return err
 			}
-			// Folder trust check — non-interactive paths (print/repl/watch)
-			// load the same project-scoped hooks, MCP servers, and plugins as
-			// the TUI, so gate them identically: untrusted folders block
-			// project automation.
-			if tr := engine.ProjectTrust(""); tr.Blocked {
-				return fmt.Errorf("cannot start: folder not trusted (%s)\nProject-scoped hooks, MCP servers, and custom specialists are blocked.\nRun 'reflect trust add' to trust this folder before running reflect", tr.Path)
+			// A project's hooks may guard what Reflect does in it. Nobody may be
+			// watching here, so don't run without them in a folder that isn't
+			// trusted. A project that has none runs as it would anyway.
+			if title, detail := engine.WithheldNote(""); title != "" {
+				return fmt.Errorf("cannot start: %s\n%s", strings.ToLower(title[:1])+title[1:], detail)
 			}
 			if replFlag {
 				return runRepl()

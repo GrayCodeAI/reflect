@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -38,15 +37,9 @@ func runACP(cmd *cobra.Command, _ []string) error {
 	newSession := newConfiguredReflectSessionFactory(settings, logger.New(io.Discard, logger.Error))
 
 	factory := func(cwd string) (*engine.Session, error) {
-		plan, err := activeHarnessPlan()
-		if err != nil {
-			return nil, err
-		}
-		if plan.Choice("tools") != "tools.empty" || plan.Enabled("extensions.hooks") || plan.Enabled("extensions.commands") || plan.Enabled("extensions.skill-invocations") {
-			if tr := engine.ProjectTrust(cwd); tr.Blocked {
-				return nil, fmt.Errorf("cannot load workspace automation from untrusted folder %s (use reflect trust add)", tr.Path)
-			}
-		}
+		// In a folder that isn't trusted the loaders of hooks, plugins, MCP
+		// servers and the like leave the project's out. The server tells the
+		// client when there are any.
 		systemPrompt, err := buildSystemPromptWithOptions(cwd, true, true)
 		if err != nil {
 			return nil, err

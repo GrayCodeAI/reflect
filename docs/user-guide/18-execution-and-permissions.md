@@ -101,8 +101,17 @@ tier or spec stage. Useful for CI/headless previews.
 ## Folder Trust
 
 `/trust add`, or `reflect trust add` in a shell, lets the automation of a
-project run: its hooks, plugins, MCP servers and language servers. In other
-folders they don't load.
+project run: its hooks, plugins, skills, prompts and language servers. In other
+folders they don't load. A worktree is as trusted as its repository.
+
+When a project has such automation and you haven't trusted its folder:
+
+| Started as | What happens |
+|---|---|
+| `reflect` | It asks at the start, and runs without the automation if you say no |
+| Rove or another editor (`reflect acp`) | The session opens without it, and a notice names what is off |
+| `reflect exec` | It runs without it, and names what is off on standard error |
+| `reflect -p`, `--repl`, `--watch` | It doesn't start, because the hooks may be there to guard the project |
 
 ---
 

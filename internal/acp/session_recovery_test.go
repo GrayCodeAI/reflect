@@ -14,6 +14,7 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
+	"github.com/GrayCodeAI/reflect/internal/flags"
 	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
@@ -493,5 +494,59 @@ func TestClientMCPServersJoinTheSession(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "secret-value") {
 		t.Error("an env value was shown")
+	}
+}
+
+// A folder nobody has trusted yet opens like any other. When that turns off
+// something the project has, the user learns what and how to turn it on.
+func TestSessionInAnUntrustedFolderNamesWhatIsOff(t *testing.T) {
+	flags.ResetForTest()
+	t.Cleanup(flags.ResetForTest)
+	flags.SetForTest(flags.EnvFolderTrust, true)
+	plain, automated := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(automated, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(automated, ".claude", "settings.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, client := range map[string]string{"notices": `{"session":{"notices":{}}}`, "messages": `{}`} {
+		t.Run(name, func(t *testing.T) {
+			srv := durableServer(t, nil)
+			defer srv.teardown()
+			var out strings.Builder
+			srv.w = &out
+			srv.handleInitialize(rpcMessage{ID: mustRaw(1), Params: mustRaw(map[string]any{"protocolVersion": 1, "clientCapabilities": json.RawMessage(client)})})
+			out.Reset()
+			srv.handleSessionNew(rpcMessage{ID: mustRaw(2), Params: mustRaw(map[string]any{"cwd": plain})})
+			if len(srv.order) != 1 || strings.Contains(out.String(), "trust") {
+				t.Fatalf("an ordinary folder: %s", out.String())
+			}
+			out.Reset()
+			srv.handleSessionNew(rpcMessage{ID: mustRaw(3), Params: mustRaw(map[string]any{"cwd": automated})})
+			if len(srv.order) != 2 {
+				t.Fatalf("no session: %s", out.String())
+			}
+			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+			var last struct {
+				Params struct {
+					Update struct {
+						SessionUpdate, Severity, Title, Description string
+						Content                                     struct{ Text string }
+					}
+				}
+			}
+			if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil {
+				t.Fatal(err)
+			}
+			update := last.Params.Update
+			kind, text := "notice", update.Description
+			if name == "messages" {
+				kind, text = "agent_message_chunk", update.Content.Text
+			}
+			if update.SessionUpdate != kind || !strings.Contains(text, ".claude/settings.json") || !strings.Contains(text, "reflect trust add "+automated) {
+				t.Fatalf("the user is told %+v", update)
+			}
+		})
 	}
 }

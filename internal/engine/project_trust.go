@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/GrayCodeAI/reflect/internal/flags"
 	"github.com/GrayCodeAI/reflect/internal/trust"
@@ -35,6 +36,23 @@ func ProjectTrust(path string) ProjectTrustStatus {
 	st.Trusted = store.IsTrusted(path)
 	st.Blocked = st.Enforced && !st.Trusted
 	return st
+}
+
+// WithheldNote tells that automation of the project in path (empty = cwd) stays
+// off because the folder is not trusted, and how to turn it on. Without such
+// automation the note is empty.
+func WithheldNote(path string) (title, detail string) {
+	if path == "" {
+		path, _ = os.Getwd()
+	}
+	withheld := trust.Withheld(path)
+	if len(withheld) == 0 {
+		return "", ""
+	}
+	return "This project's automation is off", fmt.Sprintf(
+		"The folder isn't trusted, so Reflect doesn't use %s. If you trust it, run `reflect trust add %s` and start again.",
+		strings.Join(withheld, ", "), path,
+	)
 }
 
 // TrustProject marks path trusted with reason (empty path = cwd).

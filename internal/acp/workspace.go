@@ -231,7 +231,7 @@ func (s *Server) moveSession(id, cwd string) (*acpSession, int, error) {
 	s.sessions[id] = updated
 	as.retire()
 	s.mu.Unlock()
-	s.reportMCP(id, problems)
+	s.reportLimits(id, cwd, problems)
 	return updated, 0, nil
 }
 

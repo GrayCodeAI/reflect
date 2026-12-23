@@ -142,10 +142,34 @@ func (s *Server) addClientMCP(sess *engine.Session, servers []MCPServer) []strin
 	return problems
 }
 
-// reportMCP shows the user which of their servers the session lacks.
-func (s *Server) reportMCP(sessionID string, problems []string) {
-	if len(problems) == 0 {
+// reportLimits shows the user what the new session lacks: MCP servers of
+// theirs that can't be used, and automation of a project they don't trust.
+func (s *Server) reportLimits(sessionID, cwd string, problems []string) {
+	for _, problem := range problems {
+		s.notify(sessionID, "warning", problem, "")
+	}
+	if s.workspaceFactory == nil {
 		return
 	}
-	s.sessionUpdate(sessionID, textChunk("agent_message_chunk", strings.Join(problems, "\n")+"\n\n"))
+	if title, detail := engine.WithheldNote(cwd); title != "" {
+		s.notify(sessionID, "info", title, detail)
+	}
+}
+
+// notify shows the user something that is not part of the conversation. A
+// client that has no place for notices gets it as a message.
+func (s *Server) notify(sessionID, severity, title, detail string) {
+	if s.clientNotices.Load() {
+		update := map[string]any{"sessionUpdate": "notice", "severity": severity, "title": title}
+		if detail != "" {
+			update["description"] = detail
+		}
+		s.sessionUpdate(sessionID, update)
+		return
+	}
+	text := title
+	if detail != "" {
+		text += ". " + detail
+	}
+	s.sessionUpdate(sessionID, textChunk("agent_message_chunk", text+"\n\n"))
 }

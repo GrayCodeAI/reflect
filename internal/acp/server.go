@@ -94,6 +94,8 @@ type Server struct {
 
 	// clientForms means the client can show a form (ACP elicitation).
 	clientForms atomic.Bool
+	// clientNotices means the client shows notices (ACP session.notices).
+	clientNotices atomic.Bool
 
 	// store is the durable attachment service for inline image admission.
 	// When nil, image prompt content is rejected as not advertised.
@@ -350,8 +352,13 @@ func (s *Server) handleInitialize(msg rpcMessage) {
 		Elicitation struct {
 			Form *struct{} `json:"form"`
 		} `json:"elicitation"`
+		Session struct {
+			Notices *struct{} `json:"notices"`
+		} `json:"session"`
 	}
-	s.clientForms.Store(json.Unmarshal(p.ClientCapabilities, &client) == nil && client.Elicitation.Form != nil)
+	known := json.Unmarshal(p.ClientCapabilities, &client) == nil
+	s.clientForms.Store(known && client.Elicitation.Form != nil)
+	s.clientNotices.Store(known && client.Session.Notices != nil)
 	meta := map[string]any{}
 	if s.imageCapable {
 		// The key Qwen Code uses: clients leave out pictures over the limit.
@@ -609,7 +616,7 @@ func (s *Server) handleSessionNew(msg rpcMessage) {
 			"autoCommit": sess.AutoCommit(),
 		},
 	})
-	s.reportMCP(id, problems)
+	s.reportLimits(id, p.CWD, problems)
 }
 
 type loadSessionParams struct {
@@ -718,7 +725,7 @@ func (s *Server) openSession(msg rpcMessage, replay bool) {
 		s.replayHistory(p.SessionID, sess, persisted.Messages)
 	}
 	s.replyLoaded(msg.ID, p.SessionID, as)
-	s.reportMCP(p.SessionID, problems)
+	s.reportLimits(p.SessionID, cwd, problems)
 }
 
 func (s *Server) replyLoaded(id json.RawMessage, sessionID string, as *acpSession) {

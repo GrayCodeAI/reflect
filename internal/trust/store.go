@@ -102,12 +102,23 @@ func (s *Store) Untrust(path string) error {
 	return s.Save()
 }
 
-// IsTrusted reports whether path or an ancestor is in the trust store.
+// IsTrusted reports whether path or an ancestor is in the trust store. A
+// worktree is as trusted as the repository it belongs to: that one may have any
+// of the same branches checked out in place.
 func (s *Store) IsTrusted(path string) bool {
 	abs, err := canonicalize(path)
 	if err != nil {
 		return false
 	}
+	if s.lists(abs) {
+		return true
+	}
+	repository, ok := worktreeOf(abs)
+	return ok && s.lists(repository)
+}
+
+// lists reports whether abs or an ancestor is in the trust store.
+func (s *Store) lists(abs string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for p := abs; ; {
@@ -121,6 +132,54 @@ func (s *Store) IsTrusted(path string) bool {
 		p = parent
 	}
 	return false
+}
+
+// worktreeOf returns the folder of the repository that abs, or an ancestor, is
+// a linked worktree of. The repository must list the worktree: anyone can put a
+// .git file in a folder that names somebody's trusted repository.
+func worktreeOf(abs string) (string, bool) {
+	dir := abs
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", false
+		}
+		dir = parent
+	}
+	link, err := os.ReadFile(filepath.Join(dir, ".git")) // #nosec G304 -- the worktree's own link file
+	if err != nil {
+		return "", false // a repository of its own
+	}
+	entry, ok := strings.CutPrefix(strings.TrimSpace(string(link)), "gitdir: ")
+	if !ok {
+		return "", false
+	}
+	if !filepath.IsAbs(entry) {
+		entry = filepath.Join(dir, entry)
+	}
+	entry, err = canonicalize(entry)
+	if err != nil || filepath.Base(filepath.Dir(entry)) != "worktrees" {
+		return "", false
+	}
+	back, err := os.ReadFile(filepath.Join(entry, "gitdir")) // #nosec G304 -- Git's record of the worktree
+	if err != nil {
+		return "", false
+	}
+	listed := strings.TrimSpace(string(back))
+	if !filepath.IsAbs(listed) {
+		listed = filepath.Join(entry, listed)
+	}
+	if listed, err = canonicalize(filepath.Dir(listed)); err != nil || listed != dir {
+		return "", false
+	}
+	common := filepath.Dir(filepath.Dir(entry))
+	if filepath.Base(common) == ".git" {
+		return filepath.Dir(common), true
+	}
+	return common, true // a bare repository
 }
 
 // List returns all trusted entries.
@@ -155,6 +214,36 @@ func AllowProjectAutomation(projectRoot string) error {
 	}
 	abs, _ := canonicalize(projectRoot)
 	return fmt.Errorf("folder trust: project %q is not trusted — run `reflect trust add %s` to allow project hooks/MCP/plugins", abs, abs)
+}
+
+// projectAutomation is where a project keeps what Reflect loads or runs on its
+// own once the folder is trusted.
+var projectAutomation = []string{
+	".reflect/hooks", ".reflect/hooks.json", ".reflect/plugins", ".reflect/extensions", ".reflect/mcp", ".reflect/skills", ".reflect/prompts",
+	".agents/hooks", ".agents/plugins", ".agents/extensions", ".agents/skills", ".agents/lsp.json",
+	".claude/settings.json", ".claude/settings.local.json", ".claude/hooks", ".claude/hooks.json", ".claude/skills",
+	".codex/hooks.json", ".codex/skills", ".cursor/skills", ".zero/skills",
+}
+
+// Withheld lists what a project has that stays off because its folder is not
+// trusted, relative to projectRoot. It is empty when nothing is lost.
+func Withheld(projectRoot string) []string {
+	if AllowProjectAutomation(projectRoot) == nil {
+		return nil
+	}
+	var found []string
+	for _, name := range projectAutomation {
+		path := filepath.Join(projectRoot, filepath.FromSlash(name))
+		info, err := os.Stat(path)
+		if err != nil {
+			continue
+		}
+		if entries, err := os.ReadDir(path); info.IsDir() && err == nil && len(entries) == 0 {
+			continue
+		}
+		found = append(found, name)
+	}
+	return found
 }
 
 // IsProjectPath reports whether path is under a project tree (not Reflect user state/config).
