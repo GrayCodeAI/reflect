@@ -980,9 +980,9 @@ func ParseDiff(diff string) []Hunk {
 				}
 				body = append(body, l)
 				switch {
-				case strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++"):
+				case strings.HasPrefix(l, "+"):
 					added++
-				case strings.HasPrefix(l, "-") && !strings.HasPrefix(l, "---"):
+				case strings.HasPrefix(l, "-"):
 					removed++
 				}
 			}
@@ -1109,6 +1109,7 @@ func (t *Tracker) Hunks(ctx context.Context) ([]Hunk, error) {
 			diff = d
 		}
 		for _, h := range ParseDiff(diff) {
+			h.File = rel // the header cannot tell a path with spaces apart
 			if dec, ok := decisions[h.ID]; ok {
 				h.Decision = dec
 			}
@@ -1141,6 +1142,9 @@ func gitNoIndexDiff(ctx context.Context, oldPath, newPath, rel string) (string, 
 	}
 	lines := strings.Split(string(out), "\n")
 	for i, l := range lines {
+		if strings.HasPrefix(l, "@@ ") {
+			break // content follows: there "--- x" is a removed line "-- x"
+		}
 		switch {
 		case strings.HasPrefix(l, "diff --git "):
 			lines[i] = "diff --git a/" + rel + " b/" + rel
