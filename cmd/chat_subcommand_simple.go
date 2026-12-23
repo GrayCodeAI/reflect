@@ -837,15 +837,18 @@ func init() {
 		},
 	})
 
-	// /autonomy — show/set trust tier, permissions, and rules
-	// /autonomy removed — unified into /permission (development cleanup).
-
 	// /permission — focused control plane for access decisions and folder trust.
+	// /autonomy is its older name, which messages and guides still use. Without
+	// arguments that one asks for the permission mode.
 	subcommandRegistry.Register(&delegatingCommand{
 		name:        "permission",
+		aliases:     []string{"autonomy"},
 		description: "show or change permissions and folder trust",
 		usage:       "/permission [status|trust|reset]",
 		handler: func(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
+			if len(args) == 0 && strings.HasPrefix(strings.TrimSpace(text), "/autonomy") {
+				args = []string{"mode"}
+			}
 			next, cmd := m.handlePolicyCommand(args)
 			return &next, cmd
 		},

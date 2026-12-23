@@ -266,6 +266,21 @@ func TestResetPermissionCenter(t *testing.T) {
 	}
 }
 
+// Messages and guides name /autonomy in many places.
+func TestAutonomyIsAnotherNameForPermission(t *testing.T) {
+	model := newTestChatModel()
+	model.session = engine.NewSession("", "test-model", "", nil)
+	model.handleCommand("/autonomy")
+	if !model.autonomyPicker.IsOpen() {
+		t.Errorf("/autonomy opens no picker: %+v", model.messages)
+	}
+	model.handleCommand("/autonomy allow Bash(git:*)")
+	last := model.messages[len(model.messages)-1]
+	if last.role == "error" || !strings.Contains(last.content, "git") {
+		t.Errorf("/autonomy allow answers %+v", last)
+	}
+}
+
 func TestAutonomyCommandHandlesUninitializedPermissionService(t *testing.T) {
 	model := &chatModel{session: &engine.Session{}}
 	updated, _ := model.handleAutonomyCommand([]string{"autonomy", "allow", "Write(*.md)"})

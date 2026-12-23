@@ -61,6 +61,8 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - Missions no longer count a worker, a validation or a plan that was cut off as finished.
 - After an edit the agent hears only about real syntax errors in that file, and once. It used to be told that names from other files of a Go package are undefined, that a missing `tsc` or `rustc` is an error in the code, and everything twice.
 - `reflect governance explain` gives the answer that a session would.
+- `/autonomy` works again, as another name for `/permission`.
+- `/parallel` runs its agents as regular sub-agents, each in its own worktree. They used to refuse every tool call.
 
 ## [1.3.1] — 2026-12-15
 
