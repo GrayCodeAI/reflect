@@ -58,6 +58,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - `Ctrl+C`, `kill` or a closed terminal during `reflect exec` or `reflect -p` ends the running command and saves the session, and Reflect prints how to continue it. The command used to go on, and the session was lost.
 - A crash of Reflect saves the session. It only said so.
 - A `Bash` call that leaves a program running in the background, such as `server &`, no longer counts as failed.
+- Clients see which checks run after an edit, and cancelling works during them. Checks that were cancelled no longer count as failed.
 - ACP `session/close` stops the running turn. It used to fail until the turn ended.
 - ACP replies no longer wait for the session's title.
 - ACP clients see every tool call as its own, also when the model uses an ID twice.

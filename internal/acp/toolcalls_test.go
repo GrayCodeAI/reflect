@@ -14,6 +14,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
+	"github.com/GrayCodeAI/reflect/internal/verifyloop"
 	contracts "github.com/GrayCodeAI/relay/tools"
 )
 
@@ -285,6 +286,36 @@ func TestCancelledTurnLeavesNoCallRunning(t *testing.T) {
 	seen := story(t, msgs[:reply])
 	if last := seen[len(seen)-1]; last != "call_update c1 failed" {
 		t.Fatalf("before the reply the client saw %q", seen)
+	}
+}
+
+// The checks after a change are a project's tests: they can take minutes, and
+// hang.
+func TestChecksAfterAnEditAreShownAndCanBeCancelled(t *testing.T) {
+	model := &modelScript{turns: [][]types.RelayStreamEvent{calls("c1", "Write", map[string]any{"file_path": "a.txt", "content": "a"}), says("Written."), says("Hello.")}}
+	srv := durableServer(t, model, countingTool{"Write", newCounter()})
+	c := connect(t, srv, allow)
+	id := c.newSession(t.TempDir())
+	sess := srv.lookupSession(id).sess
+	sess.SetVerifyLoopConfig(verifyloop.Config{AutoTest: true, TestCommand: []string{"sh", "-c", "sleep 60 & sleep 60"}})
+	turn := c.begin("session/prompt", promptOf(id, "write a.txt"))
+	shown := c.updated("the checks", func(u map[string]any) bool { return u["title"] == "Automatic checks: sh -c sleep 60 & sleep 60" })
+	if shown["status"] != "in_progress" {
+		t.Errorf("shown as %v", shown)
+	}
+	c.send(rpcMessage{JSONRPC: "2.0", Method: "session/cancel", Params: mustRaw(map[string]any{"sessionId": id})})
+	var got struct{ StopReason string }
+	if err := json.Unmarshal(c.reply(turn).Result, &got); err != nil || got.StopReason != "cancelled" {
+		t.Fatalf("stop reason %q, %v", got.StopReason, err)
+	}
+	// The answer was complete. That its checks failed would be made up.
+	msgs := sess.RawMessages()
+	if last := msgs[len(msgs)-1]; last.Role != "assistant" || last.Content != "Written." {
+		t.Errorf("the conversation ends with %+v", last)
+	}
+	sess.SetVerifyLoopConfig(verifyloop.Config{})
+	if reason := c.prompt(id, "say hello"); reason != "end_turn" {
+		t.Errorf("the next turn ended with %q", reason)
 	}
 }
 

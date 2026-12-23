@@ -249,6 +249,15 @@ func NewCycle(cfg Config, checks []testrunner.Check, execFn ExecFunc) *Cycle {
 // Checks returns the cycle's check list (may be empty).
 func (c *Cycle) Checks() []testrunner.Check { return c.checks }
 
+// Commands names what a round runs ("" when there is nothing to run).
+func (c *Cycle) Commands() string {
+	commands := make([]string, len(c.checks))
+	for i, check := range c.checks {
+		commands[i] = strings.Join(check.Command, " ")
+	}
+	return strings.Join(commands, "; ")
+}
+
 // RoundsUsed returns failing rounds fed back so far.
 func (c *Cycle) RoundsUsed() int { return c.rounds }
 

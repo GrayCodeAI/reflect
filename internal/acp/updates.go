@@ -29,6 +29,9 @@ func toolOutput(text string) []any {
 // be redacted.
 func toolCall(id, name, summary, status, cwd string, input map[string]any) map[string]any {
 	title := name
+	if name == "AutoVerify" {
+		title = "Automatic checks"
+	}
 	if summary != "" {
 		title += ": " + summary
 	}
@@ -42,9 +45,6 @@ func toolCall(id, name, summary, status, cwd string, input map[string]any) map[s
 		"name":          name,
 		// The same for clients from before ACP had the field.
 		"_meta": map[string]any{"tool_name": name},
-	}
-	if name == "AutoVerify" {
-		update["title"] = "Automatic checks"
 	}
 	if len(input) > 0 {
 		update["rawInput"] = input

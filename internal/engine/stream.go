@@ -425,6 +425,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 	// fix-needed recheck until verification passes or a cap concludes it.
 	var verifyCycle *verifyloop.Cycle
 	verifyDirty := false
+	verifyRuns := 0
 	wrote := false // whether a tool that can change files was called
 	// Explicit session budgets own token limits. Re-reading conversation
 	// history across turns must not impose an unrelated lifetime ceiling.
@@ -1061,11 +1062,23 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		// of looping forever.
 		doneReason := finalStopReason(stopReason)
 		if len(toolCalls) == 0 && allowTools && !smallTalk && verifyDirty && s.verifyLoopEnabled() && ctx.Err() == nil {
+			if verifyCycle == nil {
+				verifyCycle = s.newVerifyCycle()
+			}
+			// A project's checks can take minutes: say which ones run.
+			verifyRuns++
+			verifyID := fmt.Sprintf("auto-verify-%d", verifyRuns)
+			if commands := verifyCycle.Commands(); commands != "" {
+				emit(StreamEvent{Type: "tool_use", ToolName: "AutoVerify", ToolID: verifyID, Content: commands})
+			}
 			outcome, round := s.postEditVerify(ctx, &verifyCycle)
+			if ctx.Err() != nil {
+				outcome = verifyloop.OutcomeNoChecks // stopped before they could tell anything
+			}
 			switch outcome {
 			case verifyloop.OutcomeFixNeeded:
 				feedback := verifyCycle.Feedback(round)
-				emit(StreamEvent{Type: "tool_result", ToolName: "AutoVerify", ToolState: ToolStateFailed, Content: feedback})
+				emit(StreamEvent{Type: "tool_result", ToolName: "AutoVerify", ToolID: verifyID, ToolState: ToolStateFailed, Content: feedback})
 				assistThinking := thinkingContent.String()
 				if strings.TrimSpace(assistThinking) == "" {
 					assistThinking = " "
@@ -1079,12 +1092,12 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 				continue
 			case verifyloop.OutcomePassed:
 				verifyDirty = false
-				emit(StreamEvent{Type: "tool_result", ToolName: "AutoVerify", ToolState: ToolStateCompleted, Content: verifyCycle.Summary()})
+				emit(StreamEvent{Type: "tool_result", ToolName: "AutoVerify", ToolID: verifyID, ToolState: ToolStateCompleted, Content: verifyCycle.Summary()})
 			case verifyloop.OutcomeExhausted:
 				verifyDirty = false
 				doneReason = StopChecksFailed
 				summary := s.verifyExhaustionSummary(ctx, verifyCycle)
-				emit(StreamEvent{Type: "tool_result", ToolName: "AutoVerify", ToolState: ToolStateFailed, Content: summary})
+				emit(StreamEvent{Type: "tool_result", ToolName: "AutoVerify", ToolID: verifyID, ToolState: ToolStateFailed, Content: summary})
 				emit(StreamEvent{Type: "content", Content: "\n\n" + summary})
 			case verifyloop.OutcomeNoChecks:
 				verifyDirty = false

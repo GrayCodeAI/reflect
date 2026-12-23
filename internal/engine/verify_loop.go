@@ -61,29 +61,31 @@ func (s *Session) postEditVerify(ctx context.Context, cycle **verifyloop.Cycle) 
 		return verifyloop.OutcomeNoChecks, verifyloop.RoundResult{}
 	}
 	if *cycle == nil {
-		cfg := s.VerifyLoopConfig()
-		dir := s.configuredWorkingDir()
-		if dir == "" {
-			dir = s.WorkingDir()
-		}
-		checks, err := verifyloop.DiscoverChecks(dir, cfg)
-		if err != nil || len(checks) == 0 {
-			// Discovery failure or nothing to run is not a green check to
-			// hide behind: report no-checks so the turn finishes normally
-			// (the pre-existing `reflect verify` path reports discovery
-			// problems explicitly instead of silently passing here).
-			c := verifyloop.NewCycle(cfg, nil, s.verifyExec)
-			*cycle = c
-			return c.Observe(ctx, dir), verifyloop.RoundResult{}
-		}
-		*cycle = verifyloop.NewCycle(cfg, checks, s.verifyExec)
+		*cycle = s.newVerifyCycle()
 	}
-	dir := s.configuredWorkingDir()
-	if dir == "" {
-		dir = s.WorkingDir()
-	}
-	outcome := (*cycle).Observe(ctx, dir)
+	outcome := (*cycle).Observe(ctx, s.verifyDir())
 	return outcome, (*cycle).LastRound()
+}
+
+// newVerifyCycle finds the checks for a request.
+func (s *Session) newVerifyCycle() *verifyloop.Cycle {
+	cfg := s.VerifyLoopConfig()
+	checks, err := verifyloop.DiscoverChecks(s.verifyDir(), cfg)
+	if err != nil {
+		// Discovery failure or nothing to run is not a green check to
+		// hide behind: report no-checks so the turn finishes normally
+		// (the pre-existing `reflect verify` path reports discovery
+		// problems explicitly instead of silently passing here).
+		checks = nil
+	}
+	return verifyloop.NewCycle(cfg, checks, s.verifyExec)
+}
+
+func (s *Session) verifyDir() string {
+	if dir := s.configuredWorkingDir(); dir != "" {
+		return dir
+	}
+	return s.WorkingDir()
 }
 
 // verifyExhaustionSummary renders the cap-exceeded summary text: the
