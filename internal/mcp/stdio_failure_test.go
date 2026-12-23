@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -130,4 +131,29 @@ func TestPingOfServerIsAnswered(t *testing.T) {
 	if !strings.Contains(got, `"result":{}`) {
 		t.Fatalf("answer to the ping = %s", got)
 	}
+}
+
+func TestCloseEndsServerStartedByLauncher(t *testing.T) {
+	server := connectFaulty(t)
+	text, err := server.CallTool(t.Context(), "pid", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = server.Close()
+	for range 50 {
+		if process.Signal(syscall.Signal(0)) != nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	_ = process.Kill()
+	t.Fatal("the server still runs after Close")
 }

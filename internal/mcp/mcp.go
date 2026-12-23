@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -120,6 +121,9 @@ func (m jsonrpcResponse) reply() []byte {
 
 const defaultCallTimeout = 30 * time.Second
 
+// closeGrace is how long Close waits after each step for the server to end.
+const closeGrace = 2500 * time.Millisecond
+
 // ConnectOptions carries per-server hardening for a stdio MCP connection.
 type ConnectOptions struct {
 	// Env is explicit environment for the server process (trusted config
@@ -146,6 +150,7 @@ func ConnectWithOptions(ctx context.Context, name, command string, opts ConnectO
 	// context as soon as tools are loaded; Close owns the child after that.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), command, args...) // #nosec G204 -- configured MCP executable; Close owns its lifetime after the handshake
 	cmd.Env = reflectenv.ExtensionEnvMap(opts.Env)
+	setCmdProcessGroup(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("mcp: stdin pipe: %w", err)
@@ -237,7 +242,7 @@ func (s *Server) readLoop() {
 	// Scanner done — log the cause if it was an error (e.g., oversized
 	// response), then close all pending channels.
 	var cause string
-	if err := s.reader.Err(); err != nil {
+	if err := s.reader.Err(); err != nil && !errors.Is(err, os.ErrClosed) { // ErrClosed: Close was called
 		cause = err.Error()
 		if errors.Is(err, bufio.ErrTooLong) {
 			cause = fmt.Sprintf("response exceeds %d byte limit", maxMCPResponseSize)
@@ -252,6 +257,7 @@ func (s *Server) readLoop() {
 	s.deadOnce.Do(func() {
 		s.dead.Store(true)
 		if s.cmd != nil && s.cmd.Process != nil {
+			killProcessGroup(s.cmd.Process)
 			_ = s.cmd.Process.Kill()
 		}
 	})
@@ -412,8 +418,9 @@ func parseToolCallResult(result json.RawMessage) (string, error) {
 // existing connection.
 func (s *Server) Alive() bool { return !s.dead.Load() }
 
-// Close shuts down the MCP server, killing the child process if it doesn't exit
-// within 5 seconds of stdin being closed.
+// Close shuts down the MCP server: it closes stdin, asks the processes to end if
+// they are still there after closeGrace, and kills them after another one. That
+// includes the server behind a launcher such as npx.
 //
 // It is idempotent and safe to call concurrently: Connect's initialize-failure
 // path and a manager's later cleanup may both reach Close, and closing stdin or
@@ -425,15 +432,23 @@ func (s *Server) Close() error {
 		_ = s.stdin.Close()
 		done := make(chan error, 1)
 		go func() { done <- s.cmd.Wait() }()
-		select {
-		case err := <-done:
-			s.closeErr = err
-		case <-time.After(5 * time.Second):
-			_ = s.cmd.Process.Kill()
-			s.closeErr = <-done
-		}
+		s.closeErr = s.waitOrStop(done)
+		killProcessGroup(s.cmd.Process) // what a launcher left behind
 	})
 	return s.closeErr
+}
+
+func (s *Server) waitOrStop(done <-chan error) error {
+	for _, stop := range []func(*os.Process){terminateProcessGroup, killProcessGroup} {
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(closeGrace):
+			stop(s.cmd.Process)
+		}
+	}
+	_ = s.cmd.Process.Kill()
+	return <-done
 }
 
 func (s *Server) call(method string, params interface{}) (json.RawMessage, error) {
