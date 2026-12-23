@@ -525,7 +525,7 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m.quitModel()
 			}
-			if msg.String() == "escape" {
+			if msg.String() == "esc" {
 				if m.cancel != nil {
 					m.cancel()
 					m.cancel = nil
@@ -993,6 +993,9 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleStreamDone()
 
 	case streamErrMsg:
+		if m.streamCancelled {
+			return m.handleStreamDone() // the error only says that the user stopped the turn
+		}
 		m.settlePendingToolActivities(toolStateIncomplete)
 		// Follow-ups and steering the aborted run never consumed are not
 		// lost: hand them back to the deferred queue for the next completed

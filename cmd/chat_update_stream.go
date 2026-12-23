@@ -219,7 +219,7 @@ func (m chatModel) handleStreamDone() (tea.Model, tea.Cmd) {
 		m.checkWAL()
 		m.ghostText.Suggest(content)
 		m.partial.Reset()
-	} else if m.turn.ReasoningOnly() {
+	} else if !wasCancelled && m.turn.ReasoningOnly() {
 		m.messages = append(m.messages, displayMsg{
 			role:    "error",
 			content: friendlyError(fmt.Errorf("error_only_reasoning: model produced reasoning but no answer")),
