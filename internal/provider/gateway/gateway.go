@@ -134,7 +134,7 @@ type ModelInfo struct {
 	OutputPrice float64 `json:"output_price_per_million"`
 	// PriceKnown is false when the catalog has no price; the prices are then
 	// zero, which doesn't mean free.
-	PriceKnown  bool   `json:"price_known,omitempty"`
+	PriceKnown  bool   `json:"price_known"`
 	Description string `json:"description,omitempty"`
 	Recommended bool   `json:"recommended,omitempty"`
 }

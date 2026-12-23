@@ -2,6 +2,7 @@ package catalogtest
 
 import (
 	_ "embed"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"sync"
@@ -45,4 +46,39 @@ func Install(t testing.TB) {
 		t.Fatalf("catalogtest: failed to write catalog: %v", err)
 	}
 	t.Setenv("RELAY_MODEL_CATALOG_PATH", path)
+}
+
+// ForgetPrices leaves only the id of the given models in the catalog of
+// InstallGlobal until the test ends, as after discovery from a provider that
+// lists nothing else.
+func ForgetPrices(t testing.TB, models ...string) {
+	t.Helper()
+	var catalog map[string]any
+	if err := json.Unmarshal(minimalCatalogJSON, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range models {
+		model, ok := catalog["models"].(map[string]any)[id].(map[string]any)
+		if !ok {
+			t.Fatalf("catalogtest: no model %q", id)
+		}
+		delete(model, "context_window")
+		for _, offering := range catalog["offerings"].([]any) {
+			if offering := offering.(map[string]any); offering["canonical_model_id"] == id {
+				offering["pricing"] = map[string]any{"status": "unknown"}
+			}
+		}
+	}
+	data, err := json.Marshal(catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(globalPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.WriteFile(globalPath, minimalCatalogJSON, 0o600); err != nil {
+			t.Error(err)
+		}
+	})
 }

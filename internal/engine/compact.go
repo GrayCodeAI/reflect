@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -243,7 +244,7 @@ func truncateRunes(s string, max int) string {
 // Summarization doesn't need frontier reasoning, so the cheapest model suffices.
 func (s *Session) compactModel() string {
 	provider := strings.ToLower(s.ChatLLM().Provider())
-	models := modelPkg.ByProvider(provider)
+	models := slices.DeleteFunc(modelPkg.ByProvider(provider), func(m modelPkg.ModelInfo) bool { return !m.PriceKnown })
 	if len(models) == 0 {
 		return s.ChatLLM().Model()
 	}

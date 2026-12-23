@@ -1,6 +1,11 @@
 package cost
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/GrayCodeAI/reflect/internal/catalogtest"
+	"github.com/GrayCodeAI/reflect/internal/provider/routing"
+)
 
 func TestRegisterLivePricing_OverridesCatalog(t *testing.T) {
 	RegisterLivePricing("mimo-v2.5-pro", 0.42, 1.7)
@@ -29,5 +34,19 @@ func TestCostTellsWhenAPriceIsMissing(t *testing.T) {
 	c.AddForModel("listed", 1, 0)
 	if !c.Snapshot().Unpriced {
 		t.Fatal("the missing price was forgotten")
+	}
+}
+
+// Counting an unknown price as zero would let a run pass any budget.
+func TestModelPricing_UnknownPriceIsNotFree(t *testing.T) {
+	catalogtest.ForgetPrices(t, "zai/glm-4.6")
+	if _, ok := routing.Find("zai/glm-4.6"); !ok {
+		t.Fatal("the model is not in the catalog")
+	}
+	if in, out := ModelPricing("zai/glm-4.6"); in <= 0 || out <= 0 {
+		t.Errorf("unknown price counted as $%v in, $%v out", in, out)
+	}
+	if in, out := ModelPricing("openai/gpt-4o"); in != 5 || out != 15 {
+		t.Errorf("known price = $%v in, $%v out, want $5 and $15", in, out)
 	}
 }

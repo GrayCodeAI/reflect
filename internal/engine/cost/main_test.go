@@ -1,0 +1,14 @@
+package cost
+
+import (
+	"os"
+	"testing"
+
+	"github.com/GrayCodeAI/reflect/internal/catalogtest"
+)
+
+func TestMain(m *testing.M) {
+	cleanup := catalogtest.InstallGlobal()
+	defer cleanup()
+	os.Exit(m.Run())
+}

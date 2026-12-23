@@ -48,8 +48,8 @@ func pricing(modelName string) (inputPricePerM, outputPricePerM float64, known b
 		}
 	}
 	info, ok := routing.Find(modelName)
-	if ok {
-		return info.InputPrice, info.OutputPrice, info.PriceKnown
+	if ok && info.PriceKnown {
+		return info.InputPrice, info.OutputPrice, true
 	}
 	// Fall back to tier-based defaults so routing decisions still produce
 	// meaningful cost estimates even when the catalog lacks pricing data.
