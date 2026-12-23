@@ -197,7 +197,8 @@ func TestPolicyDecidesAboutCalls(t *testing.T) {
 	}
 
 	set(false, nil, deny("network", "WebFetch"), deny("mcp", ""), deny("filesystem_write", ""))
-	check("deny by name",
+	check(
+		"deny by name",
 		call{"WebFetch", fetch("https://example.com"), DecisionDeny},
 		call{"WebSearch", map[string]any{"query": "x"}, DecisionAllow},
 		call{"mcp__linear__create_issue", map[string]any{"title": "x"}, DecisionDeny},
@@ -205,7 +206,8 @@ func TestPolicyDecidesAboutCalls(t *testing.T) {
 		call{"Patch", map[string]any{"patch": ""}, DecisionDeny},
 	)
 	set(true, nil, allow("filesystem_read", "Read"), allow("network", "https://docs.example.com/*"), allow("filesystem_write", "src/*"), allow("bash", "git status*"))
-	check("allow list",
+	check(
+		"allow list",
 		call{"Read", map[string]any{"path": "main.go"}, DecisionAllow},
 		call{"Grep", map[string]any{"pattern": "x"}, DecisionDeny},
 		call{"WebFetch", fetch("https://docs.example.com/a"), DecisionAllow},
@@ -218,7 +220,8 @@ func TestPolicyDecidesAboutCalls(t *testing.T) {
 		call{"Git", map[string]any{"subcommand": "push"}, DecisionDeny},
 	)
 	set(false, []string{"keys/*", "/srv/certs/*"})
-	check("sensitive paths",
+	check(
+		"sensitive paths",
 		call{"Read", map[string]any{"path": "keys/one"}, DecisionDeny},
 		call{"Read", map[string]any{"path": "notes"}, DecisionDeny}, // a link to keys/one
 		call{"Read", map[string]any{"path": "src/a.go"}, DecisionAllow},

@@ -1,6 +1,7 @@
 package token
 
 import (
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -143,8 +144,8 @@ func TestEstimateCost(t *testing.T) {
 	t.Run("sonnet pricing", func(t *testing.T) {
 		_, sonnet, _ := testTierModels(t, testProvider)
 		cost := tp.EstimateCost(10000, sonnet)
-		// blended rate from the catalog's TierSonnet model for anthropic
-		if cost < 0.12 || cost > 0.14 {
+		// 10k tokens at $3 for input and $15 for output, 60% of them input
+		if math.Abs(cost-0.078) > 0.0001 {
 			t.Errorf("expected cost ~$0.078 for sonnet 10k tokens, got $%.4f", cost)
 		}
 	})
