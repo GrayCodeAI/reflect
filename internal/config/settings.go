@@ -1648,6 +1648,31 @@ func FetchModelsForProviderWithSettings(ctx context.Context, settings Settings, 
 	return nil, fmt.Errorf("no models found for provider %s in relay catalog", provider)
 }
 
+// ModelsOfSetUpProviders lists the models of all providers that are set up.
+// GatewayID is the provider that a model was found at. Providers whose list
+// can't be read are left out.
+func ModelsOfSetUpProviders(ctx context.Context, settings Settings) ([]EngineModel, error) {
+	engine, err := NewRelayEngineForSettings(settings)
+	if err != nil {
+		return nil, err
+	}
+	var all []EngineModel
+	for _, provider := range engine.Gateways(ctx) {
+		if !provider.DeploymentConfigured {
+			continue
+		}
+		models, _ := engine.ListModels(ctx, provider.ID, false)
+		for _, m := range models {
+			m.GatewayID = provider.ID
+			all = append(all, m)
+		}
+	}
+	if len(all) == 0 {
+		return nil, errors.New("no provider is set up. Save a key with: reflect login PROVIDER")
+	}
+	return all, nil
+}
+
 func refreshModelCatalog(ctx context.Context, _ bool) (gateway.CatalogSnapshot, error) {
 	engine, err := newRelayEngine()
 	if err != nil {

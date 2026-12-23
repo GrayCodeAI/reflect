@@ -79,7 +79,7 @@ it in the keychain, or see [keys from the
 environment](02-authentication.md#keys-from-the-environment):
 
 ```bash
-printf '%s' "$KEY" | reflect login my-server
+reflect login my-server      # asks for the key
 reflect --provider my-server --model my-model
 ```
 

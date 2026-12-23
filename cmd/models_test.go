@@ -1,8 +1,12 @@
 package cmd
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"reflect"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -183,5 +187,22 @@ func TestValidModelLiveMetadataPreservesProviderObject(t *testing.T) {
 	got := validModelLiveMetadata(want)
 	if string(got) != string(want) {
 		t.Fatalf("modelLiveMetadata() = %s, want %s", got, want)
+	}
+}
+
+func TestModelsOfAllProviders(t *testing.T) {
+	setUpProviders(t)
+	var out bytes.Buffer
+	modelsListCmd.SetOut(&out)
+	modelsListJSON = true
+	t.Cleanup(func() { modelsListCmd.SetOut(nil); modelsListJSON = false })
+	modelsListCmd.SetContext(context.Background())
+	if err := modelsListCmd.RunE(modelsListCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range []string{"openai", "anthropic"} {
+		if !slices.Contains(regexp.MustCompile(`"provider": "([a-z_]+)"`).FindAllString(out.String(), -1), `"provider": "`+provider+`"`) {
+			t.Errorf("no model of %s in %s", provider, out.String())
+		}
 	}
 }

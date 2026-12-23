@@ -99,6 +99,8 @@ var modelsRoutingPreviewCmd = &cobra.Command{
 var modelsListCmd = &cobra.Command{
 	Use:   "list [provider]",
 	Short: "List models from the relay catalog cache (or live provider API)",
+	Long:  "List the models of a provider, or of all providers that are set up.",
+	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		settings, err := loadEffectiveSettings()
 		if err != nil {
@@ -119,12 +121,14 @@ var modelsListCmd = &cobra.Command{
 			defer prog.Abort()
 			prog.StartStep(0)
 		}
-		if modelsListLive {
-			if providerName == "" {
-				return fmt.Errorf("provider required with --live (e.g. reflect models list canopywave --live --json)")
-			}
+		switch {
+		case modelsListLive && providerName == "":
+			return usageError(fmt.Errorf("provider required with --live (e.g. reflect models list canopywave --live --json)"))
+		case modelsListLive:
 			models, err = reflectconfig.ListLiveEngineModelsWithSettings(ctx, settings, reflectconfig.ActiveProviderID(providerName))
-		} else {
+		case providerName == "":
+			models, err = reflectconfig.ModelsOfSetUpProviders(ctx, settings)
+		default:
 			models, err = reflectconfig.FetchModelsForProviderWithSettings(ctx, settings, providerName)
 		}
 		if err != nil {
@@ -153,6 +157,10 @@ var modelsListCmd = &cobra.Command{
 		rows := make([]modelTableRow, len(models))
 		for i, m := range models {
 			rows[i] = modelTableRowFromCatalogEntry(m)
+			rows[i].Model = m.ID // what --model takes
+			if providerName == "" {
+				rows[i].Model = m.GatewayID + "/" + m.ID
+			}
 		}
 		printModelTablePlain(rows)
 		return nil
@@ -164,6 +172,7 @@ var modelsListCmd = &cobra.Command{
 // without breaking users that consume `reflect models list --json`.
 type modelListJSONEntry struct {
 	ID               string          `json:"id"`
+	Provider         string          `json:"provider,omitempty"`
 	InputPricePer1M  float64         `json:"input_price_per_1m"`
 	OutputPricePer1M float64         `json:"output_price_per_1m"`
 	ContextWindow    int             `json:"context_window"`
@@ -178,6 +187,7 @@ type modelListJSONEntry struct {
 func modelListJSONEntryFromEngine(m reflectconfig.EngineModel) modelListJSONEntry {
 	return modelListJSONEntry{
 		ID:               m.ID,
+		Provider:         m.GatewayID,
 		InputPricePer1M:  m.InputPricePer1M,
 		OutputPricePer1M: m.OutputPricePer1M,
 		ContextWindow:    m.ContextWindow,

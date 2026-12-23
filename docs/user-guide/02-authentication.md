@@ -26,7 +26,10 @@ Reflect supports multiple providers:
 # Run the TUI and use /config to set keys interactively
 reflect
 
-# Or save a key from a script; it is read from standard input
+# Or save a key from the shell. Reflect asks for it and doesn't show it
+reflect login anthropic
+
+# In a script, it is read from standard input
 printf '%s' "$KEY" | reflect login anthropic
 
 # See which providers have a key

@@ -52,9 +52,12 @@ process-global credentials.
 Use the normal cache-backed path for repeatable UI and automation:
 
 ```bash
+reflect models list                     # of all providers that are set up
 reflect models list anthropic
 reflect models list anthropic --json
 ```
+
+`--model` takes the names as they are printed.
 
 Use a provider-scoped live request when current connectivity and credentials
 must be checked:
@@ -77,8 +80,8 @@ validation) as **live verified**.
 serialization of Relay's evolving `engine.Model` DTO. Its stable fields are:
 
 ```text
-id, input_price_per_1m, output_price_per_1m, context_window, max_output,
-server_tools, display_name, description, owner, live_metadata
+id, provider, input_price_per_1m, output_price_per_1m, context_window,
+max_output, server_tools, display_name, description, owner, live_metadata
 ```
 
 New fields must be additive. `--raw` returns provider-native

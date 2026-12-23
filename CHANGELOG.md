@@ -31,6 +31,8 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - **ACP session management:** clients can rename and delete sessions.
 - **ACP file changes, usage and questions:** clients get the diff of an edit before it is approved and after it is made, the context size and cost after each model request, and the agent's questions as forms.
 - **`stop_reason`** in `reflect exec` output, daemon chat responses and RPC `agent_settled` events says why a turn ended early.
+- `reflect models list` without a provider lists the models of all providers that are set up, as `--model` takes them. It only failed before. The JSON output names the `provider` of each model.
+- `reflect login PROVIDER` asks for the key in a terminal, without showing it. It could only read a key from a pipe.
 
 ### Changed
 

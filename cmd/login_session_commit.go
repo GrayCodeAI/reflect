@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,23 +20,17 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// login stores a provider API key read from stdin, mirroring
-// API-key path only; interactive OAuth device flows
-// are provider-specific and handled by /config in the TUI).
 var loginJSON bool
 
 var loginCmd = &cobra.Command{
 	Use:   "login [provider]",
-	Short: "Store a provider API key (read from stdin)",
-	Long: `Store a provider API key in the OS credential store via relay,
-API-key path; OAuth device flows are
-provider-specific and use /config in the TUI).
+	Short: "Store a provider API key",
+	Long: `Store a provider API key in the OS credential store.
 
-  echo -n "$ANTHROPIC_API_KEY" | reflect login anthropic
-  printf '%s' "$KEY" | reflect login --stdin
+  reflect login anthropic                          # asks for the key
+  printf '%s' "$KEY" | reflect login anthropic     # reads it, for scripts
 
-With no provider, the provider is inferred from the key format
-when possible; otherwise the command lists providers.`,
+Without a provider, the format of the key tells whose it is, if it can.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runLogin,
 }
@@ -46,16 +41,21 @@ func init() {
 }
 
 func runLogin(cmd *cobra.Command, args []string) error {
+	var data []byte
+	var err error
 	if isStdinTerminal() {
-		return fmt.Errorf("login: read the key from stdin only (e.g. echo -n \"$KEY\" | reflect login <provider>)")
+		_, _ = fmt.Fprint(cmd.ErrOrStderr(), "API key (not shown): ")
+		data, err = readHiddenSecret()
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr())
+	} else {
+		data, err = io.ReadAll(cmd.InOrStdin())
 	}
-	data, err := io.ReadAll(os.Stdin)
 	if err != nil {
-		return err
+		return fmt.Errorf("login: read the key: %w", err)
 	}
 	key := strings.TrimSpace(string(data))
 	if key == "" {
-		return fmt.Errorf("login: empty key on stdin")
+		return usageError(errors.New("login: the key is empty"))
 	}
 	ctx := context.Background()
 	if len(args) > 0 {
