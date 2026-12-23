@@ -61,21 +61,6 @@ func TestValidateHTTPHookURL_HTTPS(t *testing.T) {
 	}
 }
 
-func TestLoadConventionPolicies_EmptyDir(t *testing.T) {
-	// Test with a temp directory that has no policies
-	count := LoadConventionPolicies(t.TempDir())
-	if count != 0 {
-		t.Errorf("expected 0 policies for empty dir, got %d", count)
-	}
-}
-
-func TestLoadConventionPolicies_NonExistentDir(t *testing.T) {
-	count := LoadConventionPolicies("/nonexistent/directory/xyz")
-	if count != 0 {
-		t.Errorf("expected 0 policies for non-existent dir, got %d", count)
-	}
-}
-
 func TestCanonicalEvent_Empty(t *testing.T) {
 	result := CanonicalEvent("")
 	if result != "" {

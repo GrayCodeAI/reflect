@@ -74,8 +74,12 @@ func sessionStats(sess *engine.Session, id string) string {
 		id, sess.MessageCount(), sess.Provider(), sess.Model(), sess.CostValue().Summary())
 }
 
-func hooksSummary() string {
-	return "Hooks: pre_query, post_query, pre_tool, post_tool, session_start, session_end, permission_ask, error\nConfigure in Reflect user settings"
+func hooksSummary(sess *engine.Session) string {
+	names := sess.HookNames()
+	if len(names) == 0 {
+		return "No hooks. Put them in .reflect/hooks/ and trust the folder with /trust."
+	}
+	return "Hooks of this session:\n  " + strings.Join(names, "\n  ")
 }
 
 func pluginsSummary(rt *plugin.Runtime) string {

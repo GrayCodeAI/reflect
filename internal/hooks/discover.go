@@ -1,14 +1,14 @@
 package hooks
 
 import (
-	"os"
+	"log/slog"
 	"path/filepath"
 
 	"github.com/GrayCodeAI/reflect/internal/storage"
 )
 
 // DiscoverHookDirs returns ordered hook directories to scan for a project.
-// Project paths are still subject to folder trust inside LoadHooksDir.
+// Those of the project need folder trust.
 func DiscoverHookDirs(projectRoot string) []string {
 	var dirs []string
 	if projectRoot != "" {
@@ -24,20 +24,16 @@ func DiscoverHookDirs(projectRoot string) []string {
 	return dirs
 }
 
-// LoadDiscoveredHooks loads hooks from all discoverable directories for projectRoot
-// (defaults to cwd). Returns the number of directories successfully scanned.
-func LoadDiscoveredHooks(projectRoot string) int {
-	if projectRoot == "" {
-		projectRoot, _ = os.Getwd()
-	}
-	n := 0
+// LoadFileHooks returns the hooks that the files of a project and the user
+// define. They belong to a session, since a process can serve many projects.
+func LoadFileHooks(projectRoot string) []Hook {
+	var loaded []Hook
 	for _, dir := range DiscoverHookDirs(projectRoot) {
-		if err := LoadHooksDir(dir); err != nil {
-			continue
+		found, err := loadHooksDir(dir, projectRoot)
+		if err != nil {
+			slog.Warn("hooks not loaded", "dir", dir, "error", err)
 		}
-		if st, err := os.Stat(dir); err == nil && st.IsDir() {
-			n++
-		}
+		loaded = append(loaded, found...)
 	}
-	return n
+	return loaded
 }

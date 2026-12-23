@@ -1133,6 +1133,8 @@ func executeRoot() error {
 	// command, so the grouping sees the complete command tree.
 	groupRootCommands()
 	defer mountedHarness.Store(nil)
+	// They run in process groups of their own, so nothing else ends them.
+	defer func() { _ = tool.CloseAllMCPServers() }()
 	return rootCmd.Execute()
 }
 

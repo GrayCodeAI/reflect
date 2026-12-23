@@ -8,8 +8,9 @@ activity, run formatters or linters, or trigger an external integration.
 ## What Hooks Can Do
 
 A hook is a command attached to an event. Reflect runs the command and
-continues; hook output goes to Reflect's stdout/stderr, and a failing hook is
-logged without stopping the session.
+continues. A failing hook is logged with its output and doesn't stop the
+session. The output of other hooks goes to the debug log only, so write to a
+file what you want to keep.
 
 Hooks are **observers with side effects**. They do not approve or deny tool
 calls — use permission rules for that (see [Permissions](06-permissions.md)).
@@ -18,28 +19,19 @@ calls — use permission rules for that (see [Permissions](06-permissions.md)).
 
 ## Hook Events
 
-| Event | When it fires |
-|-------|---------------|
-| `session_start` | A session starts |
-| `user_prompt_submit` | You submit a prompt |
-| `user_prompt_queued` | A prompt is queued while the agent is busy |
-| `turn_started` | An agent turn begins |
-| `pre_query` | A model query is about to run |
-| `post_query` | A model query completes |
-| `pre_tool` | A tool is about to run |
-| `post_tool` | A tool completed |
-| `post_tool_failure` | A tool failed |
-| `pre_compact` / `post_compact` | Around context compaction |
-| `file_changed` | A file changed (`pattern` is matched against the path) |
-| `permission_ask` / `permission_result` | A permission prompt is raised / answered |
-| `subagent_start` / `subagent_stop` | A subagent starts or finishes |
-| `task_started` | A background task starts |
-| `session_heartbeat` | A periodic session liveness event |
-| `stop` / `stop_failure` | A turn stops, or stopping fails |
-| `failure` | The run fails |
-| `interrupt` | The user interrupts a turn |
-| `notification` | Reflect emits a notification |
-| `test_result` | A test run reports a result |
+| Event | When it fires | Payload fields |
+|-------|---------------|----------------|
+| `session_start` | Reflect starts to work on a prompt | `provider`, `model` |
+| `session_end` | Reflect finished a prompt | `provider`, `model` |
+| `pre_query` | A model query is about to run | |
+| `post_query` | A model query completed | |
+| `pre_tool` | An approved tool is about to run | `tool`, `path` |
+| `post_tool` | A tool completed or failed | `tool`, `path`, `output` |
+| `subagent_start` / `subagent_stop` | A sub-agent starts or finishes | |
+| `failure` | A sub-agent failed | |
+
+`path` is the file or folder that the tool was called with. It is empty for
+tools without one, such as `Bash`.
 
 Vendor spellings such as `PreToolUse`, `PostToolUse`, and `post_tool_use` are
 accepted and normalized to the same events.
@@ -73,7 +65,7 @@ Optional notes about this hook. Reflect reads the YAML frontmatter.
 | `name` | No | Hook name; defaults to the file name |
 | `event` | Yes | One of the events above |
 | `command` | Yes | Command to execute |
-| `pattern` | No | Glob matched against a `path` payload field |
+| `pattern` | No | Glob for the `path` of the event; the hook doesn't run without a match |
 | `timeout` | No | Seconds before the command is killed (default `30`) |
 | `async` | No | Run in the background instead of waiting |
 
@@ -89,12 +81,15 @@ command: ./scripts/gofmt-changed.sh
 ---
 ```
 
-`${NAME}` placeholders in `command` are replaced with matching event payload
-fields, then with environment variables. For anything more complex, read the
-environment inside the script.
+The command runs in the folder of the session, so `./scripts/…` is a path in
+your project.
 
-Project hooks inherit the environment of the Reflect process, so export any
-secret or token before starting Reflect rather than putting it in the hook file.
+`${NAME}` placeholders in `command` are replaced with matching event payload
+fields, then with environment variables. Each one stays part of a single
+argument, also when the value has spaces.
+
+Hooks get a reduced environment without API keys and `REFLECT_*` variables. A
+script that needs a secret has to read it from a file or a keychain.
 
 ---
 
@@ -109,11 +104,9 @@ Reflect loads hooks from these directories, in order:
 | User | Reflect state `hooks/` directory | Always trusted |
 | User | Reflect config `hooks/` directory | Always trusted |
 
-Project hooks stay disabled until you trust the folder. In the TUI:
-
-```text
-/trust
-```
+Project hooks stay disabled until you trust the folder: `/trust` in the TUI, or
+`reflect trust add` in the folder for `reflect exec`, the daemon and clients
+such as Rove. Reflect asks again when the command of a hook changes.
 
 ---
 
@@ -125,8 +118,8 @@ Show the hooks Reflect loaded for the current session:
 /hooks
 ```
 
-If a hook file has invalid frontmatter, Reflect prints a warning and skips that
-file. Check the warning text for the file path and parse error.
+If a hook file has invalid frontmatter, Reflect logs a warning with its path and
+skips that file.
 
 ---
 
@@ -153,9 +146,7 @@ printf '%s PreToolUse hook fired\n' "$(date -u +%FT%TZ)" \
   >> "${HOME}/.reflect/bash-audit.log"
 ```
 
-Use an absolute path (or a path relative to the working directory Reflect was
-started in) so the hook resolves consistently. Hooks do not receive a stable
-per-event environment contract, so keep them self-contained.
+The script gets what it needs as arguments: `command: ./scripts/log-bash.sh ${tool}`.
 
 ---
 

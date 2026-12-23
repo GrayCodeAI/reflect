@@ -10,11 +10,21 @@ import (
 // Consent-change fixture for file hooks: first load baselines the hook's
 // capability hash (directory already passed folder trust / user config);
 // editing the hook command afterwards withholds the new version at load.
-func TestLoadHooksDir_ConsentChangeWithholdsHook(t *testing.T) {
+func TestLoadFileHooks_ConsentChangeWithholdsHook(t *testing.T) {
 	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
-	t.Setenv("REFLECT_CONFIG_DIR", t.TempDir())
 	dir := t.TempDir()
-	hookPath := filepath.Join(dir, "marker.md")
+	t.Setenv("REFLECT_CONFIG_DIR", dir)
+	hookPath := filepath.Join(dir, "hooks", "marker.md")
+	if err := os.Mkdir(filepath.Dir(hookPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	run := func() {
+		t.Helper()
+		ctx := WithAdditionalHooks(context.Background(), LoadFileHooks(""))
+		if err := Execute(ctx, EventSessionStart, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 	write := func(marker string) {
 		t.Helper()
 		content := "---\nname: consent-marker\nevent: session_start\ncommand: touch " + marker + "\n---\n"
@@ -23,24 +33,14 @@ func TestLoadHooksDir_ConsentChangeWithholdsHook(t *testing.T) {
 		}
 	}
 	write(filepath.Join(dir, "approved"))
-	if err := LoadHooksDir(dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := Execute(context.Background(), EventSessionStart, nil); err != nil {
-		t.Fatal(err)
-	}
+	run()
 	if _, err := os.Stat(filepath.Join(dir, "approved")); err != nil {
 		t.Fatalf("approved hook should run: %v", err)
 	}
 
 	// Capability change: new command. Second load must withhold it.
 	write(filepath.Join(dir, "changed"))
-	if err := LoadHooksDir(dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := Execute(context.Background(), EventSessionStart, nil); err != nil {
-		t.Fatal(err)
-	}
+	run()
 	if _, err := os.Stat(filepath.Join(dir, "changed")); !os.IsNotExist(err) {
 		t.Fatalf("changed hook must be withheld pending consent (stat err=%v)", err)
 	}

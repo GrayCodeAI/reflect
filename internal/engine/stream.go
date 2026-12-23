@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,8 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/smartrouting"
 	"github.com/GrayCodeAI/reflect/internal/types"
 
+	relayengine "github.com/GrayCodeAI/relay/engine"
+
 	"github.com/GrayCodeAI/reflect/internal/automemory"
 	"github.com/GrayCodeAI/reflect/internal/engine/branching"
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
@@ -32,7 +35,6 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/prompt"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/verifyloop"
-	relayengine "github.com/GrayCodeAI/relay/engine"
 
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
@@ -236,11 +238,13 @@ func (s *Session) buildTurnOptions(tc turnContext) types.ChatOptions {
 
 // Stream runs the agentic loop: LLM → tool_use → execute → loop.
 func (s *Session) Stream(ctx context.Context) (<-chan StreamEvent, error) {
+	fileHooks := s.hookBridge.FileHooks()
 	if s.evalStateDir != "" {
 		ctx = hooks.WithRegistry(ctx, hooks.NewRegistry())
+		fileHooks = nil
 	}
 	s.mu.Lock()
-	ctx = hooks.WithAdditionalHooks(ctx, s.pluginHooks)
+	ctx = hooks.WithAdditionalHooks(ctx, append(slices.Clone(s.pluginHooks), fileHooks...))
 	s.harnessStarted = true
 	driver, err := s.harness.driver, s.harnessErr
 	s.mu.Unlock()

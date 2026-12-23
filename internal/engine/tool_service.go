@@ -987,7 +987,8 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 			return finishDenied("checkpoint_failed", cpErr.Error())
 		}
 	}
-	hooks.ExecuteAsync(ctx, hooks.EventPreTool, map[string]interface{}{"tool": tc.Name, "args": tc.Arguments})
+	path, _ := pathArgument(tc.Arguments)
+	hooks.ExecuteAsync(ctx, hooks.EventPreTool, map[string]interface{}{"tool": tc.Name, "args": tc.Arguments, "path": path})
 	inputJSON, _ := json.Marshal(tc.Arguments)
 	var commitChat func(context.Context, string) (string, error)
 	if s.deps.chat != nil {
@@ -1450,8 +1451,9 @@ func (s *ToolService) CompleteResult(ctx context.Context, result toolExecResult,
 	if s.deps.memory != nil && s.deps.memory.Enhanced() != nil {
 		s.deps.memory.Enhanced().OnToolResult(result.tc.Name, result.tc.Arguments, output, isErr)
 	}
+	path, _ := pathArgument(result.tc.Arguments)
 	hooks.ExecuteAsync(ctx, hooks.EventPostTool, map[string]interface{}{
-		"tool": result.tc.Name, "output": output, "is_err": isErr,
+		"tool": result.tc.Name, "output": output, "is_err": isErr, "path": path,
 	})
 	if s.deps.recordVerification != nil {
 		s.deps.recordVerification(result.tc, output, isErr)

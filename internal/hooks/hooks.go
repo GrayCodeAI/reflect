@@ -1,7 +1,9 @@
 package hooks
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -13,17 +15,12 @@ import (
 	"sync"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	reflectenv "github.com/GrayCodeAI/reflect/internal/env"
 	"github.com/GrayCodeAI/reflect/internal/extensionconsent"
-	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/trust"
-	"gopkg.in/yaml.v3"
 )
-
-// allowProjectHookDir gates project-scoped hook directories behind folder trust.
-func allowProjectHookDir(dir string) error {
-	return trust.AllowLoadPath(dir)
-}
 
 // EventType represents a hook event.
 type EventType string
@@ -102,9 +99,6 @@ func (r *Registry) Register(h Hook) {
 }
 
 // Unregister removes every hook with the given name from the registry.
-// LoadHooksDir uses it when a previously loaded hook's capabilities change:
-// the changed version is withheld pending consent, and the stale approved
-// version must not keep running either.
 func (r *Registry) Unregister(name string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -300,20 +294,20 @@ type CommandHook struct {
 	Async   bool   `yaml:"async,omitempty"`
 }
 
-// LoadHooksDir loads hooks from a directory. Each .md file may contain
-// YAML frontmatter defining a command hook.
-// Project-scoped directories require folder trust when REFLECT_Y0_FOLDER_TRUST is on.
-func LoadHooksDir(dir string) error {
-	if err := allowProjectHookDir(dir); err != nil {
-		return err
-	}
+// loadHooksDir returns the command hooks of the .md files in dir. Their commands
+// run in workDir. The folder of a project needs folder trust.
+func loadHooksDir(dir, workDir string) ([]Hook, error) {
 	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
+	if os.IsNotExist(err) {
+		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	if err := trust.AllowLoadPath(dir); err != nil {
+		return nil, err
+	}
+	var loaded []Hook
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
 			continue
@@ -321,12 +315,12 @@ func LoadHooksDir(dir string) error {
 		path := filepath.Join(dir, e.Name())
 		data, err := os.ReadFile(path)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "WARNING: failed to read hook %s: %v\n", path, err)
+			slog.Warn("failed to read hook", "path", path, "error", err)
 			continue
 		}
-		h, err := ParseCommandHook(path, data, "")
+		h, err := ParseCommandHook(path, data, workDir)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "WARNING: failed to parse hook %s: %v\n", path, err)
+			slog.Warn("failed to parse hook", "path", path, "error", err)
 			continue
 		}
 		if h == nil {
@@ -339,17 +333,13 @@ func LoadHooksDir(dir string) error {
 		// REFLECT_EXTENSION_CONSENT=allow-new).
 		if caps, ok := FileCapabilities(data); ok {
 			if err := extensionconsent.Open("").Ensure(context.Background(), ConsentIDForFile(path), caps, extensionconsent.Policy{BaselineNew: true}); err != nil {
-				// Withhold completely: a version loaded under earlier
-				// approval must not keep running after its capabilities
-				// changed on disk.
-				Unregister(h.Name)
-				fmt.Fprintf(os.Stderr, "WARNING: hook %s withheld pending extension consent: %v\n", path, err)
+				slog.Warn("hook withheld pending extension consent", "path", path, "error", err)
 				continue
 			}
 		}
-		Register(*h)
+		loaded = append(loaded, *h)
 	}
-	return nil
+	return loaded, nil
 }
 
 // ParseCommandHook parses a Markdown hook without registering or executing it.
@@ -375,7 +365,7 @@ func ParseCommandHook(path string, data []byte, dir string) (*Hook, error) {
 		Event:    EventType(CanonicalEvent(ch.Event)),
 		Priority: 50,
 		Fn: func(ctx context.Context, data map[string]interface{}) error {
-			if path, ok := data["path"].(string); ok && ch.Pattern != "" && !matchPattern(ch.Pattern, path) {
+			if path, _ := data["path"].(string); ch.Pattern != "" && !matchPattern(ch.Pattern, path) {
 				return nil
 			}
 			if ch.Async {
@@ -390,21 +380,22 @@ func ParseCommandHook(path string, data []byte, dir string) (*Hook, error) {
 }
 
 func executeHookCommand(ctx context.Context, ch *CommandHook, dir string, data map[string]interface{}) error {
-	cmd := os.Expand(ch.Command, func(key string) string {
-		if v, ok := data[key]; ok {
-			if s, ok := v.(string); ok {
+	// Split first: a path with a space is one argument.
+	parts := strings.Fields(ch.Command)
+	for i, part := range parts {
+		parts[i] = os.Expand(part, func(key string) string {
+			if s, ok := data[key].(string); ok {
 				return s
 			}
-		}
-		return os.Getenv(key)
-	})
+			return os.Getenv(key)
+		})
+	}
 	timeout := time.Duration(ch.Timeout) * time.Second
 	if timeout == 0 {
 		timeout = 30 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	parts := strings.Fields(cmd)
 	if len(parts) == 0 {
 		return fmt.Errorf("empty command for hook %q", ch.Name)
 	}
@@ -418,50 +409,6 @@ func matchPattern(pattern, path string) bool {
 	}
 	matched, err = filepath.Match(pattern, path)
 	return err == nil && matched
-}
-
-// LoadConventionPolicies discovers and loads convention policy files.
-// Convention: auto-discovered *policy*.{md,go} files from:
-//   - {cwd}/.agents/policies/ (project scope)
-//   - Reflect user state policies directory
-//
-// Returns the number of policies loaded.
-func LoadConventionPolicies(cwd string) int {
-	count := 0
-	// Project scope
-	projectDir := filepath.Join(cwd, ".agents", "policies")
-	count += loadPolicyDir(projectDir, "project")
-
-	// User scope
-	userDir := filepath.Join(storage.StateDir(), "policies")
-	count += loadPolicyDir(userDir, "user")
-
-	return count
-}
-
-func loadPolicyDir(dir string, scope string) int {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return 0
-	}
-
-	count := 0
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if !strings.HasSuffix(name, ".md") && !strings.HasSuffix(name, ".go") {
-			continue
-		}
-		path := filepath.Join(dir, name)
-		// Policy files are loaded from markdown frontmatter or Go source
-		// The actual parsing depends on the file type
-		_ = path
-		count++
-	}
-
-	return count
 }
 
 // BuiltinHooks returns the default set of built-in hooks.
@@ -515,9 +462,21 @@ func runCommand(ctx context.Context, dir, name string, args []string) error {
 	// Extension subprocess: allowlisted env only — parent provider keys
 	// and REFLECT_* control vars never leak into hook commands.
 	cmd.Env = reflectenv.ExtensionEnv()
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	// Not to our own output: that is the screen, or the protocol of a client.
+	// A program that the hook leaves running may hold on to it.
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	cmd.WaitDelay = time.Second
+	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
+	}
+	text := strings.TrimSpace(output.String())
+	slog.Debug("hook ran", "command", name, "output", text, "error", err)
+	if err != nil && text != "" {
+		return fmt.Errorf("%w: %s", err, text)
+	}
+	return err
 }
 
 // ConsentIDForFile returns the extension-consent ID for a hook file.

@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -11,16 +13,19 @@ import (
 
 // HookBridgeCoordinator wires Claude Code and Codex hooks.json bridges onto a
 // Session's ToolPipeline (PreToolUse & PostToolUse) and logs events to the journal.
+// It also holds the Markdown hooks of the project and the user.
 type HookBridgeCoordinator struct {
 	mu      sync.RWMutex
 	session *Session
 	set     *hooks.HookBridgeSet
+	files   []hooks.Hook
 }
 
 func newHookBridgeCoordinator(sess *Session, projectDir string) *HookBridgeCoordinator {
 	return &HookBridgeCoordinator{
 		session: sess,
 		set:     hooks.LoadHookBridgeSet(projectDir),
+		files:   hooks.LoadFileHooks(projectDir),
 	}
 }
 
@@ -31,7 +36,23 @@ func (c *HookBridgeCoordinator) Reload(projectDir string) {
 	}
 	c.mu.Lock()
 	c.set = hooks.LoadHookBridgeSet(projectDir)
+	c.files = hooks.LoadFileHooks(projectDir)
 	c.mu.Unlock()
+}
+
+// share gives a sub-agent's session the same hooks.
+func (c *HookBridgeCoordinator) share(child *HookBridgeCoordinator) {
+	set, files := c.activeSet(), c.FileHooks()
+	child.mu.Lock()
+	child.set, child.files = set, files
+	child.mu.Unlock()
+}
+
+// FileHooks returns the Markdown hooks in force.
+func (c *HookBridgeCoordinator) FileHooks() []hooks.Hook {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.files
 }
 
 // SetBridgeConfig replaces the active HookBridgeSet (useful for tests & profiles).
@@ -157,4 +178,25 @@ func (c *HookBridgeCoordinator) sessionID() string {
 		return ""
 	}
 	return c.session.SessionID()
+}
+
+// HookNames describes the hooks of this session, one per line of a list.
+func (s *Session) HookNames() []string {
+	s.mu.RLock()
+	named := slices.Clone(s.pluginHooks)
+	s.mu.RUnlock()
+	var names []string
+	for _, h := range append(named, s.hookBridge.FileHooks()...) {
+		names = append(names, fmt.Sprintf("%s: %s", h.Event, h.Name))
+	}
+	set := s.hookBridge.activeSet()
+	// These are the events that settings files can hook into.
+	for _, event := range []string{"PreToolUse", "PostToolUse"} {
+		for _, group := range set.Entries[event] {
+			for _, h := range group.Hooks {
+				names = append(names, fmt.Sprintf("%s: %s (%s)", event, h.Command, h.SourceFile))
+			}
+		}
+	}
+	return names
 }

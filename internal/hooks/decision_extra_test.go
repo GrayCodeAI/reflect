@@ -113,18 +113,3 @@ func TestExecuteDecisionHooksSafe_HookNotMatching(t *testing.T) {
 		t.Errorf("expected nil decision for non-matching hook, got %v", decision)
 	}
 }
-
-func TestLoadDiscoveredHooks_EmptyDir(t *testing.T) {
-	// Test with a temp directory that has no hooks
-	count := LoadDiscoveredHooks(t.TempDir())
-	if count != 0 {
-		t.Errorf("expected 0 hooks for empty dir, got %d", count)
-	}
-}
-
-func TestLoadDiscoveredHooks_EmptyPath(t *testing.T) {
-	// Empty path should use cwd
-	count := LoadDiscoveredHooks("")
-	// Should not panic
-	_ = count
-}

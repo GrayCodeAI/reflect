@@ -4,7 +4,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GrayCodeAI/reflect/internal/engine"
 	commandfeature "github.com/GrayCodeAI/reflect/internal/features/commands"
+	"github.com/GrayCodeAI/reflect/internal/hooks"
+	"github.com/GrayCodeAI/reflect/internal/tool"
 )
 
 func TestSlashCommands_NotEmpty(t *testing.T) {
@@ -113,10 +116,13 @@ func TestFilesSummary(t *testing.T) {
 }
 
 func TestHooksSummary(t *testing.T) {
-	t.Parallel()
-	summary := hooksSummary()
-	if summary != hooksSummary() {
-		t.Error("hooksSummary is not deterministic for the same repo state")
+	sess := engine.NewSession("", "", "test", tool.NewRegistry())
+	if got := hooksSummary(sess); !strings.HasPrefix(got, "No hooks.") {
+		t.Errorf("without hooks: %q", got)
+	}
+	sess.SetPluginHooks([]hooks.Hook{{Name: "format", Event: hooks.EventPostTool}})
+	if got := hooksSummary(sess); !strings.Contains(got, "post_tool: format") {
+		t.Errorf("with a hook: %q", got)
 	}
 }
 

@@ -441,7 +441,7 @@ func init() {
 		description: "show configured hooks",
 		usage:       "",
 		handler: func(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
-			m.messages = append(m.messages, displayMsg{role: "system", content: hooksSummary()})
+			m.messages = append(m.messages, displayMsg{role: "system", content: hooksSummary(m.session)})
 			return m, nil
 		},
 	})

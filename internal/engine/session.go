@@ -617,9 +617,7 @@ func (s *Session) subSession(model, systemPrompt string, registry *tool.Registry
 	}
 	s.mu.RUnlock()
 	sub.SetToolHooks(toolHooks)
-	if s.hookBridge != nil {
-		sub.hookBridge.SetBridgeSet(s.hookBridge.activeSet())
-	}
+	s.hookBridge.share(sub.hookBridge)
 	// WireSubagent: propagate journal to sub-session's GoalTracker so
 	// goal.change events on sub-agent forks also record into the spine.
 	if j := s.persist.Journal(); j != nil && sub.goals != nil {

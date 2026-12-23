@@ -68,6 +68,9 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - `Screenshot` and `Browser` save a picture without a path. They used to refuse.
 - The model gets `AGENTS.md` and the other project instructions in `reflect exec`, over ACP (in Rove, for example), in the daemon and in missions. Only the terminal UI passed them on. Sub-agents get them too, except those that only explore.
 - Closing the browser tab, or losing the connection to the daemon, keeps what the turn did until then in the session. So does a daemon that is killed.
+- Hook files in `.reflect/hooks/` and the other documented folders run. They were never loaded, even after `reflect trust add` had approved them. `/hooks` shows the hooks of the session instead of a fixed text, and a hook with a `pattern` runs only for matching files.
+- What a hook prints no longer ends up on the screen or in the output for clients such as Rove.
+- Tool servers (MCP) end together with Reflect.
 - A message for another session is refused while that session is open elsewhere. It could overwrite what happened there.
 - `reflect review run` reviews a commit for the first time. It failed for every commit without a review.
 - A review that can't reach the model says so and exits with an error. It used to report "no issues found". The first commit of a repository and merges are no longer taken for empty.
