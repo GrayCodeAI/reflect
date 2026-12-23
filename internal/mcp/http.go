@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 const (
 	maxMCPResponseSize = 8 << 20
 	maxMCPErrorBody    = 64 << 10
+	sessionHeader      = "Mcp-Session-Id"
 )
 
 // HTTPServer represents an MCP server connected via HTTP or SSE transport.
@@ -27,6 +29,7 @@ type HTTPServer struct {
 	client  *http.Client
 	mu      sync.Mutex
 	nextID  int
+	session string // id the server gave out in reply to initialize, if any
 }
 
 // ConnectHTTP connects to an MCP server via HTTP streamable transport.
@@ -38,13 +41,7 @@ func ConnectHTTP(ctx context.Context, name, url string, headers map[string]strin
 		Type:    "http",
 		client:  &http.Client{Timeout: 60 * time.Second},
 	}
-	// Initialize
-	_, err := s.Call(ctx, "initialize", map[string]interface{}{
-		"protocolVersion": "2025-03-26",
-		"capabilities":    map[string]interface{}{},
-		"clientInfo":      map[string]interface{}{"name": "reflect", "version": "1.0.0"},
-	})
-	if err != nil {
+	if err := s.initialize(ctx); err != nil {
 		return nil, fmt.Errorf("mcp http init: %w", err)
 	}
 	return s, nil
@@ -59,42 +56,86 @@ func ConnectSSE(ctx context.Context, name, url string, headers map[string]string
 		Type:    "sse",
 		client:  &http.Client{Timeout: 120 * time.Second},
 	}
-	_, err := s.Call(ctx, "initialize", map[string]interface{}{
-		"protocolVersion": "2025-03-26",
-		"capabilities":    map[string]interface{}{},
-		"clientInfo":      map[string]interface{}{"name": "reflect", "version": "1.0.0"},
-	})
-	if err != nil {
+	if err := s.initialize(ctx); err != nil {
 		return nil, fmt.Errorf("mcp sse init: %w", err)
 	}
 	return s, nil
 }
 
+// errSessionEnded: the server no longer knows our session. It did not run the
+// request.
+var errSessionEnded = errors.New("mcp session ended")
+
+// initialize opens a session. Servers that keep one refuse other requests until
+// they have seen the initialized notification.
+func (s *HTTPServer) initialize(ctx context.Context) error {
+	_, err := s.roundTrip(ctx, "initialize", map[string]interface{}{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]interface{}{},
+		"clientInfo":      map[string]interface{}{"name": "reflect", "version": "1.0.0"},
+	})
+	if err != nil {
+		return err
+	}
+	if resp, err := s.post(ctx, jsonrpcRequest{JSONRPC: "2.0", Method: "notifications/initialized"}); err == nil {
+		_ = resp.Body.Close()
+	}
+	return nil
+}
+
 // Call sends a JSON-RPC request and returns the result.
 func (s *HTTPServer) Call(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {
-	s.mu.Lock()
-	s.nextID++
-	id := s.nextID
-	s.mu.Unlock()
+	result, err := s.roundTrip(ctx, method, params)
+	if errors.Is(err, errSessionEnded) {
+		if err := s.initialize(ctx); err != nil {
+			return nil, err
+		}
+		return s.roundTrip(ctx, method, params)
+	}
+	return result, err
+}
 
-	req := jsonrpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params}
-	body, _ := json.Marshal(req)
-
+// post sends one JSON-RPC message. The caller closes the response body.
+func (s *HTTPServer) post(ctx context.Context, msg jsonrpcRequest) (*http.Response, error) {
+	body, _ := json.Marshal(msg)
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", s.URL, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "application/json, text/event-stream")
+	s.mu.Lock()
+	session := s.session
+	s.mu.Unlock()
+	if msg.Method == "initialize" {
+		session = "" // asks for a new one
+	}
+	if session != "" {
+		httpReq.Header.Set(sessionHeader, session)
+	}
 	for k, v := range s.Headers {
 		httpReq.Header.Set(k, v)
 	}
-	if s.Type == "sse" {
-		httpReq.Header.Set("Accept", "text/event-stream")
-	}
-
 	resp, err := s.client.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("mcp %s request: %w", s.Type, err)
+	}
+	if resp.StatusCode == http.StatusNotFound && session != "" {
+		_ = resp.Body.Close()
+		return nil, errSessionEnded
+	}
+	return resp, nil
+}
+
+func (s *HTTPServer) roundTrip(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {
+	s.mu.Lock()
+	s.nextID++
+	id := s.nextID
+	s.mu.Unlock()
+
+	resp, err := s.post(ctx, jsonrpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params})
+	if err != nil {
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -102,9 +143,14 @@ func (s *HTTPServer) Call(ctx context.Context, method string, params interface{}
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, maxMCPErrorBody))
 		return nil, fmt.Errorf("mcp %s: HTTP %d: %s", s.Type, resp.StatusCode, string(data))
 	}
+	if method == "initialize" {
+		s.mu.Lock()
+		s.session = resp.Header.Get(sessionHeader)
+		s.mu.Unlock()
+	}
 
-	// SSE: parse event stream for the result
-	if s.Type == "sse" && strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+	// The server chooses between an event stream and plain JSON.
+	if strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
 		return s.parseSSEResponse(resp.Body, id)
 	}
 
@@ -131,16 +177,16 @@ func (s *HTTPServer) parseSSEResponse(body io.Reader, id int) (json.RawMessage, 
 	scanner := bufio.NewScanner(limited)
 	scanner.Buffer(make([]byte, 64<<10), maxMCPResponseSize)
 	for scanner.Scan() {
-		line := scanner.Text()
-		if !strings.HasPrefix(line, "data: ") {
+		data, ok := strings.CutPrefix(scanner.Text(), "data:")
+		if !ok {
 			continue
 		}
-		data := strings.TrimPrefix(line, "data: ")
 		var rpcResp jsonrpcResponse
 		if err := json.Unmarshal([]byte(data), &rpcResp); err != nil {
 			continue
 		}
-		if rpcResp.ID == id {
+		// A message with a method is a request of the server, with its own ids.
+		if rpcResp.ID == id && rpcResp.Method == "" {
 			if rpcResp.Error != nil {
 				return nil, fmt.Errorf("mcp sse error %d: %s", rpcResp.Error.Code, rpcResp.Error.Message)
 			}
