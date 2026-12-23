@@ -38,13 +38,13 @@ type Server struct {
 	cmd        *exec.Cmd
 	stdin      io.WriteCloser
 	stdout     io.ReadCloser
-	mu         sync.Mutex
-	nextID     int
+	mu         sync.Mutex // serializes writes to stdin
 	reader     *bufio.Scanner
+	nextID     int
 	pending    map[int]chan json.RawMessage // response channels keyed by request ID
 	pendErrors map[int]string               // error details keyed by request ID
 	endCause   string                       // why the stdout reader stopped, if it failed
-	pendMu     sync.Mutex
+	pendMu     sync.Mutex                   // guards nextID and the fields after it
 	closeOnce  sync.Once
 	closeErr   error
 	// dead is set once the stdout reader stops (oversized response, server
@@ -420,31 +420,27 @@ func (s *Server) callWithTimeout(ctx context.Context, method string, params inte
 		return nil, s.closedError()
 	}
 
-	s.mu.Lock()
-	s.nextID++
-	id := s.nextID
-	s.mu.Unlock()
-
 	// Register pending response channel
 	ch := make(chan json.RawMessage, 1)
 	s.pendMu.Lock()
+	s.nextID++
+	id := s.nextID
 	s.pending[id] = ch
 	s.pendMu.Unlock()
-
-	req := jsonrpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params}
-	data, _ := json.Marshal(req)
-	data = append(data, '\n')
-
-	s.mu.Lock()
-	_, err := s.stdin.Write(data)
-	s.mu.Unlock()
-	if err != nil {
+	forget := func() {
 		s.pendMu.Lock()
 		delete(s.pending, id)
 		delete(s.pendErrors, id)
 		s.pendMu.Unlock()
-		return nil, fmt.Errorf("write: %w", err)
 	}
+
+	req := jsonrpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params}
+	data, _ := json.Marshal(req)
+
+	// A server that has stopped reading blocks the write once the pipe is full.
+	// Write in the background, so that the call still ends at its time limit.
+	written := make(chan error, 1)
+	go func() { written <- s.write(data) }()
 
 	// Wait for response with timeout: per-server call timeout applies
 	// unless the caller's context deadline is sooner.
@@ -462,38 +458,39 @@ func (s *Server) callWithTimeout(ctx context.Context, method string, params inte
 	// the timer in the runtime when the response arrives or ctx is
 	// cancelled before the timeout fires.
 	timer := time.NewTimer(timeout)
-	select {
-	case result, ok := <-ch:
-		timer.Stop()
-		if !ok {
-			return nil, s.closedError()
-		}
-		if result == nil {
-			// Include the server's error code and message if available,
-			// instead of a generic "server returned error" with no detail.
-			s.pendMu.Lock()
-			errMsg := s.pendErrors[id]
-			delete(s.pendErrors, id)
-			s.pendMu.Unlock()
-			if errMsg != "" {
-				return nil, fmt.Errorf("mcp: server error: %s", errMsg)
+	defer timer.Stop()
+	for {
+		select {
+		case err := <-written:
+			if err != nil {
+				forget()
+				return nil, fmt.Errorf("write: %w", err)
 			}
-			return nil, fmt.Errorf("mcp: server returned error")
+			written = nil // sent; now only the response counts
+		case result, ok := <-ch:
+			if !ok {
+				return nil, s.closedError()
+			}
+			if result == nil {
+				// Include the server's error code and message if available,
+				// instead of a generic "server returned error" with no detail.
+				s.pendMu.Lock()
+				errMsg := s.pendErrors[id]
+				delete(s.pendErrors, id)
+				s.pendMu.Unlock()
+				if errMsg != "" {
+					return nil, fmt.Errorf("mcp: server error: %s", errMsg)
+				}
+				return nil, fmt.Errorf("mcp: server returned error")
+			}
+			return result, nil
+		case <-timer.C:
+			forget()
+			return nil, fmt.Errorf("mcp: call %s timed out after %s", method, timeout)
+		case <-ctx.Done():
+			forget()
+			return nil, ctx.Err()
 		}
-		return result, nil
-	case <-timer.C:
-		s.pendMu.Lock()
-		delete(s.pending, id)
-		delete(s.pendErrors, id)
-		s.pendMu.Unlock()
-		return nil, fmt.Errorf("mcp: call %s timed out after %s", method, timeout)
-	case <-ctx.Done():
-		timer.Stop()
-		s.pendMu.Lock()
-		delete(s.pending, id)
-		delete(s.pendErrors, id)
-		s.pendMu.Unlock()
-		return nil, ctx.Err()
 	}
 }
 
@@ -510,8 +507,13 @@ func (s *Server) closedError() error {
 func (s *Server) notify(method string, params interface{}) {
 	req := jsonrpcRequest{JSONRPC: "2.0", Method: method, Params: params}
 	data, _ := json.Marshal(req)
-	data = append(data, '\n')
+	_ = s.write(data)
+}
+
+// write sends one message to the server.
+func (s *Server) write(msg []byte) error {
 	s.mu.Lock()
-	_, _ = s.stdin.Write(data)
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	_, err := s.stdin.Write(append(msg, '\n'))
+	return err
 }

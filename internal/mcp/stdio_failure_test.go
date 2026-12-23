@@ -90,3 +90,31 @@ func TestLargeResult(t *testing.T) {
 		t.Fatalf("beyond the limit: error = %v, want one that names the cause", err)
 	}
 }
+
+func TestCallEndsWhenServerStopsReading(t *testing.T) {
+	server := connectFaulty(t)
+	call := func(name string, args map[string]any) error {
+		done := make(chan error, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			defer cancel()
+			_, err := server.CallTool(ctx, name, args)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(10 * time.Second):
+			return nil
+		}
+	}
+	if call("hang", nil) == nil {
+		t.Fatal("the hanging call did not end")
+	}
+	if call("write_file", map[string]any{"text": strings.Repeat("x", 1<<20)}) == nil {
+		t.Fatal("a call with more data than a pipe holds did not end at its time limit")
+	}
+	if call("pid", nil) == nil {
+		t.Fatal("the call after it did not end at its time limit")
+	}
+}
