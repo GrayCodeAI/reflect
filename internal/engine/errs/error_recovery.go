@@ -538,7 +538,7 @@ func min3(a, b, c int) int {
 }
 
 func extractPath(msg string) string {
-	pathRe := regexp.MustCompile(`(?:["'\s]|^)([./]?(?:[a-zA-Z0-9_\-]+/)*[a-zA-Z0-9_\-]+\.[a-zA-Z0-9]+)`)
+	pathRe := regexp.MustCompile(`(?:["'\s]|^)([^\s"':]*[^\s"':/]\.[a-zA-Z0-9]+)`)
 	matches := pathRe.FindStringSubmatch(msg)
 	if len(matches) > 1 {
 		return strings.TrimSpace(matches[1])

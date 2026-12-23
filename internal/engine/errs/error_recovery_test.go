@@ -658,3 +658,18 @@ func recoveryContains(s, sub string) bool {
 	}
 	return false
 }
+
+func TestExtractPath(t *testing.T) {
+	for msg, want := range map[string]string{
+		"open /home/me/src/github.com/me/app/auth.go: no such file or directory": "/home/me/src/github.com/me/app/auth.go",
+		"open ../.config/tool/settings.json: permission denied":                  "../.config/tool/settings.json",
+		"open main.go: no such file or directory":                                "main.go",
+		`cannot read "internal/x/y.go"`:                                          "internal/x/y.go",
+		"stat 'cmd/main.go': file not found":                                     "cmd/main.go",
+		"connection refused":                                                     "",
+	} {
+		if got := extractPath(msg); got != want {
+			t.Errorf("extractPath(%q) = %q, want %q", msg, got, want)
+		}
+	}
+}
