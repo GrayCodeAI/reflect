@@ -15,7 +15,6 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 	sessionfeature "github.com/GrayCodeAI/reflect/internal/features/session"
 	"github.com/GrayCodeAI/reflect/internal/mockup"
-	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 
 	tea "charm.land/bubbletea/v2"
@@ -437,18 +436,13 @@ func handleSpecRestart(m *chatModel, arg string) (tea.Model, tea.Cmd) {
 		m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 		return m, nil
 	}
-	sid := genID()
-	m.sessionID = sid
-	m.session.SetPersistID(sid)
-	if wal, walErr := session.NewWAL(sid); walErr == nil {
-		m.wal = wal
-	}
+	m.startSession()
 	m.termCtx.Reset()
 	m.ghostText.Clear()
 	m.session.PermSvc().RestartSpec(res.NewSlug)
 
 	var summary strings.Builder
-	fmt.Fprintf(&summary, "Restarted spec %s → %s (fresh session %s; stage reset to Proposal).\n", res.OldSlug, res.NewSlug, sid)
+	fmt.Fprintf(&summary, "Restarted spec %s → %s (fresh session %s; stage reset to Proposal).\n", res.OldSlug, res.NewSlug, m.sessionID)
 	if res.ArchiveDir != "" {
 		fmt.Fprintf(&summary, "Archived previous attempt: %s\n", res.ArchiveDir)
 	}

@@ -114,7 +114,7 @@ func AcquireExistingLock(id string) (*LockFile, error) {
 		return nil, err
 	}
 	if _, err := os.Stat(filepath.Join(sessionsDir(), idElem(id)+".lock")); errors.Is(err, os.ErrNotExist) {
-		if _, err := Load(id); err != nil {
+		if _, _, err := loadWithWAL(id); err != nil {
 			return nil, err
 		}
 	}
@@ -182,6 +182,11 @@ func (l *LockFile) Release() {
 	}
 	content := fmt.Sprintf("pid=%d released=%s\n", os.Getpid(), time.Now().Format(time.RFC3339))
 	_ = os.WriteFile(l.path, []byte(content), 0o600) // #nosec G304 -- path built from sessionsDir()+session ID, internal lock file
+}
+
+// Held reports whether the lock was acquired and not released since.
+func (l *LockFile) Held() bool {
+	return l != nil && l.fl != nil && l.fl.Locked()
 }
 
 // Refresh updates the lock file's heartbeat (PID + timestamp) so stale-lock

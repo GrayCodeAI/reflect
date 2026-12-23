@@ -21,6 +21,7 @@ import (
 	chatfeature "github.com/GrayCodeAI/reflect/internal/features/chat"
 	sessionfeature "github.com/GrayCodeAI/reflect/internal/features/session"
 	"github.com/GrayCodeAI/reflect/internal/observability/logger"
+	"github.com/GrayCodeAI/reflect/internal/session"
 )
 
 // Print mode and session persistence functions extracted from chat.go
@@ -61,10 +62,11 @@ func runPrintWithMode(text string, mode engine.WorkMode) error {
 	defer promptInput.close()
 	configureInteractivePrompts(sess, promptInput)
 
-	sessionID, _, err := prepareSession(sess)
+	sessionID, _, lock, err := prepareSession(sess)
 	if err != nil {
 		return err
 	}
+	defer lock.Release()
 
 	// Apply a forced work mode only now: session configuration sets
 	// Act and prepareSession may restore a resumed session's saved
@@ -162,7 +164,7 @@ func runPrintWithMode(text string, mode engine.WorkMode) error {
 				writePrintResult(printed.String(), sessionID, sess, incomplete != nil, problems)
 			}
 			if !noSessionPersistence {
-				saveRelaySession(sessionID, sess)
+				saveRelaySession(sessionID, sess, lock)
 			}
 			return incomplete
 		}
@@ -180,7 +182,7 @@ func runPrintWithMode(text string, mode engine.WorkMode) error {
 		writePrintResult(printed.String(), sessionID, sess, false, nil)
 	}
 	if !noSessionPersistence {
-		saveRelaySession(sessionID, sess)
+		saveRelaySession(sessionID, sess, lock)
 	}
 	return nil
 }
@@ -380,7 +382,7 @@ func writePrintEvent(sessionID, eventType, content, toolName string) {
 	fmt.Println(string(data))
 }
 
-func saveRelaySession(id string, sess *engine.Session) {
+func saveRelaySession(id string, sess *engine.Session, lock *session.LockFile) {
 	raw := sess.RawMessages()
 	if len(raw) == 0 {
 		return
@@ -399,6 +401,7 @@ func saveRelaySession(id string, sess *engine.Session) {
 		Messages:         raw,
 		Events:           sess.JournalWire(),
 		Created:          time.Now(),
+		Lock:             lock,
 	})
 }
 
@@ -437,10 +440,11 @@ func runRepl() error {
 
 	reader := bufio.NewReader(os.Stdin)
 
-	sessionID, _, err := prepareSession(sess)
+	sessionID, _, lock, err := prepareSession(sess)
 	if err != nil {
 		return err
 	}
+	defer lock.Release()
 
 	if recordPath != "" {
 		restoreRec, recErr := startRecording(recordPath)
@@ -558,7 +562,7 @@ func runRepl() error {
 					writePrintResult(printed.String(), sessionID, sess, false, nil)
 				}
 				if !noSessionPersistence {
-					saveRelaySession(sessionID, sess)
+					saveRelaySession(sessionID, sess, lock)
 				}
 			}
 		}

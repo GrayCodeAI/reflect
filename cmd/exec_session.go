@@ -87,7 +87,7 @@ func openExecRecord(cwd string, ws execWorkspace) (*session.Session, *session.Lo
 	var lease *session.LockFile
 	var err error
 	if !execEphemeral {
-		lease, err = session.AcquireExistingLock(source)
+		lease, err = lockSource(source)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -115,6 +115,17 @@ func openExecRecord(cwd string, ws execWorkspace) (*session.Session, *session.Lo
 		return saved, nil, nil
 	}
 	return session.OpenForkSnapshotAs(saved, dest)
+}
+
+// lockSource takes the lock of the session to go on with. Another Reflect may
+// have it open if this one only reads it.
+func lockSource(id string) (*session.LockFile, error) {
+	lock, err := session.AcquireExistingLock(id)
+	var open *session.SessionLockedError
+	if (forkSessionFlag || noSessionPersistence) && errors.As(err, &open) {
+		return nil, nil
+	}
+	return lock, err
 }
 
 func restoreExecRecord(sess *engine.Session, record *session.Session) error {

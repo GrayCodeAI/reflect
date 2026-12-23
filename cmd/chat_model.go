@@ -256,6 +256,7 @@ type chatModel struct {
 	ref                        *progRef
 	cancel                     context.CancelFunc // cancel current stream
 	sessionID                  string
+	sessionLock                *session.LockFile // keeps every other Reflect out of sessionID
 	messages                   []displayMsg
 	partial                    *strings.Builder
 	waiting                    bool

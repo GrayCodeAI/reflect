@@ -48,6 +48,86 @@ func (m *chatModel) applyResumedSessionContext(saved *session.Session) string {
 	return saved.CWD
 }
 
+// continueSession leaves the current session for the saved one that load returns
+// for id. If that is not possible, the chat stays where it is.
+func (m *chatModel) continueSession(id string, load func(string) (*session.Session, error)) (saved *session.Session, dir string, err error) {
+	lock := m.sessionLock
+	if id != m.sessionID {
+		if lock, err = session.AcquireExistingLock(id); err != nil {
+			return nil, "", err
+		}
+		defer func() {
+			if err != nil {
+				lock.Release()
+			}
+		}()
+	}
+	if saved, err = load(id); err != nil {
+		return nil, "", err
+	}
+	if err = saved.CheckWorkspace(nil); err != nil {
+		return nil, "", err
+	}
+	if id != m.sessionID {
+		m.saveSession()
+	}
+	hydrated := sessionfeature.Hydrate(saved)
+	if err = m.session.RestoreConversation(hydrated.Runtime, saved.Events); err != nil {
+		return nil, "", err
+	}
+	m.useSession(id, lock)
+	dir = m.applyResumedSessionContext(saved)
+	m.invalidateViewportCache()
+	m.messages = []displayMsg{{role: "welcome", content: m.welcomeCache}}
+	m.toolResultExpanded = nil
+	for _, message := range hydrated.Display {
+		m.messages = append(m.messages, displayFromHydrated(message))
+	}
+	return saved, dir, nil
+}
+
+// startSession gives the conversation, which the caller has emptied, a new ID.
+func (m *chatModel) startSession() {
+	id := genID()
+	lock, err := session.AcquireLock(id)
+	if err != nil {
+		m.recordWALError(err)
+	}
+	m.useSession(id, lock)
+}
+
+// renameSession changes the ID of the current session.
+func (m *chatModel) renameSession(id string) error {
+	if id == m.sessionID {
+		return nil
+	}
+	lock, err := session.AcquireLock(id)
+	if err != nil {
+		return err
+	}
+	m.saveSession()
+	if err := sessionfeature.Rename(m.sessionID, id); err != nil {
+		lock.Release()
+		return err
+	}
+	m.useSession(id, lock)
+	return nil
+}
+
+// useSession makes the chat save to session id, whose lock it gets, and gives
+// up the session it had.
+func (m *chatModel) useSession(id string, lock *session.LockFile) {
+	if lock != m.sessionLock {
+		m.sessionLock.Release()
+	}
+	m.sessionID, m.sessionLock = id, lock
+	m.session.SetPersistID(id)
+	if m.wal != nil { // the next message starts one for id
+		_ = m.wal.Close()
+		m.wal = nil
+	}
+}
+
 func formatResumedSessionBanner(saved *session.Session, resumedDir string) string {
 	if saved == nil {
 		return ""
@@ -79,6 +159,7 @@ func (m *chatModel) sessionSnapshot() sessionfeature.Snapshot {
 		PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens,
 		CacheReadTokens: usage.CacheReadTokens, CacheWriteTokens: usage.CacheWriteTokens,
 		Messages: m.session.RawMessages(), Events: m.session.JournalWire(), Created: time.Now(), Arc: m.session.Arc(),
+		Lock: m.sessionLock,
 	}
 }
 
@@ -338,25 +419,14 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 		}
 		if len(parts) >= 2 {
 			// Resume specific session
-			s, note, err := sessionfeature.Resume(parts[1])
-			if err == nil {
-				err = s.CheckWorkspace(nil)
-			}
+			var note string
+			s, resumedDir, err := m.continueSession(parts[1], func(id string) (s *session.Session, err error) {
+				s, note, err = sessionfeature.Resume(id)
+				return s, err
+			})
 			if err != nil {
 				m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 				return m, nil
-			}
-			hydrated := sessionfeature.Hydrate(s)
-			if err := m.session.RestoreConversation(hydrated.Runtime, s.Events); err != nil {
-				m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
-				return m, nil
-			}
-			resumedDir := m.applyResumedSessionContext(s)
-			m.invalidateViewportCache()
-			m.messages = []displayMsg{{role: "welcome", content: m.welcomeCache}}
-			m.toolResultExpanded = nil
-			for _, message := range hydrated.Display {
-				m.messages = append(m.messages, displayFromHydrated(message))
 			}
 			msgText := fmt.Sprintf("Recovered: %s\nSession %s ready (%d msgs)", note, s.ID, len(s.Messages))
 			if resumedDir != "" && s.ParentSessionID != "" {
@@ -375,25 +445,10 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 			m.messages = append(m.messages, displayMsg{role: "error", content: "Usage: /resume <session-id>"})
 			return m, nil
 		}
-		saved, err := sessionfeature.Load(parts[1])
-		if err == nil {
-			err = saved.CheckWorkspace(nil)
-		}
+		saved, resumedDir, err := m.continueSession(parts[1], sessionfeature.Load)
 		if err != nil {
 			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 			return m, nil
-		}
-		hydrated := sessionfeature.Hydrate(saved)
-		if err := m.session.RestoreConversation(hydrated.Runtime, saved.Events); err != nil {
-			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
-			return m, nil
-		}
-		resumedDir := m.applyResumedSessionContext(saved)
-		m.invalidateViewportCache()
-		m.messages = []displayMsg{{role: "welcome", content: m.welcomeCache}}
-		m.toolResultExpanded = nil
-		for _, message := range hydrated.Display {
-			m.messages = append(m.messages, displayFromHydrated(message))
 		}
 		m.messages = append(m.messages, displayMsg{role: "system", content: formatResumedSessionBanner(saved, resumedDir)})
 		m.viewDirty = true
@@ -540,10 +595,9 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 			m.messages = append(m.messages, displayMsg{role: "error", content: fmt.Sprintf("Invalid session name: %v", err)})
 			return m, nil
 		}
-		if err := sessionfeature.Rename(m.sessionID, newName); err != nil {
+		if err := m.renameSession(newName); err != nil {
 			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 		} else {
-			m.sessionID = newName
 			m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Session renamed to: %s", newName)})
 		}
 		return m, nil
@@ -667,12 +721,7 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 			return m, nil
 		}
-		sid := genID()
-		m.sessionID = sid
-		m.session.SetPersistID(sid)
-		if wal, err := session.NewWAL(sid); err == nil {
-			m.wal = wal
-		}
+		m.startSession()
 		m.termCtx.Reset()
 		m.ghostText.Clear()
 		m.messages = append(m.messages, displayMsg{role: "system", content: "New session started."})

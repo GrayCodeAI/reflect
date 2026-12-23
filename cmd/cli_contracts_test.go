@@ -107,7 +107,7 @@ func TestPrepareSession_ResumeUsesRecoveryPath(t *testing.T) {
 	forkSessionFlag = false
 
 	sess := engine.NewSession("test-provider", "test-model", "system", nil)
-	id, loaded, err := prepareSession(sess)
+	id, loaded, _, err := prepareSession(sess)
 	if err != nil {
 		t.Fatalf("prepareSession() error = %v", err)
 	}
@@ -149,7 +149,7 @@ func TestPrepareSession_ContinueIncludesTheTurnACrashCutOff(t *testing.T) {
 	}
 
 	sess := engine.NewSession("test-provider", "test-model", "system", nil)
-	if _, _, err := prepareSession(sess); err != nil {
+	if _, _, _, err := prepareSession(sess); err != nil {
 		t.Fatal(err)
 	}
 	messages := sess.RawMessages()
@@ -168,10 +168,10 @@ func TestPrepareSessionKeepsASessionThatHasTheRequestedID(t *testing.T) {
 		t.Fatal(err)
 	}
 	sess := engine.NewSession("test-provider", "test-model", "system", nil)
-	id, _, err := prepareSession(sess)
+	id, _, lock, err := prepareSession(sess)
 	if err == nil { // as print mode and the TUI go on
 		sess.AddUser("three")
-		saveRelaySession(id, sess)
+		saveRelaySession(id, sess, lock)
 	} else if !strings.Contains(err.Error(), "--resume") {
 		t.Errorf("error does not say how to go on: %v", err)
 	}
@@ -202,7 +202,7 @@ func TestPrepareSessionRejectsInvalidSessionID(t *testing.T) {
 	forkSessionFlag = false
 
 	sess := engine.NewSession("test-provider", "test-model", "system", nil)
-	if _, _, err := prepareSession(sess); err == nil {
+	if _, _, _, err := prepareSession(sess); err == nil {
 		t.Fatal("prepareSession accepted an unsafe --session-id")
 	}
 }

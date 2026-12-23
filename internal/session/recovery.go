@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -221,8 +222,14 @@ func RecoverInterrupted(except string) {
 func foldWAL(id string) error {
 	path := filepath.Join(sessionsDir(), id+".wal")
 	s, err := RecoverFromWAL(id)
-	if err != nil || s == nil {
+	if err != nil {
 		return err
+	}
+	if s == nil { // it has no messages
+		if err := os.Remove(path); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
 	}
 	crashed, err := os.Stat(path)
 	if err != nil {

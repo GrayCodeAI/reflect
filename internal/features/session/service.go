@@ -9,8 +9,10 @@ package session
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/conversationarc"
@@ -39,6 +41,9 @@ type Snapshot struct {
 	Events           []eventlog.WireEvent
 	Created          time.Time
 	Arc              *conversationarc.Arc
+	// Lock is the session's lock if the caller keeps it between saves. Save
+	// takes the lock for itself otherwise.
+	Lock *store.LockFile
 }
 
 // Persistent converts a live snapshot into the durable session representation.
@@ -63,16 +68,26 @@ func (s Snapshot) Persistent() *store.Session {
 	}
 }
 
+// saving lets the saves of this process finish one after the other. The chat
+// saves in the background, and all its saves share one session lock.
+var saving sync.Mutex
+
 // Save writes the durable session atomically and persists its arc sidecar on a
 // best-effort basis, matching the existing durability contract. The session
 // record is authoritative; a sidecar failure must not turn a successful
 // transcript save into a failed save.
 func Save(s Snapshot) error {
-	lock, err := store.AcquireLock(s.ID)
-	if err != nil {
-		return err
+	saving.Lock()
+	defer saving.Unlock()
+	if s.Lock == nil {
+		lock, err := store.AcquireLock(s.ID)
+		if err != nil {
+			return err
+		}
+		defer lock.Release()
+	} else if !s.Lock.Held() {
+		return fmt.Errorf("session %s was not saved: it is closed here", s.ID)
 	}
-	defer lock.Release()
 	next := s.Persistent()
 	stored, err := store.Load(s.ID)
 	changed := true

@@ -305,27 +305,12 @@ func formatTimeAgo(t time.Time) string {
 
 // resumeSessionByID loads a session by ID and updates the model state.
 func (m *chatModel) resumeSessionByID(id string) (tea.Model, tea.Cmd) {
-	saved, err := session.Load(id)
-	if err == nil {
-		err = saved.CheckWorkspace(nil)
-	}
+	saved, resumedDir, err := m.continueSession(id, session.Load)
 	if err != nil {
 		m.messages = append(m.messages, displayMsg{role: "error", content: "Failed to load session: " + err.Error()})
 		m.viewDirty = true
 		m.updateViewportContent()
 		return m, nil
-	}
-	hydrated := sessionfeature.Hydrate(saved)
-	if err := m.session.RestoreConversation(hydrated.Runtime, saved.Events); err != nil {
-		m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
-		return m, nil
-	}
-	resumedDir := m.applyResumedSessionContext(saved)
-	m.invalidateViewportCache()
-	m.messages = []displayMsg{{role: "welcome", content: m.welcomeCache}}
-	m.toolResultExpanded = nil
-	for _, message := range hydrated.Display {
-		m.messages = append(m.messages, displayFromHydrated(message))
 	}
 	m.messages = append(m.messages, displayMsg{role: "system", content: formatResumedSessionBanner(saved, resumedDir)})
 	m.viewDirty = true
