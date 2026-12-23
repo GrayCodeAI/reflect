@@ -52,6 +52,8 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ### Fixed
 
+- **A command that you approved runs.** Reflect asked about commands with `$(…)`, `eval`, `sudo` or a pipe into a shell and refused them anyway. Your approval now counts for exactly this command. Without one such commands are still refused, and the model is told what to do instead.
+- Ordinary commands are no longer taken for dangerous ones: `pnpm exec jest`, `docker compose exec`, `find … -exec gofmt`, `… | sha256sum`, `env CI=1 npm test`, `python3 -m venv env`, `go test -run TestTruncate`, `cat .env.example`, `grep "rm -rf"`, or a commit message with "retrieval speed".
 - `reflect snapshot diff` and `/snapshot diff` compare a snapshot with your files as they are now, new and deleted files included. They compared it with the latest snapshot and said "No changes" right after an edit.
 - Rove and other ACP clients can open a folder that you haven't trusted yet. Reflect refused every one of them. Hooks and other automation of the project stay off, and a notice says so if there are any. `reflect -p` starts in such a folder too, unless the project has automation.
 - The hooks of a trusted project also run in its worktrees, for example with `reflect exec --worktree`.

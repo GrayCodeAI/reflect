@@ -53,6 +53,18 @@ Set with:
 In `semi-auto`, Reflect writes files without asking only inside the folder of
 the session. For a link, the place it leads to counts.
 
+### Commands that always need you
+
+Some shell commands run more than their text shows: `$(…)` and backticks,
+`<(…)`, `eval`, `exec`, a pipe into a shell such as `curl … | sh`, and `sudo`.
+They run only after you have approved the command itself, once or with "always"
+for this exact call. A rule such as `Bash(git:*)` doesn't cover them, and in
+`yolo` and in headless runs they are refused. The model is told what to do
+instead.
+
+Destructive commands and commands that open files with credentials don't run
+even if you approve them.
+
 ---
 
 ## Rule Matching

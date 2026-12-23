@@ -113,7 +113,7 @@ refused, the model is told so, and the run goes on.
 | Level | What runs |
 |-------|-----------|
 | `semi-auto` (default) | Reads, edits in the workspace, and commands that are harmless or usual for a build, such as `go test` |
-| `yolo` | Everything. Destructive commands and `never_allow` rules still apply |
+| `yolo` | Everything except destructive commands, `never_allow` rules, and [commands that always need you](22-permissions-and-safety.md#commands-that-always-need-you), such as `$(…)` and `sudo` |
 | `manual` | Only what a permission rule allows |
 
 `reflect exec` takes the level as `--auto`:

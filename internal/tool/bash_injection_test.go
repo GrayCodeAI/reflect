@@ -100,7 +100,7 @@ func TestBashInjectionPatternCoverage(t *testing.T) {
 		{
 			name:     "process substitution input",
 			command:  "diff <(ls dir1) <(ls dir2)",
-			wantSusp: true, // processSubstitutionRe matches
+			wantSusp: true,
 		},
 
 		// --- IFS injection ---

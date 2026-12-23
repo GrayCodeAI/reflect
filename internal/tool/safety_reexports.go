@@ -25,7 +25,10 @@ func ToolTimeout(toolName string) time.Duration { return toolsafety.ToolTimeout(
 func TruncateOutput(s string) string { return toolsafety.TruncateOutput(s) }
 
 // IsDestructiveCommand reports whether a shell command is destructive.
-func IsDestructiveCommand(command string) bool { return toolsafety.IsDestructiveCommand(command) }
+// A command that only reads is not destructive, whatever words it looks for.
+func IsDestructiveCommand(command string) bool {
+	return toolsafety.IsDestructiveCommand(command) && ExploreBashAllowed(command) != nil
+}
 
 // DetectCredentials returns a description when content looks like a credential.
 func DetectCredentials(content string) string { return toolsafety.DetectCredentials(content) }

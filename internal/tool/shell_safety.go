@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/GrayCodeAI/reflect/internal/sandbox"
@@ -57,45 +59,29 @@ func validateShellCommand(ctx context.Context, command string) error {
 	// surfaced as a hard-block error so a future sub-agent turn cannot
 	// build on top of a command that contains a nested destructive
 	// command.
-	astFindings := bashASTAnalyze(command)
-	if len(astFindings) > 0 {
-		// Format findings as a single error message.
-		var parts []string
-		for _, f := range astFindings {
-			parts = append(parts, f.String())
-		}
-		return fmt.Errorf("blocked: AST safety layer flagged %d finding(s): %s", len(astFindings), strings.Join(parts, "; "))
+	if err := destructiveInside(command); err != nil {
+		return err
 	}
 
 	// Normalize command to prevent trivial bypass of dangerous-command detection.
 	normalized := normalizeCommand(command)
 
 	// Hard block: always-dangerous patterns
-	lower := strings.ToLower(normalized)
-	for _, pat := range dangerousSubstrings {
-		if strings.Contains(lower, pat) {
-			return fmt.Errorf("blocked: dangerous command pattern detected")
-		}
+	if containsDangerous(normalized) {
+		return fmt.Errorf("blocked: dangerous command pattern detected")
 	}
 
-	// Hard-block the most-dangerous suspicious patterns even when no
-	// permission prompt is in scope (e.g. run_in_background=true skips the
-	// human-in-the-loop approval). This is a strict subset of the
-	// suspiciousPatterns list — it deliberately excludes
-	// "writing to absolute paths" and "curl/wget" which are common in
-	// legitimate agent tasks.
-	if isHardDeny(command) {
-		return fmt.Errorf("blocked: hard-deny pattern (e.g. eval/command-substitution) cannot run in hard-deny contexts like run_in_background — %s", command)
+	if err := checkApproval(ctx, command); err != nil {
+		return err
+	}
+	// Not even an approval opens a file with credentials.
+	if reason := CommandReferencesSensitivePath(command); reason != "" {
+		return fmt.Errorf("blocked: %s", reason)
 	}
 
 	// Block zsh zmodload which enables dangerous modules
 	if zmodloadRe.MatchString(command) {
 		return fmt.Errorf("blocked: zmodload can enable dangerous zsh modules")
-	}
-
-	// Block process substitution
-	if processSubstitutionRe.MatchString(command) {
-		return fmt.Errorf("blocked: process substitution requires approval")
 	}
 
 	// Block IFS injection
@@ -122,13 +108,8 @@ func validateShellCommand(ctx context.Context, command string) error {
 		return fmt.Errorf("blocked: echoing API key environment variables is not allowed")
 	}
 
-	// Block heredoc in substitution (complex validation)
-	if heredocSubstitutionRe.MatchString(command) {
-		return fmt.Errorf("blocked: heredoc in command substitution requires approval")
-	}
-
-	// Block ANSI-C quoting
-	if ansiCQuotingRe.MatchString(command) {
+	// Block ANSI-C quoting, except for tabs and line breaks
+	if ansiCQuotingRe.MatchString(quotedWhitespaceRe.ReplaceAllString(command, "")) {
 		return fmt.Errorf("blocked: ANSI-C quoting can hide dangerous characters")
 	}
 
@@ -137,8 +118,9 @@ func validateShellCommand(ctx context.Context, command string) error {
 		return fmt.Errorf("blocked: empty quote pair before dash can hide flags")
 	}
 
-	// Block consecutive quotes
-	if consecutiveQuotesExecRe.MatchString(command) {
+	// Block consecutive quotes. The usual way to write a single quote inside
+	// a string in single quotes hides nothing.
+	if consecutiveQuotesExecRe.MatchString(strings.ReplaceAll(command, `'"'"'`, "")) {
 		return fmt.Errorf("blocked: consecutive quotes indicate obfuscation attempt")
 	}
 
@@ -151,12 +133,44 @@ func validateShellCommand(ctx context.Context, command string) error {
 // are deliberately excluded because their values can contain credentials.
 func hasBlockedEnvironmentDump(command string) bool {
 	for _, segment := range splitShellSegments(command) {
-		if envDumpRe.MatchString(segment) && !isNamedGoDiagnostic(segment) {
+		if envDumpRe.MatchString(segment) && !isNamedGoDiagnostic(segment) && !usesNameEnv(segment) {
 			return true
 		}
 	}
 	return false
 }
+
+// showsEnvRe finds what may show the environment of a started program.
+var showsEnvRe = regexp.MustCompile(`(?i)\b(?:env|environ|printenv|set|export|declare|typeset|compgen)\b`)
+
+// usesNameEnv reports whether a command that has the word env shows nothing of
+// the environment: it sets variables for another program, or env is the name
+// of a folder.
+func usesNameEnv(command string) bool {
+	if strings.ContainsAny(command, "$`\\()") {
+		return false
+	}
+	args := tokenizeShellWords(command)
+	if len(args) < 2 {
+		return false
+	}
+	switch commandBase(args[0]) {
+	case "env":
+		args = args[1:]
+		for len(args) > 0 && envAssignmentRe.MatchString(args[0]) {
+			args = args[1:]
+		}
+		return len(args) > 0 && !strings.HasPrefix(args[0], "-") &&
+			!showsEnvRe.MatchString(strings.Join(args, " "))
+	case "cd", "ls", "mkdir", "rm", "virtualenv":
+		return true
+	case "python", "python3":
+		return len(args) > 3 && args[1] == "-m" && args[2] == "venv"
+	}
+	return false
+}
+
+var envAssignmentRe = regexp.MustCompile(`^\w+=`)
 
 func isNamedGoDiagnostic(command string) bool {
 	if strings.ContainsAny(command, "$`\\()<>") {
@@ -189,28 +203,45 @@ func isNamedGoDiagnostic(command string) bool {
 // the interactive-hostile checks (carriage return, quote obfuscation) that
 // would break raw keystroke input, while still blocking destructive commands,
 // nested AST dangers, and hard-deny patterns.
-func validateTerminalInput(input string) error {
+func validateTerminalInput(ctx context.Context, input string) error {
 	if strings.TrimSpace(input) == "" {
 		return nil
 	}
 	if IsDestructiveCommand(input) {
 		return fmt.Errorf("blocked: destructive command pattern detected — %s", input)
 	}
-	if findings := bashASTAnalyze(input); len(findings) > 0 {
-		var parts []string
-		for _, f := range findings {
-			parts = append(parts, f.String())
-		}
-		return fmt.Errorf("blocked: AST safety layer flagged %d finding(s): %s", len(findings), strings.Join(parts, "; "))
+	if err := destructiveInside(input); err != nil {
+		return err
 	}
-	lower := strings.ToLower(normalizeCommand(input))
-	for _, pat := range dangerousSubstrings {
-		if strings.Contains(lower, pat) {
-			return fmt.Errorf("blocked: dangerous command pattern detected")
-		}
+	if containsDangerous(normalizeCommand(input)) {
+		return fmt.Errorf("blocked: dangerous command pattern detected")
 	}
-	if isHardDeny(input) {
-		return fmt.Errorf("blocked: hard-deny pattern (e.g. eval/command-substitution) is not allowed")
+	if err := checkApproval(ctx, input); err != nil {
+		return err
+	}
+	if reason := CommandReferencesSensitivePath(input); reason != "" {
+		return fmt.Errorf("blocked: %s", reason)
 	}
 	return nil
+}
+
+// destructiveInside finds a destructive command inside a substitution, where
+// the checks of the whole text may miss it.
+func destructiveInside(command string) error {
+	var found []string
+	for _, f := range bashASTAnalyze(command) {
+		if f.destructive {
+			found = append(found, f.String())
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	return fmt.Errorf("blocked: AST safety layer flagged %d finding(s): %s", len(found), strings.Join(found, "; "))
+}
+
+func containsDangerous(command string) bool {
+	lower := strings.ToLower(command)
+	return slices.ContainsFunc(dangerousSubstrings, func(pat string) bool { return strings.Contains(lower, pat) }) &&
+		ExploreBashAllowed(command) != nil
 }

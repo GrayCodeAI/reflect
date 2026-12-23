@@ -933,7 +933,8 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 			return finishDenied("denied", d.Message)
 		}
 	}
-	granted, denyMsg := s.deps.permissions.CheckTool(ctx, safety.ToolCallInfo{Name: tc.Name, ID: tc.ID, Args: tc.Arguments, WorkingDir: s.WorkingDir()})
+	decision := s.deps.permissions.CheckToolDecision(ctx, safety.ToolCallInfo{Name: tc.Name, ID: tc.ID, Args: tc.Arguments, WorkingDir: s.WorkingDir()})
+	granted, denyMsg := decision.Outcome == safety.DecisionAllow, decision.Message
 	emitApprovalHostEvent(tc.Name, granted)
 	if s.deps.recordPolicy != nil {
 		s.deps.recordPolicy(tc, "permission", granted, denyMsg)
@@ -1008,6 +1009,10 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		// Full primary set so ToolSearch can discover lazy/optional tools.
 		available = s.registry.PrimaryTools()
 	}
+	var approvedCommand string
+	if decision.Approved {
+		approvedCommand = safety.ActionText(tc.Name, tc.Arguments)
+	}
 	changes := &fileChanges{dir: s.WorkingDir()}
 	s.executionConfigMu.RLock()
 	askQuestion := s.askUserQuestion
@@ -1081,7 +1086,8 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 			}
 			return false, "permission denied"
 		},
-		TaskExecutor: s.deps.taskExec,
+		ApprovedCommand: approvedCommand,
+		TaskExecutor:    s.deps.taskExec,
 		// Semantic code search backed by the local TF-IDF index. The index is
 		// built lazily from the working directory and cached on the service.
 		CodeSearchFn: func(cctx context.Context, query string, limit int) ([]tool.CodeSearchResult, error) {

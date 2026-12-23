@@ -199,9 +199,12 @@ const (
 
 // Decision is the structured result of a permission evaluation.
 type Decision struct {
-	Outcome      DecisionOutcome
-	Reason       DecisionReason
-	Message      string
+	Outcome DecisionOutcome
+	Reason  DecisionReason
+	Message string
+	// Approved is true if a person has seen this very call and allowed it,
+	// now or with an "always" for the same call.
+	Approved     bool
 	Capabilities []Capability
 	Risk         RiskLevel
 	Revision     uint64
@@ -528,7 +531,7 @@ func (pe *PermissionEngine) evaluateToolDecision(ctx context.Context, tc ToolCal
 	if allowed, found, msg := pe.lookupRememberedRule(tc); found {
 		if allowed {
 			if !classifierDangerousDeferred {
-				return Decision{Outcome: DecisionAllow, Reason: ReasonGrantAllowed, Message: msg}
+				return Decision{Outcome: DecisionAllow, Reason: ReasonGrantAllowed, Message: msg, Approved: pe.approvedAlways(tc)}
 			}
 			// Deferred dangerous: fall through to the classifier stage.
 		} else {
@@ -826,6 +829,14 @@ func (pe *PermissionEngine) lookupRememberedRule(tc ToolCallInfo) (bool, bool, s
 	return false, false, ""
 }
 
+// approvedAlways reports whether a rule for exactly this call allows it.
+func (pe *PermissionEngine) approvedAlways(tc ToolCallInfo) bool {
+	name, identity := canonicalToolName(tc.Name), ToolIdentity(tc.Name, tc.Args)
+	return slices.ContainsFunc(pe.Rules.Rules(), func(rule permissions.RememberedRule) bool {
+		return rule.Exact && rule.Allow && rule.Active(time.Now()) && rule.Tool == name && rule.Identity == identity
+	})
+}
+
 // SetNeverAllow replaces the personal hard-ceiling rule set. Each spec has the
 // same format as PermissionMemory.AllowSpec: "Bash(rm -rf *)", "Write(*.env)",
 // or "Delete" (tool-wide).
@@ -1042,7 +1053,7 @@ func (pe *PermissionEngine) promptDecisionWithSummary(ctx context.Context, tc To
 		rec := pe.NewPendingApproval(tc, time.Now().UTC())
 		pending = &rec
 		if pe.ApprovalHook(rec) {
-			return Decision{Outcome: DecisionAllow, Reason: ReasonUserPrompt}
+			return Decision{Outcome: DecisionAllow, Reason: ReasonUserPrompt, Approved: true}
 		}
 	}
 	if pe.PromptFn == nil {
@@ -1076,7 +1087,7 @@ func (pe *PermissionEngine) promptDecisionWithSummary(ctx context.Context, tc To
 		if !allowed {
 			return Decision{Outcome: DecisionDeny, Reason: ReasonUserPrompt, Message: "Permission denied by user."}
 		}
-		return Decision{Outcome: DecisionAllow, Reason: ReasonUserPrompt}
+		return Decision{Outcome: DecisionAllow, Reason: ReasonUserPrompt, Approved: true}
 	case <-ctx.Done():
 		return Decision{Outcome: DecisionDeny, Reason: ReasonUserPrompt, Message: "Permission prompt cancelled."}
 	case <-expired:

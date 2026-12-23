@@ -2,6 +2,7 @@ package tool
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -43,6 +44,8 @@ type astFinding struct {
 	category string
 	snippet  string // the offending text (truncated for log readability)
 	pos      int    // byte offset into the original input
+	// destructive is false for what a person may approve.
+	destructive bool
 }
 
 // bashASTAnalyze returns the list of dangerous findings the AST walker
@@ -515,13 +518,13 @@ func bashParseScript(toks []bashTok, start int) (stmts [][]bashTok, end int) {
 	end = start
 	for end < len(toks) {
 		stmt, next := bashParseStatement(toks, end)
-		if stmt == nil {
-			break
+		if stmt != nil {
+			stmts = append(stmts, stmt)
 		}
-		stmts = append(stmts, stmt)
 		end = next
-		// Consume statement separators.
-		for end < len(toks) && (toks[end].text == ";" || toks[end].text == "\n") {
+		// Go on after what ended the statement. That may be the end of a
+		// group or a command that runs in the background.
+		for end < len(toks) && toks[end].kind == tokOp && strings.Contains(";\n)}&", toks[end].text) {
 			end++
 		}
 	}
@@ -629,9 +632,10 @@ func (a *bashASTAnalyzer) walkSegment(seg []bashTok, src string) {
 			// inner), surface that.
 			if IsDestructiveCommand(t.value) {
 				innerFindings = append(innerFindings, astFinding{
-					category: "destructive command in inner",
-					snippet:  truncateSnippet(t.value),
-					pos:      t.pos,
+					category:    "destructive command in inner",
+					snippet:     truncateSnippet(t.value),
+					pos:         t.pos,
+					destructive: true,
 				})
 			}
 			if isHardDeny(t.value) {
@@ -642,7 +646,8 @@ func (a *bashASTAnalyzer) walkSegment(seg []bashTok, src string) {
 				})
 			}
 			if len(innerFindings) > 0 {
-				a.flag(t, fmt.Sprintf("substitution with dangerous inner (%d finding(s))", len(innerFindings)))
+				a.flag(t, fmt.Sprintf("substitution with dangerous inner (%d finding(s))", len(innerFindings)),
+					slices.ContainsFunc(innerFindings, func(f astFinding) bool { return f.destructive }))
 			}
 		case tokHeredoc:
 			// The heredoc body (in t.value) is fed to the previous command
@@ -650,7 +655,7 @@ func (a *bashASTAnalyzer) walkSegment(seg []bashTok, src string) {
 			// the token level, so it just inspects the body and lets the
 			// regex layer's "| sh" / "| bash" checks do the full evaluation.
 			if isHeredocBodyDangerous(t.value) {
-				a.flag(t, "heredoc with dangerous body")
+				a.flag(t, "heredoc with dangerous body", false)
 			}
 		}
 	}
@@ -668,29 +673,15 @@ func truncateSnippet(s string) string {
 	return s
 }
 
-// isHeredocBodyDangerous returns true if the heredoc body contains a
-// command-substitution, backtick, eval, exec, or other dynamic-content
-// marker that combined with a shell-execution outer command would be
-// dangerous. We don't know the outer command at the token level so we
-// flag the heredoc and let the existing regex layer do the full check.
+// isHeredocBodyDangerous reports whether the body of a heredoc needs an
+// approval. The command that reads it may be a shell.
 func isHeredocBodyDangerous(body string) bool {
-	if strings.Contains(body, "$(") {
-		return true
-	}
-	if strings.Contains(body, "`") {
-		return true
-	}
-	if strings.Contains(body, "eval ") {
-		return true
-	}
-	if strings.Contains(body, "exec ") {
-		return true
-	}
-	return false
+	what, _ := needsApproval(body)
+	return what != ""
 }
 
 // flag records an astFinding.
-func (a *bashASTAnalyzer) flag(t bashTok, category string) {
+func (a *bashASTAnalyzer) flag(t bashTok, category string, destructive bool) {
 	snippet := t.text
 	if len(snippet) > 80 {
 		// Rune-safe truncation: never split a multibyte UTF-8 sequence.
@@ -699,9 +690,10 @@ func (a *bashASTAnalyzer) flag(t bashTok, category string) {
 		}
 	}
 	a.findings = append(a.findings, astFinding{
-		category: category,
-		snippet:  snippet,
-		pos:      t.pos,
+		category:    category,
+		snippet:     snippet,
+		pos:         t.pos,
+		destructive: destructive,
 	})
 }
 

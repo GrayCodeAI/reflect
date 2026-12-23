@@ -153,9 +153,19 @@ func IsSensitivePath(path string) string {
 		}
 	}
 	// Block any file starting with ".env" (catches .env.local, .env.production, .env.backup, etc.)
-	if strings.HasPrefix(base, ".env") && base != ".envrc" {
+	if strings.HasPrefix(base, ".env") && base != ".envrc" && !IsEnvTemplate(base) {
 		return fmt.Sprintf("access to %s files is blocked for security", base)
 	}
 
 	return ""
+}
+
+// IsEnvTemplate reports whether a file name belongs to the usual template for
+// a .env file. It names the variables and is committed, so it has no secrets.
+func IsEnvTemplate(base string) bool {
+	switch base {
+	case ".env.example", ".env.sample", ".env.template", ".env.dist":
+		return true
+	}
+	return false
 }

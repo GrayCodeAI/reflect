@@ -325,6 +325,10 @@ type ToolContext struct {
 	// return (granted, denyMessage). Nil means "no check" (preserves legacy
 	// unit-test behaviour).
 	PermissionCheck func(ctx context.Context, name string, args map[string]interface{}) (bool, string)
+	// ApprovedCommand is the shell command of this call if a person has seen
+	// and approved it. It covers no other command, such as one that this call
+	// starts.
+	ApprovedCommand string
 	// HierarchyClaim, when set, gates on-demand instruction-hierarchy
 	// delivery (P1-3) against the per-session hierarchy byte budget: it
 	// reserves per candidate file and settles on the formatter-reported

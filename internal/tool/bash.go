@@ -111,15 +111,14 @@ var (
 	reflectEnvReadRe        = regexp.MustCompile(`(?i)\b(cat|type|head|less|more|dd)\b[^\n;|]*\.reflect/(env|\.env)\b`)
 	apiKeyEchoRe            = regexp.MustCompile(`(?i)\becho\s+[^\n;|]*\$?(ANTHROPIC|OPENAI|OPENROUTER|GEMINI|GROK|XAI)_API_KEY`)
 	ansiCQuotingRe          = regexp.MustCompile(`\$'[^']*'`)
+	quotedWhitespaceRe      = regexp.MustCompile(`\$'(?:\\[tnr])+'`)
 	localeQuotingRe         = regexp.MustCompile(`\$"[^"]*"`)
 	emptyQuotePairRe        = regexp.MustCompile(`(?:''|"")+\s*-`)
 	consecutiveQuotesRe     = regexp.MustCompile(`(?:^|\s)['"]{3,}`)
-	heredocSubstitutionRe   = regexp.MustCompile(`\$\(.*<<`)
 	commandSubstitutionRe   = regexp.MustCompile(`\$\(`)
 	heredocRe               = regexp.MustCompile(`<<`)
 	gitCommitRe             = regexp.MustCompile(`^git\s+commit\s+[^;&|$<>()\n\r]*?-m\s+["']([^"']+)["']\s*$`)
 	zmodloadRe              = regexp.MustCompile(`\bzmodload\b`)
-	processSubstitutionRe   = regexp.MustCompile(`<\(|>\(|=\(`)
 	consecutiveQuotesExecRe = regexp.MustCompile(`['"]{3,}`)
 )
 
@@ -320,39 +319,11 @@ func isSegmentSuspicious(segment string) bool {
 	return false
 }
 
-// hardDenySubstrings is the strict subset of suspiciousPatterns that should
-// always be hard-blocked even in contexts where the permission-system prompt
-// is bypassed (e.g. run_in_background=true, --dangerously-skip-permissions).
-// Kept narrow on purpose: it excludes "writing to absolute paths" and
-// "curl/wget" which are common in legitimate agent workflows.
-var hardDenySubstrings = []string{
-	"eval ",
-	"exec ",
-	"$(",
-	"`",
-	"| sh",
-	"| bash",
-	"| zsh",
-	"|sh",
-	"|bash",
-	"|zsh",
-	"sudo ",
-	"su -",
-}
-
-// isHardDeny returns true if the command contains a hard-deny substring.
-// Used to gate command-substitution, eval, and pipe-to-shell patterns
-// that should never execute without a human approval, even in background mode.
+// isHardDeny reports whether a command must not run without a person who has
+// seen it.
 func isHardDeny(command string) bool {
-	lower := strings.ToLower(command)
-	for _, pat := range hardDenySubstrings {
-		if strings.Contains(lower, pat) {
-			return true
-		}
-	}
-	// Reading credential files must never run without a human in the loop;
-	// in prompt-bypassing contexts that means a hard block.
-	return CommandReferencesSensitivePath(command) != ""
+	what, _ := needsApproval(command)
+	return what != "" || CommandReferencesSensitivePath(command) != ""
 }
 
 // IsSafeGitCommit checks if a git commit command is safe.

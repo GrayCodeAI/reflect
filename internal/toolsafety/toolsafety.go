@@ -66,7 +66,6 @@ var destructivePatterns = []string{
 	"git reset --hard",
 	"git push --force",
 	"drop table",
-	"truncate",
 	"> /dev/sda",
 	"dd if=",
 	"mkfs",
@@ -88,11 +87,21 @@ var destructivePatterns = []string{
 // command (e.g. "find /tmp -type f -name '*.log' -delete"). The -delete
 // flag is rm-equivalent and must be hard-blocked even when it appears
 // mid-command.
-var findDeleteFlagRe = regexp.MustCompile(`(?:^|\s)find\b[^\n;&|]*-delete\b`)
+var findDeleteFlagRe = regexp.MustCompile(`\bfind\b[^\n;&|]*-delete\b`)
 
 // findExecRmRe matches "find ... -exec rm" / "-execdir rm" patterns with
 // any number of intervening flags. The `-exec rm` form is rm-equivalent.
-var findExecRmRe = regexp.MustCompile(`(?:^|\s)find\b[^\n;&|]*-exec(?:dir)?\s+rm\b`)
+var findExecRmRe = regexp.MustCompile(`\bfind\b[^\n;&|]*-exec(?:dir)?\s+rm\b`)
+
+// truncateRe matches the program that empties files and the SQL statement that
+// empties tables. The word alone is part of many names, such as those of
+// functions and tests.
+var truncateRe = regexp.MustCompile("(?i)" + strings.Join([]string{
+	`(?:^|[;&|(){}\n]|\b(?:sudo|doas|xargs|env|exec|execdir|command|nohup|time|then|do|else)\b(?:\s+-\S+)*)\s*(?:\S*/)?truncate\s`,
+	`\btruncate\s+(?:-|table\b)`, `(?-i:\bTRUNCATE\b)`,
+	`\b(?:psql|mysql|mariadb|sqlcmd|clickhouse|clickhouse-client|cockroach|bq|snowsql|cqlsh|duckdb)\b[^\n]*\btruncate\b`,
+	`\btruncate\b[^\n]*\b(?:psql|mysql|mariadb|sqlcmd|clickhouse|clickhouse-client|cockroach|bq|snowsql|cqlsh|duckdb)\b`,
+}, "|"))
 
 // IsDestructiveCommand returns true when the command contains a pattern that
 // is considered destructive.  This is a superset intended for pre-execution
@@ -112,7 +121,7 @@ func IsDestructiveCommand(command string) bool {
 	if findDeleteFlagRe.MatchString(command) {
 		return true
 	}
-	if findExecRmRe.MatchString(command) {
+	if findExecRmRe.MatchString(command) || truncateRe.MatchString(command) {
 		return true
 	}
 	// Also check each segment independently
@@ -299,7 +308,7 @@ func CommandReferencesSensitivePath(command string) string {
 				return fmt.Sprintf("command references %s, blocked for security", b)
 			}
 		}
-		if strings.HasPrefix(base, ".env") && base != ".envrc" {
+		if strings.HasPrefix(base, ".env") && base != ".envrc" && !pathsafe.IsEnvTemplate(base) {
 			return fmt.Sprintf("command references %s, blocked for security", base)
 		}
 	}

@@ -321,8 +321,17 @@ func (s *PermissionService) SetLogger(l *logger.Logger) {
 // The caller (engine/stream_tool_exec.go) handles the tool_result
 // event emission and the post-call side effects.
 func (s *PermissionService) CheckTool(ctx context.Context, info safety.ToolCallInfo) (bool, string) {
+	d := s.CheckToolDecision(ctx, info)
+	return d.Outcome == safety.DecisionAllow, d.Message
+}
+
+// CheckToolDecision is CheckTool with the reason of the decision.
+func (s *PermissionService) CheckToolDecision(ctx context.Context, info safety.ToolCallInfo) safety.Decision {
 	if s == nil {
-		return false, "permission service is unavailable"
+		return unavailablePermissionDecision()
+	}
+	deny := func(message string) safety.Decision {
+		return safety.Decision{Outcome: safety.DecisionDeny, Reason: safety.ReasonHookDenied, Message: message}
 	}
 	s.mu.RLock()
 	chain := s.extChain
@@ -334,14 +343,14 @@ func (s *PermissionService) CheckTool(ctx context.Context, info safety.ToolCallI
 			RawInput:  info.ID,
 		})
 		if err != nil {
-			return false, fmt.Sprintf("extension policy error: %v", err)
+			return deny(fmt.Sprintf("extension policy error: %v", err))
 		}
 		if decision == ext.DecisionDeny {
 			msg := "blocked by extension policy"
 			if reason != "" {
 				msg = reason
 			}
-			return false, msg
+			return deny(msg)
 		}
 		if decision == ext.DecisionModify && args != nil {
 			info.Args = args
@@ -353,27 +362,18 @@ func (s *PermissionService) CheckTool(ctx context.Context, info safety.ToolCallI
 	// sinks shared by reference.
 	perm := s.engineCopy()
 	if perm == nil {
-		return false, "permission service is unavailable"
+		return unavailablePermissionDecision()
 	}
-	granted, denyMsg := perm.CheckTool(ctx, info)
-	if !granted {
+	d := perm.CheckToolDecision(ctx, info)
+	if d.Outcome != safety.DecisionAllow {
 		if log := s.Logger(); log != nil {
 			log.Warn("permission denied", map[string]interface{}{
 				"tool":   info.Name,
-				"reason": denyMsg,
+				"reason": d.Message,
 			})
 		}
 	}
-	return granted, denyMsg
-}
-
-// CheckToolDecision evaluates a request and exposes stable decision metadata.
-func (s *PermissionService) CheckToolDecision(ctx context.Context, info safety.ToolCallInfo) safety.Decision {
-	perm := s.engineCopy()
-	if perm == nil {
-		return unavailablePermissionDecision()
-	}
-	return perm.CheckToolDecision(ctx, info)
+	return d
 }
 
 // SetExtChain installs (or removes, when nil) the unified extension gate

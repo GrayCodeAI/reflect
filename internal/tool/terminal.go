@@ -216,7 +216,7 @@ func (t TerminalSendTool) Execute(ctx context.Context, input json.RawMessage) (s
 	if tc := GetToolContext(ctx); tc != nil && tc.ReadOnlyBash {
 		return "", fmt.Errorf("interactive terminals require a writable shell profile")
 	}
-	if err := validateTerminalInput(p.Input); err != nil {
+	if err := validateTerminalInput(ctx, p.Input); err != nil {
 		return "", err
 	}
 

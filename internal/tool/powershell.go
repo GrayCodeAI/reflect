@@ -84,7 +84,7 @@ func (PowerShellTool) Execute(ctx context.Context, input json.RawMessage) (strin
 	if IsDestructiveCommand(p.Command) || IsPowerShellDestructive(p.Command) {
 		return "", fmt.Errorf("command blocked: contains a destructive pattern")
 	}
-	if IsSuspicious(p.Command) || IsPowerShellSuspicious(p.Command) {
+	if (IsSuspicious(p.Command) || IsPowerShellSuspicious(p.Command)) && !approvedByUser(ctx, p.Command) {
 		return "", fmt.Errorf("command blocked: flagged as suspicious")
 	}
 	if reason := CommandReferencesSensitivePath(strings.ReplaceAll(p.Command, `\`, "/")); reason != "" {
