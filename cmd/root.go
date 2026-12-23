@@ -57,13 +57,10 @@ var (
 	appendSystemPromptFile     string
 	autoCommitFlag             bool
 	watchFlag                  bool
-	showcaseFlag               bool
 	repoMapFlag                bool
 	mapTokensFlag              int
 	replFlag                   bool
-	powerLevel                 int
 	timeout                    time.Duration
-	councilMode                bool
 	teachMode                  bool
 	teachDepth                 int
 	autoSkillFlag              bool
@@ -284,14 +281,18 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&appendSystemPromptFile, "append-system-prompt-file", "", "read text from a file and append it to the system prompt")
 	rootCmd.Flags().BoolVar(&autoCommitFlag, "auto-commit", false, "auto-commit file changes made by Write and Edit tools")
 	rootCmd.Flags().BoolVar(&watchFlag, "watch", false, "watch the working directory for file changes and re-run on changes")
-	rootCmd.Flags().BoolVar(&showcaseFlag, "showcase", false, "explore the UI with synthetic conversation history (no model or real tools)")
 	rootCmd.Flags().BoolVar(&repoMapFlag, "repo-map", false, "inject an AST-ranked repository map (Aider-style) into the system prompt")
 	rootCmd.Flags().IntVar(&mapTokensFlag, "map-tokens", 1024, "token budget for the --repo-map overview")
 	rootCmd.Flags().BoolVar(&replFlag, "repl", false, "start interactive REPL mode (like aider) for multi-turn conversation without TUI")
 	rootCmd.Flags().StringVar(&recordPath, "record", "", "record interactive REPL output to an fxtape file (fx --record parity)")
-	rootCmd.Flags().IntVar(&powerLevel, "power", 5, "power level 1-10 (auto-configures model, context, review depth)")
 	rootCmd.Flags().DurationVar(&timeout, "timeout", 0, "time budget for the operation (e.g., 2m, 5m, 1h)")
-	rootCmd.Flags().BoolVar(&councilMode, "council", false, "consult multiple models and synthesize best answer")
+	// Flags that never did anything. Scripts may still name them.
+	rootCmd.Flags().Bool("showcase", false, "")
+	rootCmd.Flags().Int("power", 0, "")
+	rootCmd.Flags().Bool("council", false, "")
+	_ = rootCmd.Flags().MarkDeprecated("showcase", "it had no effect")
+	_ = rootCmd.Flags().MarkDeprecated("power", "it had no effect; use /power in a chat")
+	_ = rootCmd.Flags().MarkDeprecated("council", "it had no effect; use /council in a chat")
 	rootCmd.Flags().BoolVar(&teachMode, "teach", false, "explain reasoning as the agent works")
 	rootCmd.Flags().IntVar(&teachDepth, "teach-depth", 2, "explanation depth: 1=what, 2=why, 3=how")
 	rootCmd.Flags().BoolVar(&autoSkillFlag, "auto-skill", false, "auto-detect project and install matching skills")

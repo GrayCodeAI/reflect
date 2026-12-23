@@ -37,7 +37,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - `reflect exec` and `reflect -p` exit with an error when the turn ends before the request is finished: at a turn, usage or output limit, in a loop, or with checks still failing. They used to report success.
 - `--auto` refuses a level that doesn't exist. A typing mistake used to select `manual`, which refuses every call in `reflect exec`. The help now describes the three levels that exist.
 - `reflect work --auto yolo` lets the agent run every command except destructive ones. `full` promised that, but does the same as `semi-auto`.
-- `reflect mission --auto` is deprecated. It never had an effect: workers approve their own tool calls.
+- `reflect mission --auto` is deprecated. It never had an effect: workers approve their own tool calls. The same goes for `reflect --showcase`, `--power`, `--council` and `reflect exec --tag`; `/power` and `/council` work.
 - ACP prompts that fail return a JSON-RPC error instead of the stop reason `refusal`.
 - ACP `initialize` answers every client with version 1. It used to refuse clients that ask for another version.
 - ACP requests for an unknown session fail with `-32002`, as the protocol says, instead of `-32602`.

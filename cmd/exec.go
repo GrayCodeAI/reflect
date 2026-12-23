@@ -39,7 +39,6 @@ var (
 	execMaxTurns     int
 	execAgent        string
 	execSessionID    string
-	execTag          string
 	execWorktree     bool
 	execWorktreeName string
 	execFanout       int
@@ -151,7 +150,8 @@ func init() {
 	execCmd.Flags().StringVar(&resumeID, "resume", "", "Resume a session by ID (use --session-id to name a fork)")
 	execCmd.Flags().BoolVar(&forkSessionFlag, "fork-session", false, "Fork the resumed conversation into an independent session")
 	execCmd.Flags().BoolVar(&continueFlag, "continue", false, "Continue the latest session in this workspace")
-	execCmd.Flags().StringVar(&execTag, "tag", "", "Session tag for categorization")
+	execCmd.Flags().String("tag", "", "")
+	_ = execCmd.Flags().MarkDeprecated("tag", "it had no effect")
 	execCmd.Flags().BoolVarP(&execWorktree, "worktree", "w", false, "Run in an isolated git worktree")
 	execCmd.Flags().IntVar(&execFanout, "fanout", 0, "Best-of-N: run the same prompt N times (2-5) in parallel-kept worktrees and print a comparison report; pick the winner to merge")
 	execCmd.Flags().StringVar(&execFanoutVerify, "fanout-verify-cmd", "", "With --fanout: run this command in each candidate worktree (via the Workspace seam) and record pass/fail as compare evidence")
