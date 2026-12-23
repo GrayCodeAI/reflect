@@ -29,7 +29,7 @@ func (*lsClient) Chat(context.Context, []types.RelayMessage, types.ChatOptions) 
 }
 
 func (c *lsClient) StreamChatContinue(context.Context, []types.RelayMessage, types.ChatOptions, types.ContinuationConfig) (*types.StreamResult, error) {
-	id := string(rune('a' + c.calls.Add(1) - 1))
+	id := string('a' + c.calls.Add(1) - 1)
 	ch := make(chan types.RelayStreamEvent, 2)
 	ch <- types.RelayStreamEvent{Type: "tool_call", ToolCall: &types.ToolCall{ID: id, Name: "LS", Arguments: map[string]any{}}}
 	ch <- types.RelayStreamEvent{Type: "done", StopReason: "tool_use"}

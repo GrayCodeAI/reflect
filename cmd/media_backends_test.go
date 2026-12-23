@@ -224,7 +224,8 @@ func TestWireOptionalBackendsEnvGateOnWiresEndToEnd(t *testing.T) {
 
 	// Media through the GenerateMedia tool (persistence included).
 	outDir := t.TempDir()
-	out, err := (tool.GenerateMediaTool{}).Execute(context.Background(), json.RawMessage(
+	ctx := tool.WithToolContext(t.Context(), &tool.ToolContext{WorkingDir: outDir})
+	out, err := (tool.GenerateMediaTool{}).Execute(ctx, json.RawMessage(
 		fmt.Sprintf(`{"kind":"image","prompt":"a cat","output_path":%q}`, outDir),
 	))
 	if err != nil {

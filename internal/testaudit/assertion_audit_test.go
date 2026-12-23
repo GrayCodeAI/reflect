@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -13,35 +14,61 @@ import (
 // zeroAssertionBaseline is the number of Test* functions without an assertion
 // as of this writing. The guard fails when the count grows, so new tests cannot
 // silently add to the debt; reduce the baseline as tests are fixed.
-const zeroAssertionBaseline = 221
+const zeroAssertionBaseline = 160
 
-// assertionCall reports whether an expression is a test assertion
-// (t.Error/Fatal/Fail/FailNow, require.*, assert.*, or a helper that calls
-// t.Helper).
-func assertionCall(fn *ast.FuncDecl) bool {
-	found := false
-	ast.Inspect(fn, func(n ast.Node) bool {
-		sel, ok := n.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		name := sel.Sel.Name
-		switch name {
-		case "Error", "Errorf", "Fatal", "Fatalf", "Fail", "FailNow":
-			if id, ok := sel.X.(*ast.Ident); ok && id.Name == "t" {
-				found = true
-				return false
+// asserting returns the functions and methods of a package's tests that can fail
+// a test: they call t.Error, require.* or the like, or a helper that does.
+func asserting(files []*ast.File) map[string]bool {
+	calls := map[string][]string{}
+	found := map[string]bool{}
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
 			}
-		case "Equal", "NotEqual", "True", "False", "Nil", "NotNil", "NoError",
-			"ErrorIs", "Contains", "Len", "Empty":
-			if id, ok := sel.X.(*ast.Ident); ok && (id.Name == "require" || id.Name == "assert") {
-				found = true
-				return false
+			ast.Inspect(fn, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				switch callee := call.Fun.(type) {
+				case *ast.Ident:
+					calls[fn.Name.Name] = append(calls[fn.Name.Name], callee.Name)
+				case *ast.SelectorExpr:
+					calls[fn.Name.Name] = append(calls[fn.Name.Name], callee.Sel.Name)
+					found[fn.Name.Name] = found[fn.Name.Name] || assertion(callee)
+				}
+				return true
+			})
+		}
+	}
+	for more := true; more; {
+		more = false
+		for name, callees := range calls {
+			if !found[name] && slices.ContainsFunc(callees, func(callee string) bool { return found[callee] }) {
+				found[name], more = true, true
 			}
 		}
-		return true
-	})
+	}
 	return found
+}
+
+func assertion(callee *ast.SelectorExpr) bool {
+	var on string
+	switch x := callee.X.(type) {
+	case *ast.Ident:
+		on = x.Name
+	case *ast.SelectorExpr: // a testing.T in a field
+		on = x.Sel.Name
+	}
+	switch callee.Sel.Name {
+	case "Error", "Errorf", "Fatal", "Fatalf", "Fail", "FailNow":
+		return on == "t" || on == "tb"
+	case "Equal", "NotEqual", "True", "False", "Nil", "NotNil", "NoError", "ErrorIs", "Contains", "Len", "Empty":
+		return on == "require" || on == "assert"
+	}
+	return false
 }
 
 // TestNoZeroAssertionTests fails when the number of assertion-free Test*
@@ -49,9 +76,8 @@ func assertionCall(fn *ast.FuncDecl) bool {
 // giving false confidence.
 func TestNoZeroAssertionTests(t *testing.T) {
 	root := repoRoot(t)
-	var count int
-	var examples []string
-
+	packages := map[string][]*ast.File{}
+	fset := token.NewFileSet()
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -66,30 +92,33 @@ func TestNoZeroAssertionTests(t *testing.T) {
 		if !strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
-		fset := token.NewFileSet()
-		file, perr := parser.ParseFile(fset, path, nil, 0)
-		if perr != nil {
-			return nil
-		}
-		rel, _ := filepath.Rel(root, path)
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			// TestMain is package setup, not a test; it has nothing to assert.
-			if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") || fn.Name.Name == "TestMain" {
-				continue
-			}
-			if !assertionCall(fn) {
-				count++
-				if len(examples) < 20 {
-					examples = append(examples, rel+":"+fn.Name.Name)
-				}
-			}
+		if file, err := parser.ParseFile(fset, path, nil, 0); err == nil {
+			packages[filepath.Dir(path)] = append(packages[filepath.Dir(path)], file)
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
+
+	var examples []string
+	count := 0
+	for _, files := range packages {
+		asserts := asserting(files)
+		for _, file := range files {
+			for _, decl := range file.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				// TestMain is package setup, not a test; it has nothing to assert.
+				if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") || fn.Name.Name == "TestMain" || asserts[fn.Name.Name] {
+					continue
+				}
+				count++
+				rel, _ := filepath.Rel(root, fset.Position(fn.Pos()).Filename)
+				examples = append(examples, rel+":"+fn.Name.Name)
+			}
+		}
+	}
+	slices.Sort(examples)
 
 	if count > zeroAssertionBaseline {
 		t.Errorf("zero-assertion test functions grew to %d (baseline %d); add assertions or update the baseline deliberately:\n%s",
