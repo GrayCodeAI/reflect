@@ -61,8 +61,11 @@ func TestRequest_BasicFlow(t *testing.T) {
 }
 
 func TestRequest_Timeout(t *testing.T) {
+	// The answer comes only after the test, however slow the machine is.
+	over := make(chan struct{})
+	t.Cleanup(func() { close(over) })
 	am := NewActionManager(func(a *ActionRequired) (*FormResponse, error) {
-		time.Sleep(200 * time.Millisecond)
+		<-over
 		return &FormResponse{
 			Values:      map[string]string{"value": "late"},
 			SubmittedAt: time.Now(),
