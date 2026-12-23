@@ -317,7 +317,7 @@ func normalizeGHPR(pr ghPRView, repo Repository) ChangeRequestSnapshot {
 		switch norm {
 		case "pending":
 			hasPending = true
-		case "failure":
+		case "failure", "cancelled": // like gh and GitHub: a cancelled check did not pass
 			hasFail = true
 		case "success":
 			hasSuccess = true

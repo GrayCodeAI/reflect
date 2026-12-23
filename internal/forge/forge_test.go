@@ -56,3 +56,21 @@ func TestParseRemoteURL_AndSessionTracker(t *testing.T) {
 		t.Fatal("expected Unbind to clear bound ref")
 	}
 }
+
+// GitHub and gh count a cancelled check as failed: the pull request is not
+// ready to merge.
+func TestCancelledCheckIsNotSuccess(t *testing.T) {
+	provider := &GitHubProvider{Run: func(context.Context, string, string, ...string) ([]byte, error) {
+		return []byte(`{"number":7,"state":"OPEN","statusCheckRollup":[
+			{"name":"build","status":"COMPLETED","conclusion":"SUCCESS"},
+			{"name":"test","status":"COMPLETED","conclusion":"CANCELLED"}
+		]}`), nil
+	}}
+	snap, err := provider.View(context.Background(), t.TempDir(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.ChecksRollup != ChecksFailure {
+		t.Fatalf("checks = %q although the test job was cancelled, want %q", snap.ChecksRollup, ChecksFailure)
+	}
+}
