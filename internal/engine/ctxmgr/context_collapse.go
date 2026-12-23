@@ -42,6 +42,7 @@ func CollapseRepeatedMessages(msgs []types.RelayMessage) []types.RelayMessage {
 					Role:        msgs[i].Role,
 					Content:     fmt.Sprintf("[Error repeated %d times: %s]", runLen, errText),
 					ToolResults: append(first[:len(first):len(first)], laterResults(msgs[i+1:j], errText)...),
+					Images:      images(msgs[i:j]),
 				})
 				i = j
 				continue
@@ -64,6 +65,7 @@ func CollapseRepeatedMessages(msgs []types.RelayMessage) []types.RelayMessage {
 					Role:        "user",
 					Content:     fmt.Sprintf("[Similar output from %s — %d results collapsed]", toolName, collapsed),
 					ToolResults: laterResults(msgs[i+1:j-1], msgs[i].ToolResults[0].Content),
+					Images:      images(msgs[i+1 : j-1]),
 				})
 				result = append(result, msgs[j-1])
 				i = j
@@ -91,6 +93,15 @@ func laterResults(msgs []types.RelayMessage, first string) []types.ToolResult {
 		}
 	}
 	return results
+}
+
+// images returns all pictures of msgs.
+func images(msgs []types.RelayMessage) []string {
+	var all []string
+	for _, msg := range msgs {
+		all = append(all, msg.Images...)
+	}
+	return all
 }
 
 // isSimilarToolResult checks whether two tool_result messages are similar

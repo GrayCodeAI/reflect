@@ -1,6 +1,7 @@
 package ctxmgr
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/GrayCodeAI/reflect/internal/types"
@@ -68,5 +69,26 @@ func TestCollapseRepeatedMessages_ShortInput(t *testing.T) {
 	result := CollapseRepeatedMessages(msgs)
 	if len(result) != 1 {
 		t.Fatalf("expected 1 message, got %d", len(result))
+	}
+}
+
+// Pictures from tool results are part of the same messages.
+func TestCollapseRepeatedMessagesKeepsPictures(t *testing.T) {
+	for name, failed := range map[string]bool{"similar results": false, "same error": true} {
+		var msgs []types.RelayMessage
+		for _, id := range []string{"a", "b", "c", "d"} {
+			msgs = append(msgs, types.RelayMessage{
+				Role:        "user",
+				Images:      []string{"picture " + id},
+				ToolResults: []types.ToolResult{{ToolUseID: id, Content: "saved", IsError: failed}},
+			})
+		}
+		var got []string
+		for _, msg := range CollapseRepeatedMessages(msgs) {
+			got = append(got, msg.Images...)
+		}
+		if want := []string{"picture a", "picture b", "picture c", "picture d"}; !slices.Equal(got, want) {
+			t.Errorf("%s: pictures %q, want %q", name, got, want)
+		}
 	}
 }

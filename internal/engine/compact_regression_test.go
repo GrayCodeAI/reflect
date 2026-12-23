@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -212,5 +214,74 @@ func TestGenerateSummaryInputCapped(t *testing.T) {
 	summary := s.generateSummary(context.Background(), msgs)
 	if summary == "" {
 		t.Fatal("expected non-empty summary from mock LLM path")
+	}
+}
+
+// Without a summary, compaction must not drop the conversation it stands for.
+func TestCompactionWithoutASummaryKeepsTheConversation(t *testing.T) {
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for name, ctx := range map[string]context.Context{"model unavailable": t.Context(), "cancelled": cancelled} {
+		for size, longest := range map[string]string{"short messages": "ok", "a long message": strings.Repeat("a long line\n", 2000)} {
+			t.Run(name+", "+size, func(t *testing.T) {
+				s := NewSessionWithClient(&turnsClient{}, "test", "test-model", "", nil, false)
+				s.evalStateDir = t.TempDir()
+				s.AddUser("fix the login bug")
+				for i := range 20 {
+					s.AddAssistant(fmt.Sprintf("answer %d", i))
+					if i == 17 {
+						s.AddUser(longest)
+					} else {
+						s.AddUser(fmt.Sprintf("request %d", i))
+					}
+				}
+				before := len(s.RawMessages())
+				s.smartCompact(ctx)
+				after := s.RawMessages()
+				if ctx.Err() != nil && len(after) != before {
+					t.Errorf("a cancelled compaction left %d of %d messages", len(after), before)
+				}
+				if after[0].Content != "fix the login bug" {
+					t.Errorf("the request is gone, the conversation now starts with %q", after[0].Content)
+				}
+				if got := after[len(after)-5].Content; got != longest {
+					t.Errorf("message %d has %d of %d characters", len(after)-5, len(got), len(longest))
+				}
+			})
+		}
+	}
+}
+
+// halfClient summarizes the history but not the long message.
+type halfClient struct{ turnsClient }
+
+func (*halfClient) Chat(_ context.Context, messages []types.RelayMessage, _ types.ChatOptions) (*types.RelayResponse, error) {
+	if strings.Contains(messages[len(messages)-1].Content, "from this content prefix") {
+		return nil, errors.New("too long")
+	}
+	return &types.RelayResponse{Content: "<summary>what happened before</summary>"}, nil
+}
+
+// The first half of a long message is replaced by a summary, so it needs one.
+func TestCompactionKeepsALongMessageItCannotSummarize(t *testing.T) {
+	s := NewSessionWithClient(&halfClient{}, "test", "test-model", "", nil, false)
+	s.evalStateDir = t.TempDir()
+	longest := strings.Repeat("a long line\n", 2000)
+	s.AddUser("fix the login bug")
+	for i := range 20 {
+		s.AddAssistant(fmt.Sprintf("answer %d", i))
+		if i == 17 {
+			s.AddUser(longest)
+		} else {
+			s.AddUser(fmt.Sprintf("request %d", i))
+		}
+	}
+	s.smartCompact(t.Context())
+	found := false
+	for _, msg := range s.RawMessages() {
+		found = found || msg.Content == longest
+	}
+	if !found {
+		t.Error("half of the long message is gone, and nothing says what was in it")
 	}
 }

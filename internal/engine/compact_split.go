@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -20,6 +21,10 @@ import (
 //
 // This prevents information loss when one tool result (e.g., reading a large file)
 // or one assistant response exceeds the normal compaction budget.
+
+// maxSplitSummaryRunes limits how much of an oversized message one summary
+// covers.
+const maxSplitSummaryRunes = 40_000
 
 // turnTokenBudget returns the split-turn budget for a message tail: 3x the
 // average token count of the tail, with a 2000-token floor to avoid false
@@ -107,6 +112,14 @@ func (s *Session) splitTurnCompact(ctx context.Context) {
 		return
 	}
 
+	// Phase 2: Summarize the first half of the oversized turn's content
+	oversized := &remaining[len(remaining)-fromEnd]
+	phase2Summary := s.summarizeOversizedTurn(ctx, *oversized)
+	if phase2Summary == "" {
+		s.compact(ctx) // fallback to boundary-aware truncation
+		return
+	}
+
 	// Extract file tracking before compaction
 	if s.Persistence().Files() == nil {
 		s.Persistence().SetFiles(compact.NewFileTracker())
@@ -121,18 +134,12 @@ func (s *Session) splitTurnCompact(ctx context.Context) {
 		s.persistCompactionSegment(raw[:splitPoint])
 	}
 
-	// Phase 2: Summarize the first half of the oversized turn's content
-	oversized := &remaining[len(remaining)-fromEnd]
-	phase2Summary := s.summarizeOversizedTurn(ctx, *oversized)
-
 	// Build the combined summary, marked as the one the next compaction extends
 	var combined strings.Builder
 	combined.WriteString(compact.PriorSummaryPrefix + "\n")
 	combined.WriteString(phase1Summary)
 	combined.WriteString("\n\n[Oversized turn context]\n")
-	if phase2Summary != "" {
-		combined.WriteString(phase2Summary)
-	}
+	combined.WriteString(phase2Summary)
 
 	// Append file tracking
 	fileBlock := files.FormatForSummary()
@@ -190,12 +197,11 @@ func (s *Session) summarizeOversizedTurn(ctx context.Context, msg types.RelayMes
 		return ""
 	}
 
-	// Take the first half for summarization, capped at 4000 runes so the
-	// summarization input stays small (the rest is retained verbatim).
+	// Take the first half for summarization, capped so that the summarizing
+	// model can read it (the second half is retained verbatim).
 	halfLen := len([]rune(content)) / 2
-	if halfLen > 4000 {
-		halfLen = 4000
-	}
+	dropped := max(0, halfLen-maxSplitSummaryRunes)
+	halfLen -= dropped
 
 	var summaryMsgs []types.RelayMessage
 	summaryMsgs = append(summaryMsgs, types.RelayMessage{
@@ -219,7 +225,11 @@ func (s *Session) summarizeOversizedTurn(ctx context.Context, msg types.RelayMes
 	if err != nil {
 		return ""
 	}
-	return compact.FormatCompactSummary(resp.Content)
+	summary := compact.FormatCompactSummary(resp.Content)
+	if summary != "" && dropped > 0 {
+		summary += fmt.Sprintf("\n[%d characters after this part were removed]", dropped)
+	}
+	return summary
 }
 
 // smartCompactFallback is reached when split-turn compaction is detected but
