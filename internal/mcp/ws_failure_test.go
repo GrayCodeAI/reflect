@@ -72,6 +72,12 @@ func TestWSPingOfServerIsAnswered(t *testing.T) {
 	}
 }
 
+func TestWSMessageInPartsAroundControlFrame(t *testing.T) {
+	if got, err := callWS(t, connectFaultyWS(t), "fragments", 5*time.Second); err != nil || got != "whole" {
+		t.Fatalf("got %q, error = %v", got, err)
+	}
+}
+
 // Connections are shared, so a dead one must not be handed to the next session.
 func TestWSLostConnectionIsNotAlive(t *testing.T) {
 	for _, tool := range []string{"disconnect", "huge frame"} {

@@ -242,11 +242,6 @@ func (s *WSServer) readLoop() {
 		switch opcode {
 		case wsOpClose:
 			return
-		case wsOpPing:
-			_ = s.writeFrame(wsOpPong, payload)
-			continue
-		case wsOpPong:
-			continue
 		case wsOpText, wsOpBinary:
 			var msg jsonrpcResponse
 			if err := json.Unmarshal(payload, &msg); err != nil {
@@ -289,7 +284,8 @@ func (s *WSServer) failAllPending() {
 }
 
 // readMessage reads a (possibly fragmented) WebSocket message and returns its
-// opcode and reassembled payload. Control frames are returned individually.
+// opcode and reassembled payload. It answers the pings that arrive before the
+// message or between its fragments.
 func (s *WSServer) readMessage() (opcode int, payload []byte, err error) {
 	var msgOpcode int
 	var buf []byte
@@ -299,7 +295,13 @@ func (s *WSServer) readMessage() (opcode int, payload []byte, err error) {
 			return 0, nil, err
 		}
 		// Control frames (>= 0x8) are never fragmented.
-		if op >= wsOpClose {
+		switch {
+		case op == wsOpPing:
+			_ = s.writeFrame(wsOpPong, frame)
+			continue
+		case op == wsOpPong:
+			continue
+		case op >= wsOpClose:
 			return op, frame, nil
 		}
 		if op != wsOpContinuation {
