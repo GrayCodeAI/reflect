@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/env"
 	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
@@ -85,6 +86,9 @@ func (PowerShellTool) Execute(ctx context.Context, input json.RawMessage) (strin
 	if IsSuspicious(p.Command) || IsPowerShellSuspicious(p.Command) {
 		return "", fmt.Errorf("command blocked: flagged as suspicious")
 	}
+	if reason := CommandReferencesSensitivePath(strings.ReplaceAll(p.Command, `\`, "/")); reason != "" {
+		return "", fmt.Errorf("command blocked: %s", reason)
+	}
 	if err := requireHostShell(ctx); err != nil {
 		return "", err
 	}
@@ -106,6 +110,13 @@ func (PowerShellTool) Execute(ctx context.Context, input json.RawMessage) (strin
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-Command", p.Command) // #nosec G204 -- shell invocation with user-supplied command
+	// As in Bash: no provider keys, stop the whole process tree, and start in
+	// the session's workspace.
+	cmd.Env = env.SubprocessEnv()
+	setCmdProcessGroup(cmd)
+	if tc := GetToolContext(ctx); tc != nil {
+		cmd.Dir = tc.WorkingDir
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -119,14 +130,7 @@ func (PowerShellTool) Execute(ctx context.Context, input json.RawMessage) (strin
 		result += stderr.String()
 	}
 
-	if ctx.Err() == context.DeadlineExceeded {
-		return result + "\n(command timed out)", nil
-	}
-	if err != nil && result == "" {
-		return "", fmt.Errorf("powershell error: %w", err)
-	}
-
-	return strings.TrimRight(truncatePowerShellOutput(result, 200_000), "\n"), nil
+	return bashExecutionResult(ctx, strings.TrimRight(truncatePowerShellOutput(result, 200_000), "\n"), err)
 }
 
 // truncatePowerShellOutput keeps the first half and last half of result
