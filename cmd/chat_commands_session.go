@@ -670,6 +670,9 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 
 	case "/retry":
 		if last, ok := m.history.Last(); ok {
+			if m.queueBehindStoppedTurn(last, last) {
+				return m, nil
+			}
 			if raw := m.session.RawMessages(); len(raw) > 2 {
 				if msgs, removed := sessionfeature.RemoveLastExchanges(raw, 1); removed > 0 {
 					m.session.LoadMessages(msgs)

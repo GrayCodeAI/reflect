@@ -120,6 +120,9 @@ func (m chatModel) submitUserMessage() (chatModel, tea.Cmd) {
 		return m, nil
 	}
 	text = m.handleMentions(text)
+	if m.queueBehindStoppedTurn(text, text) {
+		return m, nil
+	}
 	userDisplay := text
 	text = m.termCtx.BuildContext(text)
 	scale := engine.ClassifyScale(text)

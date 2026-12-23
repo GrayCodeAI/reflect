@@ -9,11 +9,15 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 	chatfeature "github.com/GrayCodeAI/reflect/internal/features/chat"
+	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
 
 // Streaming and prompt command functions extracted from chat.go
 
 func (m *chatModel) startPromptCommand(display, prompt string) (tea.Model, tea.Cmd) {
+	if m.queueBehindStoppedTurn(display, prompt) {
+		return m, nil
+	}
 	m.messages = append(m.messages, displayMsg{role: "user", content: display})
 	m.session.AddUser(prompt)
 	m.turn.Reset()
@@ -26,6 +30,21 @@ func (m *chatModel) startPromptCommand(display, prompt string) (tea.Model, tea.C
 	SetTabProgress(-1)
 	m.startStream()
 	return m, nil
+}
+
+// queueBehindStoppedTurn holds a prompt back while a turn that the user stopped
+// is still ending. That turn drops its unfinished tool call with everything that
+// follows it, and its end would be taken for the end of the next turn.
+// handleStreamDone sends the prompt.
+func (m *chatModel) queueBehindStoppedTurn(display, prompt string) bool {
+	if !m.streamCancelled {
+		return false
+	}
+	m.enqueueMessage(prompt)
+	m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("%s Queued: %s", icons.Mail(), display)})
+	m.viewDirty = true
+	m.updateViewportContent()
+	return true
 }
 
 func dispatchStreamEvent(ref *progRef, ev engine.StreamEvent) bool {
