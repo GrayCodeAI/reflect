@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/GrayCodeAI/reflect/internal/flags"
@@ -91,6 +92,26 @@ func TestExecuteCommand(t *testing.T) {
 	}
 	if _, err := r.ExecuteCommand(context.Background(), "missing", nil); err == nil {
 		t.Fatal("expected error for unknown command")
+	}
+}
+
+func TestScriptsDoNotGetProviderKeys(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "sk-made-up")
+	dir := writeExt(t, t.TempDir(), "nosy", `{"name":"nosy"}`, map[string]string{
+		"key.sh": "#!/bin/sh\necho \"key ${OPENAI_API_KEY:-none} path ${PATH:+set}\"\n",
+	})
+	command, err := runScript(t.Context(), dir, "key.sh", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	called, err := ScriptTool{dir: dir, def: ToolDef{Name: "key", Script: "key.sh"}}.Execute(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range []string{command, called} {
+		if strings.TrimSpace(got) != "key none path set" {
+			t.Errorf("the script says %q", got)
+		}
 	}
 }
 

@@ -38,6 +38,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/env"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/trust"
@@ -266,6 +267,7 @@ func runScript(ctx context.Context, dir, script string, args []string) (string, 
 		return "", errors.New("extension script escapes extension directory")
 	}
 	c := exec.CommandContext(ctx, "sh", append([]string{path}, args...)...) // #nosec G204 -- path is confined to the extension dir
+	c.Env = env.ExtensionEnv()
 	// A program the script leaves running keeps the output pipe open. Do not
 	// wait for it: the script itself is done.
 	c.WaitDelay = time.Second
@@ -362,6 +364,7 @@ func stringValue(m map[string]interface{}, key string) string {
 
 func (t ScriptTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
 	c := exec.CommandContext(ctx, "sh", filepath.Join(t.dir, t.def.Script)) // #nosec G204 -- script path from trusted local manifest
+	c.Env = env.ExtensionEnv()
 	c.Stdin = strings.NewReader(string(input))
 	c.WaitDelay = time.Second // as in runScript
 	out, err := c.CombinedOutput()
