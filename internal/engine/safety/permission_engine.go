@@ -1,6 +1,7 @@
 package safety
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -73,6 +74,9 @@ type PermissionEngine struct {
 	Phase    int
 	Phases   int                     // total number of phases detected from tasks.md
 	PromptFn func(PermissionRequest) // callback to ask user
+	// PromptTimeout denies a request nobody answered in time. Zero means
+	// five minutes; negative waits for as long as the turn runs.
+	PromptTimeout time.Duration
 	// ApprovalHook, when non-nil, persists pending-approval records around
 	// the prompt (approval-as-data, P1-2) and may honor a previously
 	// approved persisted record without re-prompting after revalidation.
@@ -301,6 +305,7 @@ func (pe *PermissionEngine) clone() *PermissionEngine {
 		Classifier:               pe.Classifier,
 		BypassKill:               pe.BypassKill,
 		PromptFn:                 pe.PromptFn,
+		PromptTimeout:            pe.PromptTimeout,
 		ApprovalHook:             pe.ApprovalHook,
 		Metrics:                  pe.Metrics,
 		auditLog:                 pe.auditLog,
@@ -341,7 +346,7 @@ func NewPermissionEngine() *PermissionEngine {
 
 // CheckTool determines if a tool call is allowed, denied, or needs user prompt.
 // Returns (granted bool, denyReason string).
-// If the user must be asked, it blocks on PromptFn with a 5-minute timeout.
+// If the user must be asked, it blocks on PromptFn for up to PromptTimeout.
 //
 // Decision order (P0-1): DryRun → governance ceiling → never-allow →
 // PreToolUse hooks → spec workflow guard (workflow layer) → destructive
@@ -936,6 +941,9 @@ func (pe *PermissionEngine) checkPreToolHooks(tc ToolCallInfo) (bool, string) {
 	}
 }
 
+// defaultPromptTimeout is PermissionEngine.PromptTimeout's default.
+const defaultPromptTimeout = 5 * time.Minute
+
 func (pe *PermissionEngine) promptDecision(ctx context.Context, tc ToolCallInfo) Decision {
 	return pe.promptDecisionWithSummary(ctx, tc, ToolSummary(tc.Name, tc.Args))
 }
@@ -967,8 +975,13 @@ func (pe *PermissionEngine) promptDecisionWithSummary(ctx context.Context, tc To
 			Summary:  summary,
 			Identity: ToolIdentity(tc.Name, tc.Args),
 		},
+		Args:     tc.Args,
 		Response: resp,
 	})
+	var expired <-chan time.Time
+	if pe.PromptTimeout >= 0 {
+		expired = time.After(cmp.Or(pe.PromptTimeout, defaultPromptTimeout))
+	}
 	select {
 	case allowed := <-resp:
 		if pending != nil && pe.ApprovalHook != nil {
@@ -984,7 +997,7 @@ func (pe *PermissionEngine) promptDecisionWithSummary(ctx context.Context, tc To
 		return Decision{Outcome: DecisionAllow, Reason: ReasonUserPrompt}
 	case <-ctx.Done():
 		return Decision{Outcome: DecisionDeny, Reason: ReasonUserPrompt, Message: "Permission prompt cancelled."}
-	case <-time.After(5 * time.Minute):
+	case <-expired:
 		return Decision{Outcome: DecisionDeny, Reason: ReasonUserPrompt, Message: "Permission prompt timed out."}
 	}
 }

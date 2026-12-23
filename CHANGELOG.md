@@ -39,6 +39,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - `"tools": true` in a `custom_providers` entry no longer makes every chat with that provider fail.
 - `reflect -p` starts without the model catalog when the selected provider is one of your `custom_providers`.
 - ACP `session/load` works in the folder the client names. It used to stay in the folder the session was saved with.
+- Questions to the user no longer time out after 60 seconds.
 - Asking the council no longer limits the rest of the session to one turn.
 - Missions no longer count a worker, a validation or a plan that was cut off as finished.
 

@@ -1018,6 +1018,19 @@ func (s *PermissionService) SetPermissionFn(fn func(safety.PermissionRequest)) {
 	s.perm.PromptFn = fn
 }
 
+// SetPromptTimeout sets how long a permission request waits for its answer
+// before it counts as denied; see safety.PermissionEngine.PromptTimeout.
+func (s *PermissionService) SetPromptTimeout(d time.Duration) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.perm != nil {
+		s.perm.PromptTimeout = d
+	}
+}
+
 // PermissionFn returns the configured approval callback for sub-agent
 // construction and legacy integrations.
 func (s *PermissionService) PermissionFn() func(safety.PermissionRequest) {
