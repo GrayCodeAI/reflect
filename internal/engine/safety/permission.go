@@ -669,14 +669,23 @@ func ActionRisk(toolName string, args map[string]interface{}) RiskLevel {
 	return RiskMedium
 }
 
-// FormatPermissionDisplay builds the multi-line body shown in the TUI permission
-// box. toolName and summary are display inputs; summary should remain ToolSummary
-// so remembered rules still match after the user answers.
-func FormatPermissionDisplay(toolName, summary string) string {
+// ActionText returns all that a call is about to do: the command it runs, the
+// file it uses or its whole input. ToolSummary cuts this short, which is no
+// basis for a decision.
+func ActionText(name string, args map[string]interface{}) string {
+	if line, ok := shellLine(ToolCallInfo{Name: name, Args: args}); ok && line != "" {
+		return line
+	}
+	return toolIdentity(name, args)
+}
+
+// FormatPermissionDisplay builds the multi-line body of a permission prompt.
+// action is what ActionText returns for the call, with secrets redacted.
+func FormatPermissionDisplay(toolName, action string) string {
 	policy := ToolPolicyFor(toolName)
-	risk := string(ActionRisk(toolName, map[string]interface{}{"command": summary}))
+	risk := string(ActionRisk(toolName, map[string]interface{}{"command": action}))
 	why := permissionWhyLine(toolName, RiskLevel(risk), policy)
-	displaySummary := sanitizePermissionDisplay(strings.TrimPrefix(summary, toolName+" "))
+	displaySummary := sanitizePermissionDisplay(strings.TrimPrefix(action, toolName+" "))
 	if displaySummary == "" {
 		displaySummary = toolName
 	}
@@ -701,15 +710,21 @@ func sanitizePermissionDisplay(summary string) string {
 			b.WriteRune(r)
 		}
 	}
-	return truncatePermissionDisplay(strings.TrimSpace(b.String()), 240)
+	return shortenPermissionDisplay(strings.TrimSpace(b.String()))
 }
 
-func truncatePermissionDisplay(value string, maxRunes int) string {
+// maxPermissionDisplay is some screens full of text. More than that nobody
+// reads before answering, so the prompt says that there is more.
+const maxPermissionDisplay = 8000
+
+func shortenPermissionDisplay(value string) string {
 	runes := []rune(value)
-	if len(runes) <= maxRunes {
+	hidden := len(runes) - maxPermissionDisplay
+	if hidden <= 0 {
 		return value
 	}
-	return string(runes[:maxRunes-3]) + "..."
+	half := maxPermissionDisplay / 2
+	return fmt.Sprintf("%s [%d CHARACTERS NOT SHOWN] %s", string(runes[:half]), hidden, string(runes[half+hidden:]))
 }
 
 func permissionWhyLine(toolName string, risk RiskLevel, policy ToolPolicy) string {

@@ -23,8 +23,8 @@ var _ safety.AutoClassifier = (*relayAutoClassifier)(nil)
 
 // classifierSystemPrompt is Reflect's own classifier policy (concepts only;
 // competitor auto-mode prompts are unpublished). The payload sent to the
-// model carries the tool name, the bounded summary, and the deterministic
-// label — never full raw arguments.
+// model carries the tool name, the command or file of the call, and the
+// deterministic label.
 const classifierSystemPrompt = `You are Reflect's permission classifier. You decide whether one proposed tool call may run without asking the user.
 
 Respond with exactly one word: approve or deny.

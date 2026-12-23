@@ -189,7 +189,7 @@ func askUserLineCtx(input promptInput, question string, ctx context.Context) (st
 // deliberately keeps the unbounded readLine (a user-invoked CLI
 // confirmation, not a mid-turn prompt).
 func answerPermissionPrompt(sess *engine.Session, input promptInput, req safety.PermissionRequest, ctx context.Context) {
-	answer, err := input.readLineCtx(ctx, formatInteractivePermissionPrompt(req))
+	answer, err := input.readLineCtx(ctx, formatInteractivePermissionPrompt(sess, req))
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "\nAllow %s: %s (denied: %v)\n", req.ToolName, req.Summary, err)
 		resolvePermissionResponse(&req, false)
@@ -227,6 +227,18 @@ func answerPermissionPrompt(sess *engine.Session, input promptInput, req safety.
 	}
 }
 
-func formatInteractivePermissionPrompt(req safety.PermissionRequest) string {
-	return fmt.Sprintf("\nPermission request\n%s\n\n[y] Allow once  [n] Deny\n[s] Allow action for session  [p] Allow action for project\n[d] Block tool for session  [x] Block action for project\nChoice (default deny): ", safety.FormatPermissionDisplay(req.ToolName, req.Summary))
+// permissionPromptBody describes the whole call that req asks about, so that
+// nobody approves something they weren't shown.
+func permissionPromptBody(sess *engine.Session, req safety.PermissionRequest) string {
+	action := req.Summary
+	if sess != nil && len(req.Args) > 0 {
+		if input, _ := sess.Tools().RedactedInput(req.ToolName, req.Args); len(input) > 0 {
+			action = safety.ActionText(req.ToolName, input)
+		}
+	}
+	return safety.FormatPermissionDisplay(req.ToolName, action)
+}
+
+func formatInteractivePermissionPrompt(sess *engine.Session, req safety.PermissionRequest) string {
+	return fmt.Sprintf("\nPermission request\n%s\n\n[y] Allow once  [n] Deny\n[s] Allow action for session  [p] Allow action for project\n[d] Block tool for session  [x] Block action for project\nChoice (default deny): ", permissionPromptBody(sess, req))
 }

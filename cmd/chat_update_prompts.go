@@ -423,7 +423,7 @@ func (m chatModel) activatePermissionRequest(req safety.PermissionRequest) (tea.
 	m.permReqSeq++
 	m.promptGeneration++
 	m.permTimeoutAt = time.Now().Add(interactivePromptTimeout)
-	permBody := safety.FormatPermissionDisplay(req.ToolName, req.Summary)
+	permBody := permissionPromptBody(m.session, req)
 	m.messages = append(m.messages, displayMsg{role: "permission", content: permBody, timeoutAt: m.permTimeoutAt})
 	m.viewDirty = true
 	m.updateViewportContent()

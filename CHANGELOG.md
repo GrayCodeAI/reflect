@@ -41,6 +41,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - Your permission rules hold for every tool that does the same thing. `never_allow: ["Bash(git push*)"]` also stops a push through Git, Jobs, Monitor or a terminal, and a rule for `Write` or `Edit` with a pattern also stops MultiEdit, Patch and the others, through a link and under a tool's second name. These used to get around the rule.
 - In semi-auto mode, Reflect asks before it writes through a link that leads out of the session's folder.
 - The administrator policy (`security_policy.json`) covers all tools, tools of MCP servers included. A policy with an unknown action or scope is refused, and with it every tool call. `"action": "Deny"` used to count as allow.
+- Permission prompts in the terminal show the whole command. They used to end after 120 characters. The optional classifier also sees all of it.
 
 ### Fixed
 

@@ -96,6 +96,24 @@ func TestClassifierAuto_ApproveAllowsAndAudits(t *testing.T) {
 	}
 }
 
+// The classifier used to see the first 120 bytes of a command.
+func TestClassifierAuto_SeesTheWholeCall(t *testing.T) {
+	fake := &fakeAutoClassifier{verdict: VerdictApprove}
+	pe, prompts := newClassifierEngine(t, fake, false)
+	command := "make " + strings.Repeat("a", 300) + " && make upload"
+	decision := pe.CheckToolDecision(context.Background(), ToolCallInfo{Name: "Bash", Args: map[string]interface{}{"command": command}})
+	if decision.Outcome != DecisionAllow || fake.lastReq.Summary != command {
+		t.Errorf("%v; the classifier saw %q", decision, fake.lastReq.Summary)
+	}
+
+	command = "curl https://example.com/" + strings.Repeat("a", maxClassifierAction)
+	decision = pe.CheckToolDecision(context.Background(), ToolCallInfo{Name: "Bash", Args: map[string]interface{}{"command": command}})
+	if decision.Outcome == DecisionAllow || fake.calls.Load() != 1 || prompts.Load() != 1 {
+		t.Errorf("a command too long for the classifier: %v, %d classifier calls, %d prompts; want the user asked",
+			decision, fake.calls.Load(), prompts.Load())
+	}
+}
+
 func TestClassifierAuto_DenyDenies(t *testing.T) {
 	fake := &fakeAutoClassifier{verdict: VerdictDeny, modelID: "fake-model-1"}
 	pe, promptCalls := newClassifierEngine(t, fake, true)

@@ -68,9 +68,13 @@ const (
 	VerdictUnknown ClassifierVerdict = "unknown"
 )
 
-// ClassifierRequest describes one tool call to the seam. Summary is the
-// bounded display summary (never the full raw arguments); ArgsHash is a
-// correlation hash for audit, not sent to the model by the Relay adapter.
+// maxClassifierAction is the longest action the classifier decides about. It
+// can't judge what it doesn't see, so longer ones are handled as without it.
+const maxClassifierAction = 16 << 10
+
+// ClassifierRequest describes one tool call to the seam. Summary is all that
+// the call is about to do, see ActionText; ArgsHash is a correlation hash for
+// audit, not sent to the model by the Relay adapter.
 type ClassifierRequest struct {
 	Tool          string
 	Summary       string
@@ -549,7 +553,8 @@ func (pe *PermissionEngine) classifierDecision(ctx context.Context, tc ToolCallI
 		return Decision{}, false // surface to the user prompt
 	}
 	seam := pe.AutoClassifier
-	if seam == nil {
+	action := ActionText(tc.Name, tc.Args)
+	if seam == nil || len(action) > maxClassifierAction {
 		audit("unavailable", "", 0, ReasonClassifierUnavailable)
 		if unattended {
 			return Decision{
@@ -570,7 +575,7 @@ func (pe *PermissionEngine) classifierDecision(ctx context.Context, tc ToolCallI
 	ch := make(chan result, 1)
 	go func() {
 		resp, err := seam.Classify(cctx, ClassifierRequest{
-			Tool: tc.Name, Summary: summary, Identity: ToolIdentity(tc.Name, tc.Args),
+			Tool: tc.Name, Summary: action, Identity: ToolIdentity(tc.Name, tc.Args),
 			ArgsHash: argsHash, Deterministic: deterministic,
 		})
 		ch <- result{resp: resp, err: err}
