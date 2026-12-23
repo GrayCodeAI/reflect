@@ -613,6 +613,9 @@ func (s *Session) subSession(model, systemPrompt string, registry *tool.Registry
 	}
 	s.mu.RUnlock()
 	sub.SetToolHooks(toolHooks)
+	if s.hookBridge != nil {
+		sub.hookBridge.SetBridgeSet(s.hookBridge.activeSet())
+	}
 	// WireSubagent: propagate journal to sub-session's GoalTracker so
 	// goal.change events on sub-agent forks also record into the spine.
 	if j := s.persist.Journal(); j != nil && sub.goals != nil {
@@ -1514,6 +1517,11 @@ func (s *Session) Journal() *eventlog.Log {
 // SetWorkingDir binds tool execution and project learnings to this session.
 func (s *Session) SetWorkingDir(dir string) {
 	s.tools.SetWorkingDir(dir)
+	// Sub-sessions keep the hooks of their parent: in a worktree the untracked
+	// ones, such as .claude/settings.local.json, would be missing.
+	if s.taskOwner == nil {
+		s.hookBridge.Reload(dir)
+	}
 	p := s.life.Pipeline()
 	p.WorkspaceState = workflow.NewWorkspaceState(dir)
 	if s.evalStateDir == "" {
