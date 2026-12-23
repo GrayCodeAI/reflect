@@ -126,6 +126,9 @@ func (s *Session) spawnSubAgentRequest(ctx context.Context, req agentcontracts.S
 		return res, err
 	}
 	res.Status = agentcontracts.StatusCompleted
+	if outcome.incomplete != nil {
+		res.Error = outcome.incomplete.Error()
+	}
 	if j := s.Persistence().Journal(); j != nil {
 		j.AppendToolWorkflowAgentEnd(string(norm.SubagentType))
 		j.AppendHookInvoked(string(hooks.EventSubagentStop))
@@ -158,6 +161,7 @@ func mapContractsType(t agentcontracts.SubagentType) engagent.SubAgentMode {
 
 type subAgentOutcome struct {
 	output         string
+	incomplete     error // why the run ended before the task was done
 	childSessionID string
 	worktreePath   string
 	worktreeBranch string
@@ -555,6 +559,7 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 
 	var b strings.Builder
 	var streamErr error
+	var incomplete error
 	for ev := range ch {
 		switch ev.Type {
 		case "content":
@@ -563,8 +568,8 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 			streamErr = errors.New(ev.Content)
 		case "done":
 			// The parent model judges the partial output, so tell it.
-			if err := ev.Incomplete(); err != nil {
-				fmt.Fprintf(&b, "\n\n[Sub-agent %s]", err)
+			if incomplete = ev.Incomplete(); incomplete != nil {
+				fmt.Fprintf(&b, "\n\n[Sub-agent %s]", incomplete)
 			}
 		}
 	}
@@ -629,6 +634,7 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 
 	return subAgentOutcome{
 		output:         b.String(),
+		incomplete:     incomplete,
 		childSessionID: childID,
 		worktreePath:   wtPath,
 		worktreeBranch: wtBranch,

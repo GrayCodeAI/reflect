@@ -4,17 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	tea "charm.land/bubbletea/v2"
 
+	agentcontracts "github.com/GrayCodeAI/reflect/internal/contracts/agent"
 	commandfeature "github.com/GrayCodeAI/reflect/internal/features/commands"
 	parallelfeature "github.com/GrayCodeAI/reflect/internal/features/parallel"
-	"github.com/GrayCodeAI/reflect/internal/multiagent/parallel"
 	"github.com/GrayCodeAI/reflect/internal/plugin"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
@@ -305,9 +303,6 @@ func (m *chatModel) handleParallelCommand(parts []string, text string) (tea.Mode
 	workers := request.Workers
 	taskDescs := request.Tasks
 
-	// Get repo root for worktree pool
-	cwd, _ := os.Getwd()
-
 	// Create grid UI
 	grid := NewAgentGrid(taskDescs, m.width, m.height-10)
 	m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("%s Spawning %d parallel agents for %d tasks...", icons.Bolt(), workers, len(taskDescs))})
@@ -327,78 +322,29 @@ func (m *chatModel) handleParallelCommand(parts []string, text string) (tea.Mode
 	go func() {
 		defer cancel() // Ensure cleanup when goroutine exits
 
-		pool := parallel.NewPool(cwd, "main", workers)
-		for _, desc := range taskDescs {
-			pool.AddTask(desc)
-		}
-
-		// Use atomic counter for task index to avoid race condition.
-		var taskIdx int32
-
-		// Update grid as agents run
-		err := pool.Run(ctx, func(ctx context.Context, worktreePath string, task *parallel.Task) (string, error) {
-			idx := int(atomic.AddInt32(&taskIdx, 1) - 1)
-
-			pane := grid.GetPane(fmt.Sprintf("%d", idx+1))
-			if pane != nil {
-				pane.SetState(AgentRunning)
-				pane.Append(fmt.Sprintf("Starting in worktree: %s", worktreePath))
-				m.ref.Send(streamChunkMsg(grid.Render()))
-			}
-
-			// Clone the engine-backed transport so parallel agents cannot bypass
-			// the parent session's resolved gateway policy.
-			agentSession := m.session.SubSession(
-				m.session.Model(),
-				"You are a coding agent working in an isolated git worktree. Complete the assigned task.",
-				m.registry,
-			)
-			agentSession.AddUser(fmt.Sprintf("Working in isolated worktree: %s\nTask: %s", worktreePath, task.Description))
-
-			// Stream the agent's work
-			ch, err := agentSession.Stream(ctx)
-			if err != nil {
-				if pane != nil {
-					pane.SetState(AgentFailed)
-					pane.Append(fmt.Sprintf("Error: %v", err))
-				}
-				return "", err
-			}
-
-			var result strings.Builder
-			for ev := range ch {
+		slots := make(chan struct{}, workers)
+		errs := make([]error, len(taskDescs))
+		var wg sync.WaitGroup
+		for i, desc := range taskDescs {
+			wg.Go(func() {
 				select {
+				case slots <- struct{}{}:
+					defer func() { <-slots }()
 				case <-ctx.Done():
-					return result.String(), ctx.Err()
-				default:
+					errs[i] = ctx.Err()
+					return
 				}
-				switch ev.Type {
-				case "content":
-					result.WriteString(ev.Content)
-					if pane != nil {
-						pane.Append(ev.Content)
-					}
-				case "done":
-					if pane != nil {
-						pane.SetState(AgentDone)
-						pane.Append("Task completed")
-					}
-					return result.String(), nil
-				case "error":
-					if pane != nil {
-						pane.SetState(AgentFailed)
-						pane.Append(fmt.Sprintf("Error: %s", ev.Content))
-					}
-					return result.String(), fmt.Errorf("%s", ev.Content)
+				if err := m.runParallelAgent(ctx, grid, i, desc); err != nil {
+					errs[i] = fmt.Errorf("task %q failed: %w", desc, err)
 				}
-			}
-			return result.String(), nil
-		})
+			})
+		}
+		wg.Wait()
 
 		// Send final grid state
 		m.ref.Send(streamChunkMsg(grid.Render()))
 
-		if err != nil {
+		if err := errors.Join(errs...); err != nil {
 			m.ref.Send(streamErrMsg{err: err})
 		} else {
 			m.ref.Send(streamDoneMsg{})
@@ -406,6 +352,40 @@ func (m *chatModel) handleParallelCommand(parts []string, text string) (tea.Mode
 	}()
 
 	return m, nil
+}
+
+// runParallelAgent works on one task of /parallel. It starts a regular
+// sub-agent, so the agent keeps the session's policy and sandbox and gets a git
+// worktree of its own, which stays for the user to review.
+func (m *chatModel) runParallelAgent(ctx context.Context, grid *AgentGrid, index int, task string) error {
+	pane := grid.GetPane(fmt.Sprintf("%d", index+1))
+	pane.SetState(AgentRunning)
+	m.ref.Send(streamChunkMsg(grid.Render()))
+
+	res, err := m.session.SpawnController().Spawn(ctx, agentcontracts.SpawnRequest{
+		Prompt:       task,
+		Description:  task,
+		SubagentType: string(agentcontracts.TypeGeneralPurpose),
+		Isolation:    string(agentcontracts.IsoWorktree),
+		Model:        m.session.Model(),
+	})
+	if err == nil && res.Error != "" {
+		err = errors.New(res.Error) // the agent stopped early
+	}
+	for line := range strings.Lines(res.Output) {
+		pane.Append(strings.TrimRight(line, "\n"))
+	}
+	if res.WorktreeKept {
+		pane.Append("Branch: " + res.WorktreeBranch)
+		pane.Append("Worktree: " + res.WorktreePath)
+	}
+	if err != nil {
+		pane.SetState(AgentFailed)
+		pane.Append(fmt.Sprintf("Error: %v", err))
+		return err
+	}
+	pane.SetState(AgentDone)
+	return nil
 }
 
 // handleRefactorCommand runs agent-driven refactoring on the codebase.

@@ -220,10 +220,12 @@ func (g *AgentGrid) Render() string {
 				continue
 			}
 			pane := g.panes[idx]
+			pane.mu.Lock() // every agent redraws the whole grid
 			pane.width = paneWidth
 			pane.height = paneHeight
 			pane.viewport.SetWidth(paneWidth - 2)
 			pane.viewport.SetHeight(paneHeight - 3)
+			pane.mu.Unlock()
 			colStrings = append(colStrings, pane.Render())
 		}
 		rowStrings = append(rowStrings, lipgloss.JoinHorizontal(lipgloss.Top, colStrings...))
