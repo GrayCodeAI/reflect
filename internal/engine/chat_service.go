@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -226,6 +227,7 @@ func (c *ChatService) BuildOptions(systemPrompt, activeModel string, maxTokens i
 // those clients this service records the product metric and delegates exactly
 // once; injected legacy clients retain Reflect's compatibility retry/rate layer.
 func (c *ChatService) Stream(ctx context.Context, messages []types.RelayMessage, opts types.ChatOptions) (*types.StreamResult, error) {
+	opts = c.withModel(opts)
 	c.mu.RLock()
 	client := c.client
 	rateLimiter := c.rateLimiter
@@ -309,7 +311,17 @@ func (c *ChatService) Chat(ctx context.Context, messages []types.RelayMessage, o
 	if client == nil {
 		return nil, errors.New("chat service: no client configured")
 	}
-	return chatWithReplay(ctx, client, messages, opts)
+	return chatWithReplay(ctx, client, messages, c.withModel(opts))
+}
+
+// withModel fills in the session's provider and model where opts names none.
+// Left to choose, the client could ask a provider that the user has left.
+func (c *ChatService) withModel(opts types.ChatOptions) types.ChatOptions {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	opts.Provider = cmp.Or(opts.Provider, c.provider)
+	opts.Model = cmp.Or(opts.Model, c.model)
+	return opts
 }
 
 // isContextOverflow reports whether err looks like a "context too long"

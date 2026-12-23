@@ -101,7 +101,7 @@ type Session struct {
 	// llm is the LLM transport service (Phase 1 extraction). All new
 	// code should go through s.llm.* rather than duplicating transport state.
 	// Named lowercase (unexported) to avoid colliding with the public
-	// Session.Chat() method used by Reflector and SelfReview.
+	// Session.Chat() method.
 	llm *ChatService
 	// perms (Phase 2), life (Phase 3), memory (Phase 4), persist
 	// (Phase 5), tools (Phase 6) are the remaining 5 sub-services.
@@ -120,10 +120,6 @@ type Session struct {
 	// dynamic sections (e.g. memories). Nil unless REFLECT_INCREMENTAL_CONTEXT=1.
 	// See incremental.go.
 	incremental *memoryIncremental
-	// learnFn persists structured lessons produced by failure reflection to a
-	// cross-session store (e.g. the chat client's SelfImprover). It is a
-	// callback so the engine stays decoupled from storage; nil disables it.
-	learnFn func(what, why, lesson, category string)
 	// lifecycleHook, when set, is notified of extension lifecycle events
 	// ("prompt", "session_end"). Wired by the host (cmd) from the
 	// in-process extension runtime; nil in tests and sub-sessions.
@@ -163,7 +159,6 @@ type Session struct {
 	//   Autonomy       -> s.PermSvc().RuntimeState().Autonomy
 	//   Plan           -> s.Plan (legacy field; not yet on a sub-service)
 	//   Beliefs        -> s.LifecycleSvc().Beliefs()
-	//   Backtrack      -> s.LifecycleSvc().Backtrack()
 	//   Limits         -> s.LifecycleSvc().Limits()
 	//   ConversationGraph -> s.Persistence().Graph()
 	//   Sleeptime      -> s.MemorySvc().Sleeptime()
@@ -181,7 +176,7 @@ type Session struct {
 	//   Steering       -> s.Persistence().Steering()
 	//   Snapshots      -> legacy field; not yet on Persistence
 	//   Tracer         -> legacy field; oteltrace.NewTracer() for new code
-	// Backtrack and limits are owned by LifecycleService.
+	// Limits are owned by LifecycleService.
 
 	// runPrompt is the request the current run works on. Compaction keeps the
 	// message word for word.
@@ -591,10 +586,7 @@ func (s *Session) subSession(model, systemPrompt string, registry *tool.Registry
 	} else if cwd := s.WorkingDir(); cwd != "" {
 		sub.SetWorkingDir(cwd)
 	}
-	// Propagate the lesson callback so sub-agent failures also persist
-	// cross-session lessons.
 	s.mu.RLock()
-	sub.learnFn = s.learnFn
 	sub.clarificationProvider = s.clarificationProvider
 	sub.clarificationRecorder = s.clarificationRecorder
 	sub.fixedPrompt = s.fixedPrompt
@@ -684,18 +676,6 @@ func (s *Session) PermSvc() *PermissionService { return s.perms }
 // LifecycleSvc returns the extracted LifecycleService (Phase 3).
 func (s *Session) LifecycleSvc() *LifecycleService { return s.life }
 
-// SetLearnFn installs the callback that persists structured lessons produced
-// by failure reflection. Set it to a SelfImprover.Learn-compatible function
-// to close the loop: reflections then survive the session.
-func (s *Session) SetLearnFn(fn func(what, why, lesson, category string)) {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	s.learnFn = fn
-	s.mu.Unlock()
-}
-
 // SetArc attaches the session's durable conversation-arc sidecar.
 func (s *Session) SetArc(a *conversationarc.Arc) {
 	if s == nil {
@@ -715,20 +695,6 @@ func (s *Session) Arc() *conversationarc.Arc {
 	a := s.arc
 	s.mu.RUnlock()
 	return a
-}
-
-// Learn persists a lesson through the configured callback. Safe to call with
-// nil session or no callback installed.
-func (s *Session) Learn(what, why, lesson, category string) {
-	if s == nil {
-		return
-	}
-	s.mu.RLock()
-	fn := s.learnFn
-	s.mu.RUnlock()
-	if fn != nil {
-		fn(what, why, lesson, category)
-	}
 }
 
 // MemorySvc returns the extracted MemoryService (Phase 4).
@@ -1709,7 +1675,7 @@ func (s *Session) RawMessages() []types.RelayMessage {
 	return nil
 }
 
-// Chat implements the LLMClient interface by delegating to the underlying client.
+// Chat asks the session's model without streaming.
 // This allows Session to be passed to components that need LLM access (e.g. Reflector, SelfReview).
 func (s *Session) Chat(ctx context.Context, msgs []types.RelayMessage, opts types.ChatOptions) (*types.RelayResponse, error) {
 	if s.ChatLLM() == nil {

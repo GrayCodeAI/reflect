@@ -219,24 +219,6 @@ func TestExecuteSingleTool_PropagatesPermissionContext(t *testing.T) {
 	}
 }
 
-func TestGenerateDiffSummary_IncludesUnifiedPreview(t *testing.T) {
-	old := "line1\nline2\n"
-	newC := "line1\nline2 changed\nline3\n"
-	got := generateDiffSummary(old, newC, "demo.go")
-	if got == "" {
-		t.Fatal("expected non-empty diff summary")
-	}
-	if !strings.Contains(got, "diff demo.go:") {
-		t.Fatalf("missing stats header: %q", got)
-	}
-	if !strings.Contains(got, "--- a/demo.go") || !strings.Contains(got, "+++ b/demo.go") {
-		t.Fatalf("missing unified diff headers: %q", got)
-	}
-	if !strings.Contains(got, "+line2 changed") && !strings.Contains(got, "+line3") {
-		t.Fatalf("missing added lines in preview: %q", got)
-	}
-}
-
 func TestToolServiceWorkingDirPropagatesContext(t *testing.T) {
 	capture := &contextCaptureTool{}
 	sess := NewSession("test", "test", "system", tool.NewRegistry(capture))

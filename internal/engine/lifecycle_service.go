@@ -24,7 +24,7 @@ import (
 
 // LifecycleService is the Session's view of the self-improvement and
 // observability surface: do-omom-loop detection, snowball detection,
-// beliefs, backtrack, limits, cascade model selection,
+// beliefs, limits, cascade model selection,
 // reflect, sleeptime, agent-distill, skill-distill, file-mention
 // detection, response caching, steering queue, belief recording, agents
 // accumulator, and the few-shot + adaptive-prompt memory. These are
@@ -47,10 +47,6 @@ type LifecycleService struct {
 	snowball *branching.SnowballDetector
 	// beliefs.
 	beliefs *BeliefState
-	// decision recording.
-	backtrack *control.BacktrackEngine
-	// verbal self-reflection on tool failure.
-	reflector *Reflector
 	// few-shot + adaptive prompt.
 	fewShotStore   *scaffold.FewShotStore
 	adaptivePrompt *AdaptivePrompt
@@ -92,7 +88,6 @@ func NewLifecycleService(log *logger.Logger) *LifecycleService {
 		loopDet:        control.NewLoopDetector(10, control.DoomLoopThreshold),
 		snowball:       branching.NewSnowballDetector(0),
 		beliefs:        NewBeliefState(),
-		backtrack:      control.NewBacktrackEngine(),
 		lifecycle:      nil, // constructed in New() with cwd
 		responseCache:  streaming.NewResponseCache(1000, 24*time.Hour),
 		pipeline:       NewIntegrationPipeline(),
@@ -204,15 +199,6 @@ func (s *LifecycleService) Finalize(ctx context.Context, messages []types.RelayM
 	}
 }
 
-// SelectModel picks the optimal model for a turn. Returns the current
-// model unchanged if cascade is nil.
-func (s *LifecycleService) SelectModel(currentModel, lastUserMsg, hint string) string {
-	if s.cascade == nil || !s.cascade.Enabled {
-		return currentModel
-	}
-	return s.cascade.SelectModel(lastUserMsg, currentModel, hint)
-}
-
 // CheckLimits returns false if the agent loop should stop (max turns
 // hit, max tokens hit, doom loop detected, snowball exceeded).
 func (s *LifecycleService) CheckLimits(turnCount int) bool {
@@ -255,7 +241,6 @@ func (s *LifecycleService) SnapshotTurnProgress(tokens int, progress float64) {
 func (s *LifecycleService) SetCascade(c *branching.CascadeRouter)      { s.cascade = c }
 func (s *LifecycleService) SetSmartRouting(c *smartrouting.Config)     { s.smartRouting = c }
 func (s *LifecycleService) SetLifecycle(l *lifecycle.SessionLifecycle) { s.lifecycle = l }
-func (s *LifecycleService) SetReflector(r *Reflector)                  { s.reflector = r }
 func (s *LifecycleService) SetFewShotStore(f *scaffold.FewShotStore)   { s.fewShotStore = f }
 func (s *LifecycleService) SetAdaptivePrompt(a *AdaptivePrompt)        { s.adaptivePrompt = a }
 func (s *LifecycleService) SetActivity(act *memory.ActivityTracker)    { s.activity = act }
@@ -265,9 +250,7 @@ func (s *LifecycleService) SetTestLoop(loop *validation.TestLoop)      { s.testL
 
 // Accessors used by stream.go and the agent loop. nil-safe.
 func (s *LifecycleService) Beliefs() *BeliefState                   { return s.beliefs }
-func (s *LifecycleService) Backtrack() *control.BacktrackEngine     { return s.backtrack }
 func (s *LifecycleService) Limits() *lifecycle.LimitTracker         { return s.limits }
-func (s *LifecycleService) Reflector() *Reflector                   { return s.reflector }
 func (s *LifecycleService) Cascade() *branching.CascadeRouter       { return s.cascade }
 func (s *LifecycleService) SmartRouting() *smartrouting.Config      { return s.smartRouting }
 func (s *LifecycleService) FewShotStore() *scaffold.FewShotStore    { return s.fewShotStore }

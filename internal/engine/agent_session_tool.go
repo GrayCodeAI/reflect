@@ -652,17 +652,18 @@ const planSystemPrefix = "You are a planning sub-agent. Produce an ordered, acti
 	"Do not modify files. Prefer research tools (Read, Grep, Glob, LS) and only use Bash for read-only inspection."
 
 func (s *Session) resolveSubAgentModel(mode engagent.SubAgentMode) string {
-	current := s.ChatLLM().Model()
-	if s.LifecycleSvc().Cascade() == nil {
+	provider, current := s.ChatLLM().Provider(), s.ChatLLM().Model()
+	cascade := s.LifecycleSvc().Cascade()
+	if cascade == nil {
 		return current
 	}
 	switch mode {
 	case engagent.SubAgentExplore:
-		return s.LifecycleSvc().Cascade().SelectModel("summarize", current, s.LifecycleSvc().Cascade().Roles.Explorer)
+		return cascade.SelectModel("summarize", provider, current, cascade.RolesFor(provider, current).Explorer)
 	case engagent.SubAgentPlan:
-		return s.LifecycleSvc().Cascade().SelectModel("planning", current, s.LifecycleSvc().Cascade().Roles.Planner)
+		return cascade.SelectModel("planning", provider, current, cascade.RolesFor(provider, current).Planner)
 	case engagent.SubAgentGeneral:
-		return s.LifecycleSvc().Cascade().SelectModel("implement", current, "")
+		return cascade.SelectModel("implement", provider, current, "")
 	default:
 		return current
 	}

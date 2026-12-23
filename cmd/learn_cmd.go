@@ -24,9 +24,8 @@ var (
 // learnCmd manages the cross-session lesson store.
 var learnCmd = &cobra.Command{
 	Use:   "learn",
-	Short: "Manage lessons learned across sessions",
-	Long: `Reflect persists lessons from failures (and manual entries) so future
-sessions avoid repeating them. Lessons are injected into the system prompt.
+	Short: "Manage lessons for all sessions",
+	Long: `Keep lessons that every session is told, such as a mistake not to repeat.
 
   reflect learn                      List recent lessons
   reflect learn add                  Add a lesson manually

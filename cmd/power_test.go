@@ -3,121 +3,39 @@ package cmd
 import (
 	"strings"
 	"testing"
+
+	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/tool"
 )
 
-func TestPowerPresetRange(t *testing.T) {
-	// Every level 1-10 should return a valid config
-	for level := 1; level <= 10; level++ {
-		config := PowerPreset(level)
-		if config.Level != level {
-			t.Errorf("PowerPreset(%d).Level = %d", level, config.Level)
+func TestPowerKeepsProviderAndMaker(t *testing.T) {
+	for _, c := range []struct{ provider, model, low, high string }{
+		{"openai", "gpt-4o", "gpt-4o-mini", "gpt-4o"},
+		{"anthropic", "claude-sonnet-4-6", "claude-haiku-4-5-20251001", "claude-opus-4-6"},
+		{"openrouter", "anthropic/claude-sonnet-4-6", "anthropic/claude-sonnet-4-6", "anthropic/claude-sonnet-4-6"},
+		{"my_box", "own-model", "own-model", "own-model"},
+	} {
+		sess := engine.NewSession(c.provider, c.model, "", tool.NewRegistry())
+		sess.CostValue().TotalCostUSD = 3
+		for _, step := range []struct {
+			level int
+			model string
+		}{{1, c.low}, {10, c.high}, {2, c.low}} {
+			told, err := applyPower(sess, step.level)
+			if err != nil || sess.Model() != step.model || sess.Provider() != c.provider || !strings.Contains(told, step.model) {
+				t.Errorf("level %d in a session with %s of %s: %s of %s, %q, %v", step.level, c.model, c.provider, sess.Model(), sess.Provider(), told, err)
+			}
+			// What the session has cost before must not end it at once.
+			power, limits := powerLevels[step.level-1], sess.LifecycleSvc().Limits()
+			if limits.MaxBudgetUSD() != 3+power.budgetUSD || limits.MaxTurns() != power.turns {
+				t.Errorf("level %d allows $%.2f and %d steps", step.level, limits.MaxBudgetUSD(), limits.MaxTurns())
+			}
 		}
-		// Without a live catalog, model is empty (fully dynamic)
-		if config.Model == "" {
-			// FIXME: test skipped in TestPowerPresetRange
-			// FIXME: power preset tier models require a live catalog connection
-			t.Skip("no tier models without live catalog (fully dynamic)")
+	}
+	sess := engine.NewSession("openai", "gpt-4o", "", tool.NewRegistry())
+	for _, level := range []int{-1, 0, 11} {
+		if _, err := applyPower(sess, level); err == nil || sess.Model() != "gpt-4o" {
+			t.Errorf("level %d was taken", level)
 		}
-		if config.MaxTokens <= 0 {
-			t.Errorf("PowerPreset(%d).MaxTokens should be positive", level)
-		}
-		if config.ContextWindow <= 0 {
-			t.Errorf("PowerPreset(%d).ContextWindow should be positive", level)
-		}
-		if config.BudgetUSD <= 0 {
-			t.Errorf("PowerPreset(%d).BudgetUSD should be positive", level)
-		}
-	}
-}
-
-func TestPowerPresetClamps(t *testing.T) {
-	// Below 1 should clamp to 1
-	low := PowerPreset(0)
-	if low.Level != 1 {
-		t.Errorf("PowerPreset(0) should clamp to level 1, got %d", low.Level)
-	}
-
-	// Above 10 should clamp to 10
-	high := PowerPreset(15)
-	if high.Level != 10 {
-		t.Errorf("PowerPreset(15) should clamp to level 10, got %d", high.Level)
-	}
-}
-
-func TestPowerPresetScaling(t *testing.T) {
-	// Higher power levels should have >= context, budget, turns
-	prev := PowerPreset(1)
-	for level := 2; level <= 10; level++ {
-		curr := PowerPreset(level)
-		if curr.ContextWindow < prev.ContextWindow {
-			t.Errorf("level %d context (%d) < level %d context (%d)",
-				level, curr.ContextWindow, level-1, prev.ContextWindow)
-		}
-		if curr.BudgetUSD < prev.BudgetUSD {
-			t.Errorf("level %d budget ($%.2f) < level %d budget ($%.2f)",
-				level, curr.BudgetUSD, level-1, prev.BudgetUSD)
-		}
-		if curr.MaxTurns < prev.MaxTurns {
-			t.Errorf("level %d maxTurns (%d) < level %d maxTurns (%d)",
-				level, curr.MaxTurns, level-1, prev.MaxTurns)
-		}
-		prev = curr
-	}
-}
-
-func TestDescribePower(t *testing.T) {
-	desc := DescribePower(5)
-	if !strings.Contains(desc, "Power 5") {
-		t.Errorf("description should mention power level, got %q", desc)
-	}
-	// Without a live catalog, model name is empty
-	// FIXME: test skipped in TestDescribePower
-	if !strings.Contains(desc, "sonnet") {
-		if strings.Contains(desc, "Power 5: ,") {
-			// FIXME: power preset tier models require a live catalog connection
-			t.Skip("no tier models without live catalog (fully dynamic)")
-		}
-		t.Errorf("level 5 description should mention sonnet model, got %q", desc)
-	}
-	if !strings.Contains(desc, "$") {
-		t.Errorf("description should mention budget, got %q", desc)
-	}
-	if !strings.Contains(desc, "context") {
-		t.Errorf("description should mention context, got %q", desc)
-	}
-}
-
-func TestDescribePowerHighLevel(t *testing.T) {
-	desc := DescribePower(10)
-	if !strings.Contains(desc, "Power 10") {
-		t.Errorf("description should mention power level, got %q", desc)
-		// FIXME: test skipped in TestDescribePowerHighLevel
-	}
-	// Without a live catalog, model name is empty
-	if !strings.Contains(desc, "opus") {
-		if strings.Contains(desc, "Power 10: ,") {
-			// FIXME: power preset tier models require a live catalog connection
-			t.Skip("no tier models without live catalog (fully dynamic)")
-		}
-		t.Errorf("level 10 description should mention opus model, got %q", desc)
-	}
-	if !strings.Contains(desc, "thorough") {
-		t.Errorf("level 10 description should mention thorough review, got %q", desc)
-	}
-	// FIXME: test skipped in TestDescribePowerHighLevel
-}
-
-func TestPowerDefaultIsFive(t *testing.T) {
-	config := PowerPreset(5)
-	// Without a live catalog, model is empty (fully dynamic)
-	if config.Model == "" {
-		// FIXME: power preset tier models require a live catalog connection
-		t.Skip("no tier models without live catalog (fully dynamic)")
-	}
-	if config.ReviewDepth != "quick" {
-		t.Errorf("level 5 review depth should be 'quick', got %q", config.ReviewDepth)
-	}
-	if config.AutoApply {
-		t.Error("level 5 should not auto-apply")
 	}
 }

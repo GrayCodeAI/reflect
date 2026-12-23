@@ -586,9 +586,6 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 
 		// Model cascade: select optimal model for this request
 		activeModel := strings.TrimSpace(s.ChatLLM().Model())
-		if activeModel == "" {
-			activeModel = strings.TrimSpace(s.ChatLLM().Model())
-		}
 		userMsg := ""
 		for i := len(s.Persistence().RawMessages()) - 1; i >= 0; i-- {
 			if s.Persistence().RawMessages()[i].Role == "user" {
@@ -597,7 +594,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			}
 		}
 		if s.LifecycleSvc().Cascade() != nil && s.LifecycleSvc().Cascade().Enabled {
-			activeModel = s.LifecycleSvc().Cascade().SelectModel(userMsg, activeModel, "")
+			activeModel = s.LifecycleSvc().Cascade().SelectModel(userMsg, s.ChatLLM().Provider(), activeModel, "")
 		}
 		// Smart routing: cheap simple model for trivial turns, strong otherwise.
 		if sr := s.LifecycleSvc().SmartRouting(); sr != nil && sr.Enabled {
@@ -1212,15 +1209,6 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			}
 		}
 		toolTurns++
-
-		// Backtrack: record decision point when tool calls are pending
-		if s.LifecycleSvc().Backtrack() != nil && len(toolCalls) > 0 {
-			var toolNames []string
-			for _, tc := range toolCalls {
-				toolNames = append(toolNames, tc.Name)
-			}
-			s.LifecycleSvc().Backtrack().RecordDecision(turnCount, strings.Join(toolNames, ", "), nil, s.Persistence().RawMessages())
-		}
 
 		// Emit command.run events for Bash tool calls before execution (DSH
 		// command.run seam), then command.done after results return.

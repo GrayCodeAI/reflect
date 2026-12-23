@@ -4,12 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"slices"
 	"strings"
 
-	"github.com/GrayCodeAI/reflect/internal/engine/diff"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
 
@@ -243,167 +241,7 @@ func (s *Session) executeSingleToolWithTool(ctx context.Context, tc types.ToolCa
 		ch <- StreamEvent{Type: "tool_result", ToolName: tc.Name, ToolID: tc.ID, Content: msg, ToolState: ToolStateFailed}
 		return toolExecResult{tc: tc, output: msg, isErr: true, err: fmt.Errorf("%s", msg)}
 	}
-	canonicalPre := canonicalToolName(tc.Name)
-	var preEditContent, preEditPath string
-	// Always snapshot pre-edit content for mutation tools so users (and the
-	// model) get a reviewable unified diff after the write — not only when
-	// LLM self-review is enabled.
-	if canonicalPre == "Write" || canonicalPre == "Edit" || canonicalPre == "MultiEdit" || canonicalPre == "StructuredEdit" {
-		if p, ok := pathArgument(tc.Arguments); ok && p != "" {
-			preEditPath = p
-			if data, readErr := readFileContent(p); readErr == nil {
-				preEditContent = data
-			}
-		}
-	}
 	core := s.Tools().ExecuteOne(ctx, tc, override, ch, turnCount, intentText)
-	output, execErr, isErr := core.output, core.err, core.isErr
-	if isErr {
-		s.Logger().Warn("tool execution error", map[string]interface{}{"tool": tc.Name, "error": execErr.Error()})
-		if strings.TrimSpace(output) == "" {
-			output = fmt.Sprintf("Error: %s", execErr.Error())
-		}
-		if s.LifecycleSvc().Backtrack() != nil {
-			s.LifecycleSvc().Backtrack().MarkOutcome(turnCount, "failure")
-		}
-		if s.LifecycleSvc().Reflector() != nil && shouldReflect(tc.Name, execErr) {
-			reflection, refErr := s.LifecycleSvc().Reflector().Reflect(ctx, intentText, s.Persistence().RawMessages(), output)
-			if refErr == nil && reflection != nil {
-				output += fmt.Sprintf("\n\n## Self-Reflection\n**What failed:** %s\n**Why:** %s\n**What to do differently:** %s\nTry a different approach based on this analysis.", reflection.WhatFailed, reflection.WhyFailed, reflection.WhatToDo)
-				// Persist the lesson across sessions so future runs avoid
-				// the same mistake. Learn is nil-safe when no callback is
-				// installed (e.g. headless or background sessions).
-				s.Learn(reflection.WhatFailed, reflection.WhyFailed, reflection.WhatToDo, "tool_failure")
-			}
-		}
-	} else {
-		s.Logger().Info("tool executed", map[string]interface{}{"tool": tc.Name, "output": len(output)})
-		if preEditPath != "" {
-			newContent, readErr := readFileContent(preEditPath)
-			if readErr == nil && newContent != preEditContent {
-				// Optional LLM self-review when a chat client is available.
-				if s.ChatLLM() != nil && shouldSelfReview(tc.Name) {
-					reviewResult, reviewErr := ReviewBeforeWrite(ctx, s.ChatLLM().Client(), s.ChatLLM().Model(), intentText, preEditPath, preEditContent, newContent)
-					if reviewErr == nil && reviewResult != nil && !reviewResult.Approved {
-						var revertErr error
-						if preEditContent == "" {
-							revertErr = os.Remove(preEditPath)
-						} else {
-							revertErr = os.WriteFile(preEditPath, []byte(preEditContent), 0o600)
-						}
-						if revertErr != nil {
-							s.Logger().Error("self-review revert failed; rejecting diff loudly", map[string]interface{}{"path": preEditPath, "error": revertErr.Error()})
-							output = fmt.Sprintf("Self-review rejected the change AND the revert failed: %s. Original review issues: %s. Manual intervention required.", revertErr.Error(), strings.Join(reviewResult.Issues, "; "))
-						} else {
-							issueStr := "Self-review found issues: " + strings.Join(reviewResult.Issues, "; ")
-							if len(reviewResult.Suggestions) > 0 {
-								issueStr += ". Suggestions: " + strings.Join(reviewResult.Suggestions, "; ")
-							}
-							output = issueStr + ". Please fix these issues and try again."
-						}
-						isErr = true
-					}
-				}
-				// Diff-first UX: always surface a compact unified diff after
-				// successful mutations so the TUI and model can review changes.
-				if !isErr {
-					if diffSummary := generateDiffSummary(preEditContent, newContent, preEditPath); diffSummary != "" {
-						output += "\n" + diffSummary
-					}
-				}
-			}
-		}
-	}
-	// Preserve execution state and reason through post-processing so the TUI
-	// can distinguish completion, failure, timeout, and cancellation.
-	core.output, core.isErr, core.err = output, isErr, execErr
-	if isErr && core.state == ToolStateCompleted {
-		core.state, core.reason = ToolStateFailed, ToolReasonExecutionError
-	}
 	processed := s.Tools().PostProcess(ctx, core, turnCount, intentText, s.ContextWindowSize())
 	return s.Tools().CompleteResult(ctx, processed, ch)
-}
-
-// shouldReflect determines if the Reflector should analyze a tool failure.
-// Only reflect on meaningful failures, not trivial ones.
-func shouldReflect(toolName string, err error) bool {
-	if err == nil {
-		return false
-	}
-	errStr := err.Error()
-	// Skip reflection for permission denials, timeouts, and cancellations
-	if strings.Contains(errStr, "permission denied") || strings.Contains(errStr, "denied") {
-		return false
-	}
-	if strings.Contains(errStr, "context canceled") || strings.Contains(errStr, "deadline exceeded") {
-		return false
-	}
-	// Reflect on code-related tools
-	reflectionTools := map[string]bool{
-		"Write": true, "Edit": true, "MultiEdit": true, "StructuredEdit": true,
-		"Bash": true, "PowerShell": true,
-	}
-	return reflectionTools[toolName]
-}
-
-// shouldSelfReview determines if a tool result should go through LLM self-review.
-func shouldSelfReview(toolName string) bool {
-	selfReviewTools := map[string]bool{
-		"Write": true, "Edit": true, "MultiEdit": true, "StructuredEdit": true,
-	}
-	return selfReviewTools[toolName]
-}
-
-// maxDiffPreviewLines caps unified-diff lines appended to tool results so large
-// rewrites do not blow the context window. Stats still report full +/− counts.
-const maxDiffPreviewLines = 80
-
-// generateDiffSummary creates a reviewable change summary for the TUI and model.
-// It returns line-level stats plus a truncated unified diff preview.
-func generateDiffSummary(oldContent, newContent, filePath string) string {
-	hunks := diff.ComputeDiff(oldContent, newContent)
-	change := diff.FileChange{Path: filePath, Hunks: hunks}
-	added, removed := 0, 0
-	for _, h := range hunks {
-		for _, line := range h.Lines {
-			switch line.Type {
-			case "add":
-				added++
-			case "remove":
-				removed++
-			}
-		}
-	}
-	if added == 0 && removed == 0 {
-		return ""
-	}
-	parts := []string{}
-	if added > 0 {
-		parts = append(parts, fmt.Sprintf("+%d", added))
-	}
-	if removed > 0 {
-		parts = append(parts, fmt.Sprintf("-%d", removed))
-	}
-	header := fmt.Sprintf("diff %s: %s lines", filePath, strings.Join(parts, " "))
-	unified := strings.TrimRight(diff.RenderUnified(&change), "\n")
-	if unified == "" {
-		return header
-	}
-	preview := truncateDiffPreview(unified, maxDiffPreviewLines)
-	return header + "\n" + preview
-}
-
-// truncateDiffPreview keeps the first maxLines of a unified diff and notes when
-// the remainder was dropped.
-func truncateDiffPreview(unified string, maxLines int) string {
-	if maxLines <= 0 {
-		return unified
-	}
-	lines := strings.Split(unified, "\n")
-	if len(lines) <= maxLines {
-		return unified
-	}
-	kept := strings.Join(lines[:maxLines], "\n")
-	omitted := len(lines) - maxLines
-	return kept + fmt.Sprintf("\n… (%d more lines truncated)", omitted)
 }

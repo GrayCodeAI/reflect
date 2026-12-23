@@ -228,14 +228,6 @@ func CachedModelCountForProvider(provider string) int {
 	return len(models)
 }
 
-func CheapestModelForProvider(provider, fallback string) string {
-	engine, err := newRelayEngine()
-	if err != nil {
-		return fallback
-	}
-	return engine.PreferredModel(context.Background(), provider, gw.ModelClassEconomical, fallback)
-}
-
 func ProviderOfModel(modelName string) string {
 	engine, err := newRelayEngine()
 	if err != nil {

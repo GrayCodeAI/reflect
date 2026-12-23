@@ -155,9 +155,7 @@ func (si *SelfImprover) save() error {
 }
 
 // LearnPrompt generates a prompt that asks a model to extract a lesson from a
-// failed interaction. It is the canonical instruction block used by the
-// engine's Reflector (via buildReflectionPrompt) and surfaced by the
-// `reflect learn` CLI. The response format matches parseReflectionEntry.
+// failed interaction. `reflect learn prompt` prints it.
 func LearnPrompt(context string) string {
 	prompt := "A task just failed or produced a suboptimal result. Extract a lesson.\n\n"
 	if context != "" {

@@ -731,50 +731,6 @@ func renderDiffSummary(diffLine string, width int) string {
 	return fileStyle.Render(filePart) + ": " + styled
 }
 
-// renderReflectionBox renders a self-reflection in a distinct styled box.
-func renderReflectionBox(reflection string, width int) string {
-	boxW := width - 2
-	if boxW < 40 {
-		boxW = 40
-	}
-
-	titleStyle := lipgloss.NewStyle().Foreground(reflectColor).Bold(true)
-	labelStyle := lipgloss.NewStyle().Foreground(infoSky).Bold(true)
-	contentStyle := lipgloss.NewStyle().Foreground(textPrimary)
-
-	var b strings.Builder
-	lines := strings.Split(reflection, "\n")
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		if strings.HasPrefix(line, "## ") {
-			b.WriteString(titleStyle.Render(line) + "\n")
-		} else if strings.HasPrefix(line, "**") && strings.Contains(line, ":**") {
-			// "**What failed:** ..." format
-			colonIdx := strings.Index(line, ":**")
-			if colonIdx >= 0 {
-				label := line[:colonIdx+3]
-				rest := line[colonIdx+3:]
-				b.WriteString(labelStyle.Render(label) + contentStyle.Render(rest) + "\n")
-			} else {
-				b.WriteString(contentStyle.Render(line) + "\n")
-			}
-		} else {
-			b.WriteString(contentStyle.Render(line) + "\n")
-		}
-	}
-
-	border := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(reflectColor).
-		Width(boxW).
-		Padding(0, 1)
-
-	return border.Render(strings.TrimRight(b.String(), "\n"))
-}
-
 // renderWaitingSpinnerLine is the live status strip while the model works.
 func (m chatModel) renderWaitingSpinnerLine() string {
 	sep := ansiDim + " " + icons.CircleOutline() + " " + ansiReset

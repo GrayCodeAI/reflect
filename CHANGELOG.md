@@ -55,8 +55,11 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ### Fixed
 
+- **After you change the model, all messages go to it.** Many went to the first model and its provider, even if you had changed from a cloud provider to a server of your own.
 - **The model that you name is used**, with the provider that has it. `--model` of `reflect exec`, `mission` and `review run`, and the `model` of an agent or a recipe, had no effect once a provider was set up.
 - With Claude, an answer is one request in `turns_taken`, `reflect usage` and `reflect stats`. It counted as two. Token limits count the whole answer; they left out Claude's input.
+- A failed `/test`, `/lint` or `/run` no longer sends the conversation to a model.
+- `/power` and `/fast` stay with the maker of the model that you use, also at a reseller, and `/power` says what it has set. It always took a Claude model and named settings that it never made.
 - **A command that you approved runs.** Reflect asked about commands with `$(…)`, `eval`, `sudo` or a pipe into a shell and refused them anyway. Your approval now counts for exactly this command. Without one such commands are still refused, and the model is told what to do instead.
 - Ordinary commands are no longer taken for dangerous ones: `pnpm exec jest`, `docker compose exec`, `find … -exec gofmt`, `… | sha256sum`, `env CI=1 npm test`, `python3 -m venv env`, `go test -run TestTruncate`, `cat .env.example`, `grep "rm -rf"`, or a commit message with "retrieval speed".
 - `reflect snapshot diff` and `/snapshot diff` compare a snapshot with your files as they are now, new and deleted files included. They compared it with the latest snapshot and said "No changes" right after an edit.

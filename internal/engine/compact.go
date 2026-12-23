@@ -5,15 +5,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/compact"
 	"github.com/GrayCodeAI/reflect/internal/engine/token"
+	"github.com/GrayCodeAI/reflect/internal/provider/gateway"
 	"github.com/GrayCodeAI/reflect/internal/types"
-
-	modelPkg "github.com/GrayCodeAI/reflect/internal/provider/routing"
 )
 
 // ShouldAutoCompact returns true if the conversation is approaching context limits.
@@ -239,31 +237,8 @@ func truncateRunes(s string, max int) string {
 	return string(runes[:max]) + "..."
 }
 
-// compactModel returns the cheapest available model for the current provider.
-// Queries relay's catalog at runtime — no hardcoded model names.
-// Summarization doesn't need frontier reasoning, so the cheapest model suffices.
+// compactModel is the model that writes summaries: an economical one of the
+// same provider and maker as the session's.
 func (s *Session) compactModel() string {
-	provider := strings.ToLower(s.ChatLLM().Provider())
-	models := slices.DeleteFunc(modelPkg.ByProvider(provider), func(m modelPkg.ModelInfo) bool { return !m.PriceKnown })
-	if len(models) == 0 {
-		return s.ChatLLM().Model()
-	}
-
-	// Find the cheapest model by input price. Free/local models (price 0) are
-	// preferred for summarization, so they must not be skipped.
-	cheapest := models[0]
-	for _, m := range models[1:] {
-		if m.InputPrice < cheapest.InputPrice {
-			cheapest = m
-		}
-	}
-
-	// Only use a cheaper model if it actually costs less than the session model
-	if info, ok := modelPkg.Find(s.ChatLLM().Model()); ok {
-		if cheapest.InputPrice >= info.InputPrice {
-			return s.ChatLLM().Model()
-		}
-	}
-
-	return cheapest.Name
+	return gateway.EconomicalModel(context.Background(), s.ChatLLM().Provider(), s.ChatLLM().Model())
 }

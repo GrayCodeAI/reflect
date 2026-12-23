@@ -568,8 +568,8 @@ func configureSessionStartup(sess *engine.Session, settings reflectconfig.Settin
 		sess.AppendSystemContext("\n\n## Teaching Mode\n" + engine.TeachPromptAugment(teachDepth))
 	}
 
-	// Model cascade router: automatically routes tasks to optimal model tier
-	roles := reflectmodel.DefaultRoles(sess.Model())
+	// Model cascade router: the user's models for kinds of work
+	var roles reflectmodel.ModelRoles
 	if settings.ModelRoles != nil {
 		roles = *settings.ModelRoles
 	}
@@ -602,9 +602,6 @@ func configureSessionStartup(sess *engine.Session, settings reflectconfig.Settin
 		}
 	}
 	sess.LifecycleSvc().SetLifecycle(lc)
-
-	// Reflector: verbal self-reflection on tool failures (Reflexion-style)
-	sess.LifecycleSvc().SetReflector(engine.NewReflector(sess, sess.Model()))
 
 	// Few-shot learning: collect successful patterns from sessions
 	sess.LifecycleSvc().SetFewShotStore(scaffold.NewFewShotStore())

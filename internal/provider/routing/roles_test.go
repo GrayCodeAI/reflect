@@ -3,40 +3,21 @@ package routing
 import "testing"
 
 func TestDefaultRoles(t *testing.T) {
-	roles := DefaultRoles("claude-sonnet-4-20250514")
-
-	if roles.Planner != "claude-sonnet-4-20250514" {
-		t.Errorf("Planner = %q, want primary model", roles.Planner)
-	}
-	if roles.Coder != "claude-sonnet-4-20250514" {
-		t.Errorf("Coder = %q, want primary model", roles.Coder)
-	}
-	if roles.Reviewer != "claude-sonnet-4-20250514" {
-		t.Errorf("Reviewer = %q, want primary model", roles.Reviewer)
-	}
-	// Commit should be a cheap model (not the primary expensive one).
-	if roles.Commit == "" {
-		t.Error("Commit should not be empty")
-	}
-	if roles.Commit == roles.Coder {
-		// Only acceptable if no cheap model was found in catalog
-		t.Log("Commit fell back to primary model (no cheap model in catalog)")
-	}
-}
-
-func TestDefaultRolesWithUnknownPrimary(t *testing.T) {
-	// Even with an unknown primary, Planner/Coder/Reviewer should use it.
-	roles := DefaultRoles("my-custom-model")
-
-	if roles.Planner != "my-custom-model" {
-		t.Errorf("Planner = %q, want my-custom-model", roles.Planner)
-	}
-	if roles.Coder != "my-custom-model" {
-		t.Errorf("Coder = %q, want my-custom-model", roles.Coder)
-	}
-	// Commit picks a cheap model from catalog, or falls back to primary.
-	if roles.Commit == "" {
-		t.Error("Commit should not be empty")
+	for _, c := range []struct{ provider, model, small string }{
+		{"anthropic", "claude-opus-4-6", "claude-haiku-4-5-20251001"},
+		{"anthropic", "claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001"},
+		// A provider that resells models: never one of another maker.
+		{"openrouter", "openai/gpt-4o", "openai/gpt-4o-mini"},
+		{"openrouter", "anthropic/claude-sonnet-4-6", "anthropic/claude-sonnet-4-6"},
+		// Nothing is known about these.
+		{"canopywave", "zai/glm-4.6", "zai/glm-4.6"},
+		{"my_box", "my-custom-model", "my-custom-model"},
+		{"", "", ""},
+	} {
+		want := ModelRoles{Planner: c.model, Explorer: c.small, Coder: c.model, Reviewer: c.model, Commit: c.small}
+		if got := DefaultRoles(c.provider, c.model); got != want {
+			t.Errorf("%s of %s: %+v, want %+v", c.model, c.provider, got, want)
+		}
 	}
 }
 

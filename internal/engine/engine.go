@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"os"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/compact"
 	"github.com/GrayCodeAI/reflect/internal/types"
@@ -119,15 +118,4 @@ func lastPrompt(raw []types.RelayMessage) string {
 		}
 	}
 	return ""
-}
-
-// readFileContent reads a file from disk and returns its content as a string.
-// Used by the self-review snapshot in stream_tool_exec.go to capture
-// pre-edit file state.
-func readFileContent(path string) (string, error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- path provided by caller via tool/task parameters, inherent to this dev CLI's file operations
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
 }

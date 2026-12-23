@@ -41,14 +41,14 @@ func TestSession_NewSessionWithClient_WiresAllSubServices(t *testing.T) {
 		t.Error("PermSvc().Memory() should be initialized")
 	}
 
-	// LifecycleService owns limits, beliefs, backtrack, response cache, pipeline.
+	// LifecycleService owns limits, beliefs, response cache, pipeline.
 	if s.LifecycleSvc() == nil {
 		t.Fatal("LifecycleSvc() should not be nil after NewSessionWithClient")
 	}
 	if s.LifecycleSvc().Limits() == nil {
 		t.Error("LifecycleSvc().Limits() should not be nil")
 	}
-	if s.LifecycleSvc().Beliefs() == nil || s.LifecycleSvc().Backtrack() == nil || s.LifecycleSvc().ResponseCache() == nil || s.LifecycleSvc().Pipeline() == nil {
+	if s.LifecycleSvc().Beliefs() == nil || s.LifecycleSvc().ResponseCache() == nil || s.LifecycleSvc().Pipeline() == nil {
 		t.Error("LifecycleService collaborators should be initialized")
 	}
 

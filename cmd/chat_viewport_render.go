@@ -104,22 +104,6 @@ func renderDisplayMessage(msg displayMsg, i int, messages []displayMsg, viewWidt
 				diffStyled := renderDiffSummary(diffPart, viewWidth-6)
 				inner.WriteString("    " + diffStyled)
 			}
-		} else if strings.Contains(msg.content, "Self-review found issues") {
-			inner.WriteString(errorStyle.Render("    " + icons.CloseThick() + " " + msg.content))
-		} else if strings.Contains(msg.content, "## Self-Reflection") {
-			parts := strings.SplitN(msg.content, "## Self-Reflection", 2)
-			mainContent := parts[0]
-			reflectionPart := ""
-			if len(parts) > 1 {
-				reflectionPart = "## Self-Reflection" + parts[1]
-			}
-			toolWrapped := wrapText(mainContent, viewWidth-6, 0)
-			inner.WriteString(toolDimStyle.Render("    " + strings.ReplaceAll(toolWrapped, "\n", "\n    ")))
-			if reflectionPart != "" {
-				inner.WriteString("\n")
-				reflStyled := renderReflectionBox(reflectionPart, viewWidth-6)
-				inner.WriteString("    " + reflStyled)
-			}
 		} else {
 			display := formatToolResultDisplay(msg.content)
 			toolWrapped := wrapText(display, viewWidth-6, 0)

@@ -51,19 +51,3 @@ func TestSelfImproverNilSafe(t *testing.T) {
 		t.Fatalf("expected nil lessons for nil improver")
 	}
 }
-
-func TestSessionLearnCallback(t *testing.T) {
-	si := &SelfImprover{Path: filepath.Join(t.TempDir(), "self-improve.json")}
-	s := &Session{}
-	s.SetLearnFn(si.Learn)
-	s.Learn("bash failed", "bad path", "quote paths", "tool_failure")
-
-	if len(si.Entries) != 1 || si.Entries[0].Category != "tool_failure" {
-		t.Fatalf("expected 1 persisted lesson, got %+v", si.Entries)
-	}
-}
-
-func TestSessionLearnNilSafe(t *testing.T) {
-	s := &Session{}
-	s.Learn("x", "y", "z", "code") // no callback, must not panic
-}

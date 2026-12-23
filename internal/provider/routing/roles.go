@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"cmp"
 	"context"
 	"strings"
 
@@ -26,16 +27,20 @@ type ModelRoles struct {
 	Commit   string `json:"commit,omitempty"`
 }
 
-// DefaultRoles keeps Reflect's workflow policy while asking Relay for the
-// economical same-provider model used for commit/summarization work.
-func DefaultRoles(primaryModel string) ModelRoles {
-	primaryModel = strings.TrimSpace(primaryModel)
-	ctx := context.Background()
-	commit := primaryModel
-	if provider := gateway.ProviderForModel(ctx, primaryModel); provider != "" {
-		commit = gateway.PreferredModel(ctx, provider, gateway.ModelClassEconomical, primaryModel)
+// DefaultRoles are the models of a session that uses model at provider: model
+// itself, and an economical one for exploring and summaries.
+func DefaultRoles(provider, model string) ModelRoles {
+	model = strings.TrimSpace(model)
+	small := gateway.EconomicalModel(context.Background(), provider, model)
+	return ModelRoles{Planner: model, Explorer: small, Coder: model, Reviewer: model, Commit: small}
+}
+
+// Or returns r with the models of other where r names none.
+func (r ModelRoles) Or(other ModelRoles) ModelRoles {
+	return ModelRoles{
+		Planner: cmp.Or(r.Planner, other.Planner), Explorer: cmp.Or(r.Explorer, other.Explorer), Coder: cmp.Or(r.Coder, other.Coder),
+		Reviewer: cmp.Or(r.Reviewer, other.Reviewer), Commit: cmp.Or(r.Commit, other.Commit),
 	}
-	return ModelRoles{Planner: primaryModel, Explorer: commit, Coder: primaryModel, Reviewer: primaryModel, Commit: commit}
 }
 
 func (r ModelRoles) ModelForRole(role Role) string {

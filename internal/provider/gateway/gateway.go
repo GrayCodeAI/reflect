@@ -7,9 +7,12 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 
 	relayengine "github.com/GrayCodeAI/relay/engine"
@@ -289,6 +292,56 @@ func ModelsByProvider(ctx context.Context, provider string) ([]ModelInfo, error)
 		out = append(out, fromEngineModel(model))
 	}
 	return out, nil
+}
+
+// SiblingModels returns the models that provider has from the maker of model and
+// that can use tools if model can, cheapest first. A switch among them takes
+// the conversation to nobody whom the user hasn't chosen. The list is empty
+// when the price of model is unknown.
+func SiblingModels(ctx context.Context, provider, model string) []ModelInfo {
+	g := defaultGateway(ctx)
+	if g == nil {
+		return nil
+	}
+	models, _ := g.ListModels(ctx, provider, false)
+	chosen := slices.IndexFunc(models, func(m relayengine.Model) bool { return m.ID == model || m.CanonicalID == model })
+	if chosen < 0 || !models[chosen].PriceKnown {
+		return nil
+	}
+	usesTools := func(m relayengine.Model) bool { return slices.Contains(m.Capabilities, "tools") }
+	var siblings []ModelInfo
+	for i, m := range models {
+		if i == chosen || m.PriceKnown && maker(m) == maker(models[chosen]) && (usesTools(m) || !usesTools(models[chosen])) {
+			siblings = append(siblings, fromEngineModel(m))
+		}
+	}
+	slices.SortStableFunc(siblings, func(a, b ModelInfo) int { return cmp.Compare(a.InputPrice, b.InputPrice) })
+	return siblings
+}
+
+// maker tells who made a model. Providers that resell models put it before the
+// model's name.
+func maker(m relayengine.Model) string {
+	prefix, _, _ := strings.Cut(m.ID, "/")
+	if prefix == m.ID {
+		prefix = ""
+	}
+	return m.ProviderID + "/" + prefix
+}
+
+// EconomicalModel returns the model for small work in a session that uses model
+// at provider: its cheapest sibling, or model itself if none costs less.
+func EconomicalModel(ctx context.Context, provider, model string) string {
+	siblings := SiblingModels(ctx, provider, model)
+	for _, m := range siblings {
+		if m.Name == model && m.InputPrice <= siblings[0].InputPrice {
+			return model
+		}
+	}
+	if len(siblings) == 0 {
+		return model
+	}
+	return siblings[0].Name
 }
 
 // RecommendedModel returns the catalog default for a provider, flagged as

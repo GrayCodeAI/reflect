@@ -15,6 +15,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
 	analytics "github.com/GrayCodeAI/reflect/internal/observability"
 	"github.com/GrayCodeAI/reflect/internal/plugin"
+	"github.com/GrayCodeAI/reflect/internal/provider/gateway"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/taskruntime"
 	"github.com/GrayCodeAI/reflect/internal/theme"
@@ -131,21 +132,13 @@ func init() {
 	// /fast — toggle fast mode
 	subcommandRegistry.Register(&delegatingCommand{
 		name:        "fast",
-		description: "toggle fast mode (cheapest model for this provider)",
+		description: "switch to the cheapest model of the same maker, or back",
 		usage:       "",
 		handler: func(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
 			if m.fastMode.model == "" || m.fastMode.model != m.session.Model() {
-				providerName := strings.TrimSpace(m.session.Provider())
-				fastModel := reflectconfig.CheapestModelForProvider(providerName, m.session.Model())
-				if strings.TrimSpace(fastModel) == "" {
-					fastModel = reflectconfig.DefaultModelForProvider(providerName)
-				}
-				if strings.TrimSpace(fastModel) == "" {
-					m.messages = append(m.messages, displayMsg{role: "error", content: "Fast mode: no catalog model resolved for this provider"})
-					return m, nil
-				}
+				fastModel := gateway.EconomicalModel(context.Background(), m.session.Provider(), m.session.Model())
 				if fastModel == m.session.Model() {
-					m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("%s is the cheapest model of this provider already.", fastModel)})
+					m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("No model of the same maker with a known price costs less than %s here.", fastModel)})
 					return m, nil
 				}
 				m.fastMode.model, m.fastMode.before = fastModel, m.session.Model()
@@ -774,23 +767,23 @@ func init() {
 		},
 	})
 
-	// /power <1-10> — set reasoning power level
+	// /power <1-10> — model, step limit and budget in one number
 	subcommandRegistry.Register(&delegatingCommand{
 		name:        "power",
-		description: "set reasoning power level (1-10)",
+		description: "choose a cheaper or stronger model of the same maker, with a step limit and a budget",
 		usage:       "/power <1-10>",
 		handler: func(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
 			if len(args) < 1 {
-				m.messages = append(m.messages, displayMsg{role: "system", content: "Usage: /power <1-10>\n" + DescribePower(5)})
+				m.messages = append(m.messages, displayMsg{role: "system", content: "Usage: /power <1-10>\n1 is quick and cheap, 10 takes the strongest model."})
 				return m, nil
 			}
-			level, err := strconv.Atoi(args[0])
-			if err != nil || level < 1 || level > 10 {
-				m.messages = append(m.messages, displayMsg{role: "error", content: "Power level must be 1-10."})
+			level, _ := strconv.Atoi(args[0]) // 0 is no level
+			told, err := applyPower(m.session, level)
+			if err != nil {
+				m.messages = append(m.messages, displayMsg{role: "error", content: "Nothing was changed: " + err.Error()})
 				return m, nil
 			}
-			ApplyPowerLevel(m.session, level)
-			m.messages = append(m.messages, displayMsg{role: "system", content: DescribePower(level)})
+			m.messages = append(m.messages, displayMsg{role: "system", content: told})
 			return m, nil
 		},
 	})
