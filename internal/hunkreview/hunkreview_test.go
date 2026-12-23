@@ -356,3 +356,29 @@ func TestRejectHunkRestoresLinesThatLookLikeHeaders(t *testing.T) {
 		t.Fatalf("after the undo (%v):\n%s\nwant:\n%s", err, got, before)
 	}
 }
+
+func TestRestoreBaselineKeepsTheFileMode(t *testing.T) {
+	root := newRepo(t)
+	f := filepath.Join(root, "run.sh")
+	writeFile(t, f, "#!/bin/sh\necho one\n")
+	if err := os.Chmod(f, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, root, "add", ".")
+	gitRun(t, root, "commit", "-m", "initial")
+
+	tr := newTracker(t, root)
+	ctx := context.Background()
+	if err := tr.BeginTurn(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tr.BeforeMutate(f)
+	writeFile(t, f, "#!/bin/sh\necho two\n")
+	tr.AfterMutate(f)
+	if err := tr.RestoreBaseline(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status := gitRun(t, root, "status", "--porcelain"); status != "" {
+		t.Fatalf("the file is not as it was: %s\n%s", status, gitRun(t, root, "diff"))
+	}
+}

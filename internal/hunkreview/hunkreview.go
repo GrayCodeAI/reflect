@@ -630,6 +630,7 @@ func (t *Tracker) copyCapped(src, dst, rel string) bool {
 	if err := safewrite.WriteFile(dst, data); err != nil {
 		return false
 	}
+	_ = os.Chmod(dst, info.Mode().Perm()) // for RestoreBaseline
 	t.bytesCopied += info.Size()
 	return true
 }
@@ -1252,6 +1253,10 @@ func (t *Tracker) RestoreBaseline(ctx context.Context) error {
 		}
 		if err := safewrite.WriteFile(abs, data); err != nil {
 			problems = append(problems, fmt.Sprintf("%s: %v", rel, err))
+			continue
+		}
+		if info, err := os.Stat(base); err == nil {
+			_ = os.Chmod(abs, info.Mode().Perm())
 		}
 	}
 	if len(problems) > 0 {
