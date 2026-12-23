@@ -65,6 +65,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - A `Bash` call that leaves a program running in the background, such as `server &`, no longer counts as failed.
 - Clients see which checks run after an edit, and cancelling works during them. Checks that were cancelled no longer count as failed.
 - In a run without a user, a refused tool call says that nobody can approve it, instead of "denied by user".
+- `reflect sessions list` no longer shows the list of open permission requests as a session. Deleting a session deletes that list too.
 - `reflect exec --fanout` keeps to the autonomy level in your settings when `--auto` isn't given.
 - ACP `session/close` stops the running turn. It used to fail until the turn ended.
 - ACP replies no longer wait for the session's title.

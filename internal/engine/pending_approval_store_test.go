@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
+	"github.com/GrayCodeAI/reflect/internal/session"
 )
 
 // pendingApprovalHarness builds PermissionServices backed by file stores in
@@ -197,7 +198,7 @@ func TestPendingApprovalTamperedRecordFileReprompts(t *testing.T) {
 		t.Fatal("setup approval failed")
 	}
 
-	path := filepath.Join(h.dir, h.sid+PendingApprovalFileNameSuffix)
+	path := filepath.Join(h.dir, h.sid+session.PendingApprovalsSuffix)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -394,7 +395,7 @@ func TestApprovePendingApprovalTamperedRecordRefusesAndDeletes(t *testing.T) {
 	h := newPendingApprovalHarness(t)
 	h.seedPendingApproval(t, "call-1", string(safety.ApprovalStatusPending), time.Now().UTC())
 
-	path := filepath.Join(h.dir, h.sid+PendingApprovalFileNameSuffix)
+	path := filepath.Join(h.dir, h.sid+session.PendingApprovalsSuffix)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

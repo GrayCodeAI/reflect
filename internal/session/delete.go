@@ -16,6 +16,7 @@ func Delete(id string) error {
 		return err
 	}
 	dir := sessionsDir()
+	_ = os.Remove(filepath.Join(dir, idElem(id)+PendingApprovalsSuffix))
 	if UsesGenerationStorage() {
 		ctx := context.Background()
 		base, err := loadGenerationState(ctx, dir, id)

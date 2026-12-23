@@ -10,6 +10,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 	commandfeature "github.com/GrayCodeAI/reflect/internal/features/commands"
+	reflectsession "github.com/GrayCodeAI/reflect/internal/session"
 )
 
 // approvalsTestModel builds a chat model whose session permission service
@@ -68,7 +69,7 @@ func TestApprovalsListRendersSeededEntriesAndIsReadOnly(t *testing.T) {
 	seedApprovalRecord(t, store, sid, "call-1", "git status", safety.ApprovalStatusPending, created)
 	seedApprovalRecord(t, store, sid, "call-2", "git diff", safety.ApprovalStatusApproved, created)
 
-	path := filepath.Join(store.Dir, sid+engine.PendingApprovalFileNameSuffix)
+	path := filepath.Join(store.Dir, sid+reflectsession.PendingApprovalsSuffix)
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

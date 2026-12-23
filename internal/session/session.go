@@ -938,8 +938,15 @@ type Entry struct {
 	UpdatedAt       time.Time
 }
 
+// PendingApprovalsSuffix names the file beside a session that has the
+// permission requests nobody has answered yet.
+const PendingApprovalsSuffix = ".pending-approvals.json"
+
 // IDFromFilename extracts the session ID from a canonical or legacy artifact name.
 func IDFromFilename(name string) (string, bool) {
+	if strings.HasSuffix(name, PendingApprovalsSuffix) {
+		return "", false
+	}
 	for _, suffix := range []string{".jsonl.zstd", ".jsonl", ".json"} {
 		if id, found := strings.CutSuffix(name, suffix); found {
 			return id, ValidID(id)
