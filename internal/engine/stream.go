@@ -743,17 +743,28 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		var thinkingContent strings.Builder
 		var toolCalls []types.ToolCall
 		var stopReason string
-		var lastUsage *types.RelayUsage
+		var spent *types.RelayUsage // on this answer, nil while the provider reports nothing
 		var usageLedger streamUsageLedger
-		// keepText saves an answer that ends unfinished. The user has read it, so
-		// the model and a resumed session have to know it too.
-		keepText := func() {
+		resolvedProvider := strings.TrimSpace(s.ChatLLM().Provider())
+		resolvedModel := strings.TrimSpace(activeModel)
+		bill := func(requests ...*types.RelayUsage) {
+			out := ch
+			if ctx.Err() != nil && cap(ch)-len(ch) < 8 {
+				out = nil // the reader may be gone
+			}
+			for _, request := range requests {
+				spent = addUsage(spent, request)
+				turnCostUSD += s.recordStreamUsage(out, request, resolvedProvider, resolvedModel, taskType, apiStart, false)
+			}
+		}
+		// endUnfinished saves an answer that breaks off, and what it has cost. The
+		// user has read it, so the model and a resumed session have to know it too.
+		endUnfinished := func() {
+			bill(usageLedger.rest()...)
 			if text := beforeInlineCalls(textContent.String()); strings.TrimSpace(text) != "" {
 				s.Persistence().AppendAssistantJournaled(answerMessage(text, thinkingContent.String(), nil))
 			}
 		}
-		resolvedProvider := strings.TrimSpace(s.ChatLLM().Provider())
-		resolvedModel := strings.TrimSpace(activeModel)
 
 		// Compatibility clients retain Reflect's historical stream retry and
 		// reasoning-only recovery. Relay facade clients already normalize and
@@ -774,7 +785,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 				case <-ctx.Done():
 					result.Close()
 					interrupted = true
-					keepText()
+					endUnfinished()
 					return
 				case ev, ok := <-result.Events:
 					if !ok {
@@ -782,6 +793,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 					}
 					switch ev.Type {
 					case "route_selected", "route_changed":
+						bill(usageLedger.rest()...) // by the provider that failed
 						var changed bool
 						resolvedProvider, resolvedModel, changed = updateResolvedRoute(resolvedProvider, resolvedModel, ev.Route)
 						if changed {
@@ -824,12 +836,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 							}
 						}
 					case "usage":
-						if ev.Usage != nil {
-							lastUsage = ev.Usage
-							if usageLedger.shouldRecord(ev.Usage, false) {
-								turnCostUSD += s.recordStreamUsage(ch, ev.Usage, resolvedProvider, resolvedModel, taskType, apiStart, false)
-							}
-						}
+						bill(usageLedger.add(ev.Usage, false)...)
 					case "error":
 						streamErr = fmt.Errorf("%s", ev.Error)
 						if isRetryableStreamError(streamErr) {
@@ -837,22 +844,18 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 						}
 						emit(StreamEvent{Type: "error", Content: ev.Error})
 						result.Close()
-						keepText()
+						endUnfinished()
 						return
 					case "done":
 						if ev.StopReason != "" {
 							stopReason = ev.StopReason
 						}
-						if ev.Usage != nil {
-							lastUsage = ev.Usage
-							if usageLedger.shouldRecord(ev.Usage, true) {
-								turnCostUSD += s.recordStreamUsage(ch, ev.Usage, resolvedProvider, resolvedModel, taskType, apiStart, false)
-							}
-						}
+						bill(usageLedger.add(ev.Usage, true)...)
 					}
 				}
 			}
 			result.Close()
+			bill(usageLedger.rest()...)
 
 			thinkingOnly := streamErr == nil && textContent.Len() == 0 && len(toolCalls) == 0 && sawThinking
 			if thinkingOnly && !managesResilience {
@@ -867,10 +870,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 					if resp.FinishReason != "" {
 						stopReason = resp.FinishReason
 					}
-					if resp.Usage != nil {
-						lastUsage = resp.Usage
-						turnCostUSD += s.recordStreamUsage(ch, resp.Usage, resolvedProvider, resolvedModel, taskType, apiStart, false)
-					}
+					bill(resp.Usage)
 					streamErr = nil
 					break
 				}
@@ -904,7 +904,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 				retryTimer.Stop()
 				emit(StreamEvent{Type: "error", Content: "stream retry cancelled: " + ctx.Err().Error()})
 				result.Close()
-				keepText()
+				endUnfinished()
 				return
 			}
 
@@ -926,8 +926,8 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			thinkingContent.Reset()
 			toolCalls = nil
 			stopReason = ""
-			lastUsage = nil
-			usageLedger.reset()
+			spent = nil
+			usageLedger = streamUsageLedger{}
 			streamErr = nil
 		}
 		// Emit stream block-end + finish lifecycle events (DSH block-end/finish seam).
@@ -937,29 +937,29 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		}
 		if streamErr != nil {
 			emit(StreamEvent{Type: "error", Content: formatStreamErrorChain(streamErr)})
-			keepText()
+			endUnfinished()
 			return
 		}
 
 		// Providers like OpenCode Go often omit stream usage; estimate so billing footer updates.
-		if lastUsage == nil && (textContent.Len() > 0 || len(toolCalls) > 0) {
+		if spent == nil && (textContent.Len() > 0 || len(toolCalls) > 0) {
 			completionEst := estimateStreamCompletionTokens(textContent.String(), toolCalls)
 			if inputTokens > 0 || completionEst > 0 {
-				lastUsage = &types.RelayUsage{
+				spent = &types.RelayUsage{
 					PromptTokens:     inputTokens,
 					CompletionTokens: completionEst,
 				}
-				turnCostUSD += s.recordStreamUsage(ch, lastUsage, resolvedProvider, resolvedModel, taskType, apiStart, true)
+				turnCostUSD += s.recordStreamUsage(ch, spent, resolvedProvider, resolvedModel, taskType, apiStart, true)
 			}
 		}
 
 		// Snowball detector: record usage after each API response
-		if lastUsage != nil {
+		if spent != nil {
 			progress := 0.5
 			if len(toolCalls) > 0 {
 				progress = 1.0
 			}
-			snowball.RecordTurn(lastUsage.PromptTokens+lastUsage.CompletionTokens, progress)
+			snowball.RecordTurn(spent.PromptTokens+spent.CompletionTokens, progress)
 			// Emit request.context: durable model route metadata at the
 			// request boundary (DSH seam — provider, model, context window).
 			if j := s.Persistence().Journal(); j != nil {
@@ -971,7 +971,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 				stopReason,
 				textContent.String(),
 				len(toolCalls),
-				lastUsage,
+				spent,
 			)
 		}
 
@@ -982,7 +982,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		// checkGuardConditions) enforces the same budget as this explicit check.
 		limits.SetCostUSD(s.CostValue().TotalUSD())
 		if limits.MaxBudgetUSD() > 0 && s.CostValue().TotalUSD() >= limits.MaxBudgetUSD() {
-			keepText()
+			endUnfinished()
 			notice := fmt.Sprintf("\n\nBudget limit reached ($%.2f spent of $%.2f).", s.CostValue().TotalUSD(), limits.MaxBudgetUSD())
 			if limits.Unpriced() {
 				notice += " The amount is an estimate, because a model has no listed price."
@@ -998,8 +998,8 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		// result (assistant text so far) in a typed error. No-op when no
 		// hard UsageLimits are configured.
 		if ub := s.usageBudgetIfSet(); ub != nil {
-			if err := ub.RecordRequest(usageTotalTokens(lastUsage), s.CostValue().TotalUSD(), textContent.String()); err != nil {
-				keepText()
+			if err := ub.RecordRequest(usageTotalTokens(spent), s.CostValue().TotalUSD(), textContent.String()); err != nil {
+				endUnfinished()
 				s.emitUsageLimitExceeded(ch, err)
 				return
 			}
@@ -1063,10 +1063,10 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		// EndSpanWithError carries them.
 		if loopSpan != nil {
 			loopSpan.SetTag("tools", fmt.Sprintf("%d", len(toolCalls)))
-			if lastUsage != nil {
-				loopSpan.SetTag("prompt_tokens", fmt.Sprintf("%d", lastUsage.PromptTokens))
-				loopSpan.SetTag("completion_tokens", fmt.Sprintf("%d", lastUsage.CompletionTokens))
-				loopSpan.SetTag("cached_tokens", fmt.Sprintf("%d", lastUsage.CacheReadTokens))
+			if spent != nil {
+				loopSpan.SetTag("prompt_tokens", fmt.Sprintf("%d", spent.PromptTokens))
+				loopSpan.SetTag("completion_tokens", fmt.Sprintf("%d", spent.CompletionTokens))
+				loopSpan.SetTag("cached_tokens", fmt.Sprintf("%d", spent.CacheReadTokens))
 			}
 			if turnCostUSD > 0 {
 				loopSpan.SetTag("cost_usd", strconv.FormatFloat(turnCostUSD, 'f', -1, 64))

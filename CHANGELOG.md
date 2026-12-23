@@ -53,6 +53,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ### Fixed
 
+- With Claude, an answer is one request in `turns_taken`, `reflect usage` and `reflect stats`. It counted as two. Token limits count the whole answer; they left out Claude's input.
 - **A command that you approved runs.** Reflect asked about commands with `$(…)`, `eval`, `sudo` or a pipe into a shell and refused them anyway. Your approval now counts for exactly this command. Without one such commands are still refused, and the model is told what to do instead.
 - Ordinary commands are no longer taken for dangerous ones: `pnpm exec jest`, `docker compose exec`, `find … -exec gofmt`, `… | sha256sum`, `env CI=1 npm test`, `python3 -m venv env`, `go test -run TestTruncate`, `cat .env.example`, `grep "rm -rf"`, or a commit message with "retrieval speed".
 - `reflect snapshot diff` and `/snapshot diff` compare a snapshot with your files as they are now, new and deleted files included. They compared it with the latest snapshot and said "No changes" right after an edit.

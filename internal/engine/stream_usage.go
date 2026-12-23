@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -14,43 +15,67 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/usage"
 )
 
-// streamUsageLedger prevents providers that repeat their final usage on the
-// done event from being billed twice. Distinct usage events are preserved so
-// multi-request continuation streams still account for every provider call.
+// streamUsageLedger makes one entry per request of what a provider reports while
+// it answers. Claude reports the prompt when an answer starts and the rest when
+// it ends, and others repeat their last report on the done event. A stream that
+// is continued has an entry for every request.
 type streamUsageLedger struct {
-	lastUsageEvent *types.RelayUsage
+	last *types.RelayUsage
+	open *types.RelayUsage // the start of a request whose end is still to come
 }
 
-func (l *streamUsageLedger) shouldRecord(usage *types.RelayUsage, terminal bool) bool {
-	if usage == nil {
-		return false
-	}
-	if terminal {
-		duplicate := equalStreamUsage(l.lastUsageEvent, usage)
-		l.lastUsageEvent = nil
-		return !duplicate
-	}
-	l.lastUsageEvent = cloneStreamUsage(usage)
-	return true
-}
-
-func (l *streamUsageLedger) reset() {
-	l.lastUsageEvent = nil
-}
-
-func equalStreamUsage(a, b *types.RelayUsage) bool {
-	if a == nil || b == nil {
-		return false
-	}
-	return *a == *b
-}
-
-func cloneStreamUsage(usage *types.RelayUsage) *types.RelayUsage {
+// add returns the requests that this report completes.
+func (l *streamUsageLedger) add(usage *types.RelayUsage, terminal bool) []*types.RelayUsage {
 	if usage == nil {
 		return nil
 	}
-	cloned := *usage
-	return &cloned
+	repeated := terminal && l.last != nil && *l.last == *usage
+	l.last = nil
+	if repeated {
+		return nil
+	}
+	report := *usage
+	if !terminal {
+		same := *usage
+		l.last = &same
+	}
+	var complete []*types.RelayUsage
+	if report.PromptTokens > 0 {
+		complete = l.rest()
+		if report.CompletionTokens == 0 && !terminal {
+			l.open = &report
+			return complete
+		}
+	} else if start := l.open; start != nil {
+		l.open = nil
+		return append(complete, addUsage(start, &report))
+	}
+	return append(complete, &report)
+}
+
+// rest returns the request that has started and not ended, if any.
+func (l *streamUsageLedger) rest() []*types.RelayUsage {
+	if l.open == nil {
+		return nil
+	}
+	start := l.open
+	l.open = nil
+	return []*types.RelayUsage{start}
+}
+
+// addUsage returns the sum of two reports, of which either may be missing.
+func addUsage(a, b *types.RelayUsage) *types.RelayUsage {
+	if a == nil || b == nil {
+		return cmp.Or(a, b)
+	}
+	return &types.RelayUsage{
+		PromptTokens:        a.PromptTokens + b.PromptTokens,
+		CompletionTokens:    a.CompletionTokens + b.CompletionTokens,
+		TotalTokens:         usageTotalTokens(a) + usageTotalTokens(b),
+		CacheCreationTokens: a.CacheCreationTokens + b.CacheCreationTokens,
+		CacheReadTokens:     a.CacheReadTokens + b.CacheReadTokens,
+		ThinkingTokens:      a.ThinkingTokens + b.ThinkingTokens,
+	}
 }
 
 func updateResolvedRoute(provider, model string, route *types.ResolvedRoute) (string, string, bool) {
@@ -69,7 +94,8 @@ func updateResolvedRoute(provider, model string, route *types.ResolvedRoute) (st
 	return nextProvider, nextModel, changed
 }
 
-// recordStreamUsage updates session billing/context counters and notifies the TUI.
+// recordStreamUsage updates session billing/context counters and notifies the TUI
+// of a request that is over.
 // Provider and model are the concrete route selected by Relay, not merely the
 // user's preference, so fallback usage is attributed to the transport that ran.
 // It returns this request's cost delta (0 for nil/empty usage or unpriced

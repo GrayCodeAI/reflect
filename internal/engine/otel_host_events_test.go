@@ -260,8 +260,8 @@ func TestOtelTurnEndedCarriesCostUSD(t *testing.T) {
 		t.Fatalf("turn.end cost_usd = %v, session cost total = %v, want equal deltas",
 			ends[0].CostUSD, sess.CostValue().Total())
 	}
-	if ends[0].PromptTokens != 500_000 || ends[0].CompletionTokens != 250_000 {
-		t.Fatalf("turn.end tokens = %d/%d, want the last recorded usage 500000/250000",
+	if ends[0].PromptTokens != 1_500_000 || ends[0].CompletionTokens != 250_000 {
+		t.Fatalf("turn.end tokens = %d/%d, want 1500000/250000, of the same requests as the cost",
 			ends[0].PromptTokens, ends[0].CompletionTokens)
 	}
 	blob := fmt.Sprintf("%+v", cap.all())

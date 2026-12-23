@@ -1,46 +1,156 @@
 package engine
 
 import (
+	"context"
+	"math"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/cost"
+	"github.com/GrayCodeAI/reflect/internal/tool"
 
 	"github.com/GrayCodeAI/reflect/internal/types"
 	"github.com/GrayCodeAI/reflect/internal/usage"
 )
 
-func TestStreamUsageLedgerRecordsDoneOnlyUsage(t *testing.T) {
-	var ledger streamUsageLedger
-	terminal := &types.RelayUsage{PromptTokens: 13, CompletionTokens: 7, TotalTokens: 20}
-
-	if !ledger.shouldRecord(terminal, true) {
-		t.Fatal("done-only usage was dropped")
+// A request is one entry, however its provider reports the usage.
+func TestStreamUsageLedger(t *testing.T) {
+	type report struct {
+		prompt, completion, cached int
+		terminal                   bool
+	}
+	for name, test := range map[string]struct {
+		reports, want []report
+	}{
+		"with the last event":            {[]report{{13, 7, 0, true}}, []report{{13, 7, 0, false}}},
+		"repeated with the last event":   {[]report{{13, 7, 4, false}, {13, 7, 4, true}}, []report{{13, 7, 4, false}}},
+		"in two parts, as from Claude":   {[]report{{13, 0, 4, false}, {0, 7, 0, false}}, []report{{13, 7, 4, false}}},
+		"two parts, then nothing new":    {[]report{{13, 0, 4, false}, {0, 7, 0, false}, {0, 7, 0, true}}, []report{{13, 7, 4, false}}},
+		"broken off after the first":     {[]report{{13, 0, 4, false}}, []report{{13, 0, 4, false}}},
+		"output alone":                   {[]report{{0, 7, 0, false}}, []report{{0, 7, 0, false}}},
+		"continued":                      {[]report{{13, 7, 0, false}, {20, 5, 0, false}, {20, 5, 0, true}}, []report{{13, 7, 0, false}, {20, 5, 0, false}}},
+		"continued, in two parts":        {[]report{{13, 0, 4, false}, {0, 7, 0, false}, {20, 0, 9, false}, {0, 5, 0, false}}, []report{{13, 7, 4, false}, {20, 5, 9, false}}},
+		"continued after breaking off":   {[]report{{13, 0, 0, false}, {20, 0, 0, false}, {0, 5, 0, false}}, []report{{13, 0, 0, false}, {20, 5, 0, false}}},
+		"continued with the same number": {[]report{{13, 7, 0, false}, {13, 7, 0, false}}, []report{{13, 7, 0, false}, {13, 7, 0, false}}},
+	} {
+		var ledger streamUsageLedger
+		var got []report
+		note := func(requests []*types.RelayUsage) {
+			for _, r := range requests {
+				got = append(got, report{r.PromptTokens, r.CompletionTokens, r.CacheReadTokens, false})
+			}
+		}
+		note(ledger.add(nil, false))
+		for _, r := range test.reports {
+			note(ledger.add(&types.RelayUsage{PromptTokens: r.prompt, CompletionTokens: r.completion, CacheReadTokens: r.cached}, r.terminal))
+		}
+		note(ledger.rest())
+		note(ledger.rest())
+		if !slices.Equal(got, test.want) {
+			t.Errorf("%s: got %v, want %v", name, got, test.want)
+		}
 	}
 }
 
-func TestStreamUsageLedgerDoesNotDoubleCountRepeatedDoneUsage(t *testing.T) {
-	var ledger streamUsageLedger
-	usage := &types.RelayUsage{PromptTokens: 13, CompletionTokens: 7, TotalTokens: 20, CacheReadTokens: 4}
-
-	if !ledger.shouldRecord(usage, false) {
-		t.Fatal("usage event was dropped")
-	}
-	if ledger.shouldRecord(cloneStreamUsage(usage), true) {
-		t.Fatal("identical terminal usage would be double-counted")
-	}
+// reportingClient answers with the given events. Without a "done" event its
+// stream stays open until the request is cancelled.
+type reportingClient struct {
+	events []types.RelayStreamEvent
 }
 
-func TestStreamUsageLedgerPreservesDistinctContinuationUsage(t *testing.T) {
-	var ledger streamUsageLedger
-	first := &types.RelayUsage{PromptTokens: 13, CompletionTokens: 7, TotalTokens: 20}
-	second := &types.RelayUsage{PromptTokens: 20, CompletionTokens: 5, TotalTokens: 25}
+func (c reportingClient) Chat(context.Context, []types.RelayMessage, types.ChatOptions) (*types.RelayResponse, error) {
+	return mockTextResponse("Noted."), nil
+}
 
-	if !ledger.shouldRecord(first, false) || !ledger.shouldRecord(second, false) {
-		t.Fatal("distinct continuation usage was dropped")
-	}
-	if ledger.shouldRecord(cloneStreamUsage(second), true) {
-		t.Fatal("terminal repeat of the last continuation usage would be double-counted")
+func (c reportingClient) StreamChatContinue(ctx context.Context, _ []types.RelayMessage, _ types.ChatOptions, _ types.ContinuationConfig) (*types.StreamResult, error) {
+	ch := make(chan types.RelayStreamEvent)
+	go func() {
+		defer close(ch)
+		for _, ev := range c.events {
+			select {
+			case ch <- ev:
+			case <-ctx.Done():
+				return
+			}
+		}
+		if last := c.events[len(c.events)-1].Type; last != "done" && last != "error" {
+			<-ctx.Done()
+		}
+	}()
+	return &types.StreamResult{Events: ch}, nil
+}
+
+// Claude reports the prompt when an answer starts and the output when it ends.
+// That is one request: in the ledger, for hosts and for a limit on tokens.
+func TestAnAnswerIsBilledOnce(t *testing.T) {
+	const model = "acme/two-reports"
+	cost.RegisterLivePricing(model, 10, 100)
+	start := types.RelayStreamEvent{Type: "usage", Usage: &types.RelayUsage{PromptTokens: 1000, CacheReadTokens: 400}}
+	text := types.RelayStreamEvent{Type: "content", Content: "The parser is fine."}
+	end := types.RelayStreamEvent{Type: "usage", Usage: &types.RelayUsage{CompletionTokens: 50, ThinkingTokens: 20}}
+	done := types.RelayStreamEvent{Type: "done", StopReason: "end_turn"}
+	failed := types.RelayStreamEvent{Type: "error", Error: "the provider went away"}
+
+	for name, test := range map[string]struct {
+		events []types.RelayStreamEvent
+		cancel bool
+		want   []usage.Record
+	}{
+		"complete":   {events: []types.RelayStreamEvent{start, text, end, done}, want: []usage.Record{{InputTokens: 1000, OutputTokens: 50, CacheReadTokens: 400, ReasoningTokens: 20}}},
+		"broken off": {events: []types.RelayStreamEvent{start, text, failed}, want: []usage.Record{{InputTokens: 1000, CacheReadTokens: 400}}},
+		"cancelled":  {events: []types.RelayStreamEvent{start, text}, cancel: true, want: []usage.Record{{InputTokens: 1000, CacheReadTokens: 400}}},
+		"continued": {events: []types.RelayStreamEvent{start, text, end, start, text, end, done}, want: []usage.Record{
+			{InputTokens: 1000, OutputTokens: 50, CacheReadTokens: 400, ReasoningTokens: 20}, {InputTokens: 1000, OutputTokens: 50, CacheReadTokens: 400, ReasoningTokens: 20},
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+			s := NewSessionWithClient(reportingClient{test.events}, "acme", model, "", tool.NewRegistry(), false)
+			s.SetUsageLimits(UsageLimits{TokenBudget: 1_000_000})
+			s.AddUser("look at the parser")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			events, err := s.Stream(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reported, tokens := 0, 0
+			for ev := range events {
+				if ev.Type == "content" && test.cancel {
+					cancel()
+				}
+				if ev.Usage != nil {
+					reported++
+					tokens += ev.Usage.PromptTokens + ev.Usage.CompletionTokens
+				}
+			}
+			records, err := usage.Read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantTokens, wantCost := 0, 0.0
+			for i, want := range test.want {
+				wantTokens += want.InputTokens + want.OutputTokens
+				wantCost += (float64(want.InputTokens)*10 + float64(want.OutputTokens)*100) / 1e6
+				if i >= len(records) {
+					continue
+				}
+				got := records[i]
+				if got.InputTokens != want.InputTokens || got.OutputTokens != want.OutputTokens || got.CacheReadTokens != want.CacheReadTokens || got.ReasoningTokens != want.ReasoningTokens {
+					t.Errorf("record %d: got %+v, want %+v", i, got, want)
+				}
+			}
+			if len(records) != len(test.want) || reported != len(test.want) || tokens != wantTokens {
+				t.Errorf("%d records and %d events with %d tokens, want %d with %d", len(records), reported, tokens, len(test.want), wantTokens)
+			}
+			if got := s.CostValue().TotalUSD(); math.Abs(got-wantCost) > 1e-9 {
+				t.Errorf("cost %v, want %v", got, wantCost)
+			}
+			if got := s.UsageBudget().Snapshot().TokensUsed; (name == "complete" || name == "continued") && got != wantTokens {
+				t.Errorf("the limit counted %d tokens, want %d", got, wantTokens)
+			}
+		})
 	}
 }
 
