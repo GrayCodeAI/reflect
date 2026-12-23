@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"os/exec"
 	"strings"
 	"sync"
@@ -89,16 +89,10 @@ func startBackgroundBash(ctx context.Context, command string, execName string, e
 	// this, e.g. `bash -c 'sleep 60 &'` leaves an orphan when the parent is
 	// killed.
 	setCmdProcessGroup(cmd)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return "", err
-	}
 
 	task := &backgroundTask{id: id, command: command, cmd: cmd, started: time.Now(), done: make(chan struct{})}
+	// Not StdoutPipe: Wait would close it with the last lines still unread.
+	cmd.Stdout, cmd.Stderr = task, task
 	backgroundTasks.Lock()
 	backgroundTasks.tasks[id] = task
 	backgroundTasks.Unlock()
@@ -113,11 +107,6 @@ func startBackgroundBash(ctx context.Context, command string, execName string, e
 		taskruntime.Default.FinishExternal(id, taskruntime.StatusFailed, "", err.Error())
 		return "", err
 	}
-
-	var captureWg sync.WaitGroup
-	captureWg.Add(2)
-	go func() { task.capture(stdout); captureWg.Done() }()
-	go func() { task.capture(stderr); captureWg.Done() }()
 
 	// Single outer goroutine: flatten the nested-goroutine pattern. Honor
 	// registry kill via shellCancel → kill process group, then wait.
@@ -137,7 +126,10 @@ func startBackgroundBash(ctx context.Context, command string, execName string, e
 			waitErr = <-waitCh
 		case waitErr = <-waitCh:
 		}
-		captureWg.Wait()
+		if errors.Is(waitErr, exec.ErrWaitDelay) {
+			// The command succeeded; a process it left behind has its output open.
+			waitErr = nil
+		}
 		task.mu.Lock()
 		status := taskruntime.StatusCompleted
 		errMsg := ""
@@ -175,30 +167,19 @@ func removeBackgroundTask(id string) {
 	delete(backgroundTasks.tasks, id)
 }
 
-func (t *backgroundTask) capture(r io.Reader) {
-	buf := make([]byte, 4096)
-	for {
-		n, err := r.Read(buf)
-		if n > 0 {
-			t.appendOutput(buf[:n])
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-func (t *backgroundTask) appendOutput(data []byte) {
+// Write receives what the command prints.
+func (t *backgroundTask) Write(data []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.output.Write(data)
 	if t.output.Len() <= maxTaskOutputBytes {
-		return
+		return len(data), nil
 	}
 	trimmed := t.output.Bytes()[t.output.Len()-maxTaskOutputBytes:]
 	t.output.Reset()
 	t.output.WriteString("... (output truncated)\n")
 	t.output.Write(trimmed)
+	return len(data), nil
 }
 
 func (t *backgroundTask) snapshot() (status, output string) {

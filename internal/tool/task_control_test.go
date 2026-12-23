@@ -62,6 +62,22 @@ func TestWaitTasksAndKillMonitor(t *testing.T) {
 	}
 }
 
+func TestBackgroundBashKeepsTheEndOfItsOutput(t *testing.T) {
+	ctx := WithToolContext(t.Context(), &ToolContext{WorkingDir: t.TempDir()})
+	for run := range 40 {
+		started, err := (BashTool{}).Execute(ctx, json.RawMessage(`{"command":"seq 1 9000; echo FAIL: 3 tests","run_in_background":true}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := strings.TrimSuffix(strings.Fields(started)[3], ".")
+		task, _ := getBackgroundTask(id)
+		<-task.done
+		if status, out := task.snapshot(); status != "completed" || !strings.HasSuffix(strings.TrimSpace(out), "FAIL: 3 tests") {
+			t.Fatalf("run %d is %s, its output ends with %q", run, status, out[max(0, len(out)-30):])
+		}
+	}
+}
+
 func TestTaskOutputUnifiedShell(t *testing.T) {
 	id, err := startBackgroundBash(context.Background(), "echo hello-unified", "bash", []string{"-c", "echo hello-unified"})
 	if err != nil {
