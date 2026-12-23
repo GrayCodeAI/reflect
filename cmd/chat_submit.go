@@ -103,7 +103,7 @@ func (m chatModel) submitUserMessage() (chatModel, tea.Cmd) {
 		}
 		return m, cmd
 	}
-	if setup := activeModelSetup(); setup.NeedsSetup {
+	if setup := activeModelSetup(m.settings, m.session); setup.NeedsSetup {
 		hint := setup.Hint
 		if hint == "" {
 			hint = "Complete setup in /config (keychain + model)."

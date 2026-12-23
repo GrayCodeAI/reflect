@@ -18,7 +18,7 @@ func EvaluateSetup(ctx context.Context) SetupState {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return evaluateSetupFrom(HasConfiguredDeployment(ctx), HasSelectedModel())
+	return NewSetupState(HasConfiguredDeployment(ctx), HasSelectedModel())
 }
 
 // EvaluateSetupCached uses the in-memory credential snapshot (fast; for TUI hot paths).
@@ -26,10 +26,12 @@ func EvaluateSetupCached(ctx context.Context) SetupState {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return evaluateSetupFrom(HasConfiguredDeploymentCached(ctx), HasSelectedModel())
+	return NewSetupState(HasConfiguredDeploymentCached(ctx), HasSelectedModel())
 }
 
-func evaluateSetupFrom(hasCreds, hasModel bool) SetupState {
+// NewSetupState says what is missing if a provider can be used, and if a model
+// is chosen.
+func NewSetupState(hasCreds, hasModel bool) SetupState {
 	st := SetupState{
 		HasCredentials: hasCreds,
 		HasModel:       hasModel,

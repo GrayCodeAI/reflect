@@ -133,7 +133,7 @@ func TestOfflineStartupAndDaemonReady(t *testing.T) {
 		t.Fatal(reason)
 	}
 	selection := startupSelection(reflectconfig.Settings{Provider: "ignored", Model: "ignored"})
-	if selection.Provider != "offline" || selection.Model != "diagnostic" || loadWelcomeStatusSnapshot().setup.NeedsSetup {
+	if selection.Provider != "offline" || selection.Model != "diagnostic" || loadWelcomeStatusSnapshot(reflectconfig.Settings{}, nil).setup.NeedsSetup {
 		t.Fatal("offline startup consulted Relay model selection or credentials")
 	}
 	s := engine.NewSessionWithClient(engine.OfflineChatClient(), "offline", "diagnostic", "", nil, false)

@@ -286,6 +286,9 @@ func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflec
 	// validateStartup is fully implemented but was previously never called.
 	startupSettings := settings
 	startupSettings.Provider = effectiveProvider
+	if effectiveModel == "" && selection.Provider == "" {
+		startupSettings.Provider = "" // the session has only a placeholder
+	}
 	if warnings := validateStartup(startupSettings); len(warnings) > 0 {
 		var warnText strings.Builder
 		warnText.WriteString("Startup check:\n")
@@ -485,11 +488,11 @@ func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflec
 		startup.MarkPhase("newChatModel:ui-cache-warm")
 		if usingRelayModel() {
 			reflectconfig.RefreshConfigCredSnapshot(context.Background())
-			if msg := checkNetworkReachability(model.settings); msg != "" {
+			if msg := checkNetworkReachability(startupSettings); msg != "" {
 				model.ref.Send(displayMsg{role: "warning", content: "Startup check:\n  ! " + msg})
 			}
 		}
-		welcomeSnapshot := loadWelcomeStatusSnapshot()
+		welcomeSnapshot := loadWelcomeStatusSnapshot(model.settings, model.session)
 		_, _ = model.refreshStatusBarLeft(true)
 		connStatusVal := ""
 		connStatusKey := ""

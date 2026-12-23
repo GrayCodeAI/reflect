@@ -36,10 +36,19 @@ func explicitSelection(ctx context.Context) (provider, model string) {
 }
 
 // syncSessionFromPersistedSelection copies explicit relay provider.json
-// selection into the live session when the session fields are empty.
+// selection into a session that has no model yet. A model that is there stays:
+// it may come from the command line, and what another Reflect saves meanwhile
+// is not meant for this session.
 // It intentionally avoids runtime defaults so Reflect can preserve the
 // "gateway selected, model still missing" setup state.
 func syncSessionFromPersistedSelection(sess *engine.Session) {
+	if sess != nil && strings.TrimSpace(sess.Model()) == "" {
+		adoptPersistedSelection(sess)
+	}
+}
+
+// adoptPersistedSelection switches a session to the saved selection.
+func adoptPersistedSelection(sess *engine.Session) {
 	if sess == nil || !usingRelayModel() {
 		return
 	}
@@ -56,10 +65,33 @@ func syncSessionFromPersistedSelection(sess *engine.Session) {
 
 func (m *chatModel) syncSessionSelection() {
 	syncSessionFromPersistedSelection(m.session)
+	m.applySessionModelMetadata()
+}
+
+// adoptSavedSelection switches the chat to what the user has just saved with
+// /config or /model.
+func (m *chatModel) adoptSavedSelection() {
+	adoptPersistedSelection(m.session)
+	m.applySessionModelMetadata()
+}
+
+func (m *chatModel) applySessionModelMetadata() {
 	if m.session != nil {
 		gw, model := m.sessionGatewayModel()
 		applyLiveModelMetadata(m.session, gw, model)
 	}
+}
+
+// chatSelection is what the next message uses: the model of the session, or
+// else what the command line, the settings and Relay's defaults say.
+func (m *chatModel) chatSelection() reflectconfig.Selection {
+	if strings.TrimSpace(m.session.Model()) == "" {
+		return resolveSelection(m.settings)
+	}
+	return reflectconfig.EffectiveSelectionWithSettings(context.Background(), m.settings, reflectconfig.SelectionOptions{
+		ProviderOverride: m.session.Provider(),
+		ModelOverride:    m.session.Model(),
+	})
 }
 
 func (m *chatModel) bootstrapSessionForChat() error {
@@ -72,7 +104,7 @@ func (m *chatModel) bootstrapSessionForChat() error {
 		m.sessionBootstrapDone = true
 		return nil
 	}
-	selection := resolveSelection(m.settings)
+	selection := m.chatSelection()
 	if err := checkPrivateProvider(m.settings, selection); err != nil {
 		return err
 	}

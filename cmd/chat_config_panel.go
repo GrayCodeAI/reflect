@@ -981,12 +981,12 @@ func (m chatModel) selectConfigModelFromOptions(opts []configModelOption) (chatM
 		}
 	}
 	m.applyModelThinkingPref(selected)
-	m.syncSessionSelection()
+	m.adoptSavedSelection()
 	next, cmd := m.rebuildSessionTransport()
 	next.invalidateConnStatus()
 	next = next.stopConfigModelSearch(true)
 	next = next.closeConfigPanel()
-	if !activeModelSetup().NeedsSetup {
+	if !activeModelSetup(next.settings, next.session).NeedsSetup {
 		next.messages = append(next.messages, displayMsg{
 			role:    "setup_complete",
 			content: next.session.Model(),

@@ -18,19 +18,25 @@ type welcomeStatusSnapshot struct {
 	agentsOK bool
 }
 
-func activeModelSetup() reflectconfig.SetupState {
-	if usingRelayModel() {
-		return reflectconfig.EvaluateSetupCached(context.Background())
+// activeModelSetup reports what is still missing before sess can send a
+// message. What the command line chose counts like a saved choice.
+func activeModelSetup(settings reflectconfig.Settings, sess *engine.Session) reflectconfig.SetupState {
+	if !usingRelayModel() {
+		return reflectconfig.SetupState{HasModel: true}
 	}
-	return reflectconfig.SetupState{HasModel: true}
+	setup := reflectconfig.EvaluateSetupCached(context.Background())
+	if sess == nil || strings.TrimSpace(sess.Model()) == "" {
+		return setup
+	}
+	return reflectconfig.NewSetupState(setup.HasCredentials || isCustomProvider(settings, sess.Provider()), true)
 }
 
-func loadWelcomeStatusSnapshot() welcomeStatusSnapshot {
-	return welcomeStatusSnapshot{setup: activeModelSetup(), agentsOK: reflectconfig.LoadAgentsMD() != ""}
+func loadWelcomeStatusSnapshot(settings reflectconfig.Settings, sess *engine.Session) welcomeStatusSnapshot {
+	return welcomeStatusSnapshot{setup: activeModelSetup(settings, sess), agentsOK: reflectconfig.LoadAgentsMD() != ""}
 }
 
 func (m *chatModel) refreshWelcomeStatusSnapshot() {
-	snapshot := loadWelcomeStatusSnapshot()
+	snapshot := loadWelcomeStatusSnapshot(m.settings, m.session)
 	m.welcomeSetupState = snapshot.setup
 	m.welcomeAgentsOK = snapshot.agentsOK
 }
@@ -77,7 +83,7 @@ func buildWelcomeMessage(sess *engine.Session, sessionID string, registry *tool.
 	if blinkClosed {
 		frame = 2
 	}
-	return buildWelcomeMessageWithSnapshot(sess, sessionID, registry, saved, settings, skillsCount, connectedMCPCount(registry), frame, width, height, loadWelcomeStatusSnapshot(), "")
+	return buildWelcomeMessageWithSnapshot(sess, sessionID, registry, saved, settings, skillsCount, connectedMCPCount(registry), frame, width, height, loadWelcomeStatusSnapshot(settings, sess), "")
 }
 
 func buildWelcomeMessageWithSnapshot(sess *engine.Session, sessionID string, registry *tool.Registry, saved *session.Session, settings reflectconfig.Settings, skillsCount, mcpCount int, eyeFrame int, width, height int, snapshot welcomeStatusSnapshot, lastCommand string) string {

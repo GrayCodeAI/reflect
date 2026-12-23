@@ -106,6 +106,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - A review that can't reach the model says so and exits with an error. It used to report "no issues found". The first commit of a repository and merges are no longer taken for empty.
 - `/autonomy` works again, as another name for `/permission`.
 - `/parallel` runs its agents as regular sub-agents, each in its own worktree. They used to refuse every tool call.
+- The terminal UI uses the model of a `custom_providers` entry when you haven't chosen one, and the one given with `--provider` and `--model`. It answered every message with "finish setup", or took the saved model instead of the one given. It also no longer warns about a key for Anthropic if you never chose Anthropic. A model saved in another window doesn't switch this one.
 
 ## [1.3.1] — 2026-12-15
 

@@ -268,27 +268,34 @@ func isCustomProvider(settings reflectconfig.Settings, id string) bool {
 	})
 }
 
+// startupSelection is what the user has chosen, so that the chat can open with
+// it. Both fields are empty if nothing is chosen yet.
 func startupSelection(settings reflectconfig.Settings) reflectconfig.Selection {
 	if p := mountedHarness.Load(); p != nil && p.Choice("model") != "model.relay" {
 		_, provider, model, _ := customHarnessBackend(*p)
 		return reflectconfig.Selection{Model: model, Provider: provider}
 	}
-	providerOverride := firstNonEmptyTrimmed(provider, settings.Provider)
-	modelOverride := firstNonEmptyTrimmed(model, settings.Model)
+	if firstNonEmptyTrimmed(provider, model, settings.Provider, settings.Model) != "" {
+		// A saved model must not end up with the provider of the command line.
+		return resolveSelection(settings)
+	}
 
 	explicitProvider, explicitModel := explicitSelection(context.Background())
-
-	providerID := reflectconfig.ActiveProviderID(firstNonEmptyTrimmed(providerOverride, explicitProvider))
-	modelID := strings.TrimSpace(firstNonEmptyTrimmed(modelOverride, explicitModel))
+	providerID := reflectconfig.ActiveProviderID(explicitProvider)
+	modelID := strings.TrimSpace(explicitModel)
+	if providerID == "" && modelID == "" && len(settings.CustomProviders) > 0 {
+		// The settings of a custom provider say which model to use when none
+		// is chosen.
+		if selection := resolveSelection(settings); selection.HasConfiguredDeployment && isCustomProvider(settings, selection.Provider) {
+			return selection
+		}
+	}
 
 	if providerID == "" && modelID != "" {
 		providerID = reflectconfig.ActiveProviderID(reflectconfig.ProviderOfModelWithSettings(settings, modelID))
 	}
 	if modelID == "" && providerID != "" {
 		modelID = strings.TrimSpace(reflectconfig.DefaultModelForProviderWithSettings(settings, providerID))
-	}
-	if providerID == "" {
-		providerID = startupPlaceholderProvider
 	}
 
 	return reflectconfig.Selection{

@@ -324,11 +324,14 @@ type chatModel struct {
 	compactCancel            context.CancelFunc
 	// Display values lerped toward the turn targets each render frame
 	// (factor 0.10). Smooths the counter animation.
-	displayInTok                 float64
-	displayOutTok                float64
-	lastCtrlC                    time.Time
-	history                      chatfeature.History
-	lastCommand                  string // most recent slash command (for context-aware tips)
+	displayInTok  float64
+	displayOutTok float64
+	lastCtrlC     time.Time
+	history       chatfeature.History
+	lastCommand   string // most recent slash command (for context-aware tips)
+	// fastMode is what /fast switched to, and what it goes back to. It is
+	// over as soon as the user picks another model.
+	fastMode                     struct{ model, before string }
 	autoScroll                   bool   // whether viewport is pinned to bottom
 	streamFollow                 bool   // follow streaming output (Grok-style; toggle with /follow)
 	sleepCancel                  func() // cancel function to re-enable sleep (nil if not prevented)

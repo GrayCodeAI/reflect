@@ -25,7 +25,7 @@ func (m *chatModel) handleConfigCommand(parts []string, text string) (tea.Model,
 			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 			return m, nil
 		}
-		m.syncSessionSelection()
+		m.adoptSavedSelection()
 		modelCacheMu.RLock()
 		cached, cacheHit := modelCache[m.session.Provider()]
 		modelCacheMu.RUnlock()
@@ -57,7 +57,7 @@ func (m *chatModel) handleConfigCommand(parts []string, text string) (tea.Model,
 			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 			return m, nil
 		}
-		m.syncSessionSelection()
+		m.adoptSavedSelection()
 		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Model switched to: %s\nSaved in relay (provider.json).", m.session.Model())})
 		return m, nil
 
@@ -92,7 +92,7 @@ func (m *chatModel) handleConfigCommand(parts []string, text string) (tea.Model,
 		}
 		switch configfeature.NormalizeKey(command.Key) {
 		case "model", "provider":
-			m.syncSessionSelection()
+			m.adoptSavedSelection()
 		}
 		m.messages = append(m.messages, displayMsg{role: "system", content: configfeature.UpdatedMessage(command.Key, command.Value)})
 		return m, nil

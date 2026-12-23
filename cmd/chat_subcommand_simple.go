@@ -134,8 +134,7 @@ func init() {
 		description: "toggle fast mode (cheapest model for this provider)",
 		usage:       "",
 		handler: func(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
-			savedModel := reflectconfig.ActiveModel(context.Background())
-			if m.session.Model() == savedModel {
+			if m.fastMode.model == "" || m.fastMode.model != m.session.Model() {
 				providerName := strings.TrimSpace(m.session.Provider())
 				fastModel := reflectconfig.CheapestModelForProvider(providerName, m.session.Model())
 				if strings.TrimSpace(fastModel) == "" {
@@ -145,11 +144,17 @@ func init() {
 					m.messages = append(m.messages, displayMsg{role: "error", content: "Fast mode: no catalog model resolved for this provider"})
 					return m, nil
 				}
+				if fastModel == m.session.Model() {
+					m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("%s is the cheapest model of this provider already.", fastModel)})
+					return m, nil
+				}
+				m.fastMode.model, m.fastMode.before = fastModel, m.session.Model()
 				m.session.SetModel(fastModel)
 				m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Fast mode on → %s", fastModel)})
 			} else {
-				m.session.SetModel(savedModel)
-				m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Fast mode off → %s", savedModel)})
+				m.session.SetModel(m.fastMode.before)
+				m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Fast mode off → %s", m.fastMode.before)})
+				m.fastMode.model = ""
 			}
 			return m, nil
 		},

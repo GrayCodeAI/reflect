@@ -211,7 +211,7 @@ func (m chatModel) handleConfigApplyCredentialsMsg(msg configApplyCredentialsMsg
 	}
 	if msg.providerID == configProviderOllama {
 		_ = reflectconfig.SetGlobalSetting("provider", configProviderOllama)
-		next.syncSessionSelection()
+		next.adoptSavedSelection()
 	}
 	next.configGuideAfterKey = false
 	if len(msg.modelOptions) == 0 {
