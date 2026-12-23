@@ -851,7 +851,7 @@ func (pe *PermissionEngine) checkNeverAllow(tc ToolCallInfo) (bool, string) {
 				continue
 			}
 			// Empty pattern means tool-wide (e.g. "Delete" blocks all Delete calls).
-			if pattern == "" || permissions.DenyRuleMatches(name.tool, pattern, name.text) {
+			if pattern == "" || permissions.DenyRuleMatches(name.tool, normalizeRulePattern(pattern), name.text) {
 				return true, spec
 			}
 		}

@@ -34,6 +34,24 @@ func TestNeverAllow_BlocksEvenAtYOLO(t *testing.T) {
 	}
 }
 
+// The help and the user guide write "with any arguments" as ":*".
+func TestNeverAllow_DocumentedPrefixForm(t *testing.T) {
+	pe := NewPermissionEngine()
+	pe.SetNeverAllow([]string{"Bash(git push:*)"})
+	pe.Autonomy = AutonomyYOLO
+
+	for command, want := range map[string]DecisionOutcome{
+		"git push":             DecisionDeny,
+		"git push origin main": DecisionDeny,
+		"git status":           DecisionAllow,
+	} {
+		d := pe.CheckToolDecision(context.Background(), ToolCallInfo{Name: "Bash", Args: map[string]interface{}{"command": command}})
+		if d.Outcome != want {
+			t.Errorf("%s: %v (%v), want %v", command, d.Outcome, d.Reason, want)
+		}
+	}
+}
+
 func TestNeverAllow_BlockedByBypass(t *testing.T) {
 	// Even with bypass enabled, never-rules must win.
 	pe := NewPermissionEngine()
