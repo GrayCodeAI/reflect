@@ -313,11 +313,16 @@ func (s *Settings) UnmarshalJSON(data []byte) error {
 		MCPServersCamel      []MCPServerConfig `json:"mcpServers,omitempty"`
 		AllowedToolsSnake    []string          `json:"allowed_tools,omitempty"`
 		DisallowedToolsSnake []string          `json:"disallowed_tools,omitempty"`
+		Autonomy             *int              `json:"autonomy,omitempty"`
 	}{
 		alias: (*alias)(s),
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
+	}
+	if aux.Autonomy != nil {
+		// "autonomy": 0 asks for Manual. Leaving the key out does not.
+		s.Autonomy, s.AutonomyExplicit = *aux.Autonomy, true
 	}
 	if len(s.AutoAllow) == 0 {
 		s.AutoAllow = aux.AutoAllowCamel

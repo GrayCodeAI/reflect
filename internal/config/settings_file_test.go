@@ -65,3 +65,13 @@ func TestChangingASettingKeepsUnknownKeys(t *testing.T) {
 		t.Errorf("servers were lost:\n%s", data)
 	}
 }
+
+// "autonomy": 0 is Manual. Without the key the default, Semi-auto, applies.
+func TestAutonomyZeroInTheFileMeansManual(t *testing.T) {
+	for content, explicit := range map[string]bool{`{"autonomy": 0}`: true, `{"theme": "dark"}`: false} {
+		writeSettingsFile(t, content)
+		if s := LoadSettings(); s.Autonomy != 0 || s.AutonomyExplicit != explicit {
+			t.Errorf("%s: autonomy = %d, explicit = %v, want 0, %v", content, s.Autonomy, s.AutonomyExplicit, explicit)
+		}
+	}
+}
