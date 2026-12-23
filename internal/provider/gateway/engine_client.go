@@ -119,7 +119,8 @@ func newEngineProvider(eng *relayengine.Engine) *engineProvider {
 }
 
 func (p *engineProvider) Generate(ctx context.Context, req relayengine.GenerateRequest) (*relayengine.GenerateResponse, error) {
-	return p.eng.Generate(ctx, req)
+	response, err := p.eng.Generate(ctx, req)
+	return response, p.explainMissingKey(ctx, err)
 }
 
 // GenerateImage forwards to the Relay engine media facade (stateless:
@@ -142,7 +143,8 @@ func (p *engineProvider) Transcribe(ctx context.Context, req relayengine.Transcr
 }
 
 func (p *engineProvider) Stream(ctx context.Context, req relayengine.GenerateRequest) (relayengine.EventStreamer, error) {
-	return p.eng.Stream(ctx, req)
+	stream, err := p.eng.Stream(ctx, req)
+	return stream, p.explainMissingKey(ctx, err)
 }
 
 func (p *engineProvider) ListModels(ctx context.Context, providerID string, refresh bool) ([]relayengine.Model, error) {

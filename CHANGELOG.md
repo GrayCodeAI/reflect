@@ -20,6 +20,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ### Added
 
+- `--env-keys`, or `REFLECT_ENV_KEYS=1`, uses provider keys from the environment, for CI and other places without a keychain. The documentation promised this, but such keys were ignored without a word. Now Reflect says so and how to use them.
 - **ACP session recovery:** `session/load` replays tool calls with their results, without running anything again. New `session/resume` restores a session without replaying it. `session/list` returns ACP v1's fields and filters by folder. Sessions offer their work modes in the ACP v1 form.
 - **ACP client MCP servers:** servers in `mcpServers` join the session, and their tools ask for permission. Reflect tells the user about each server it can't use.
 - **ACP session options:** clients can change the mode, the model and the approval level of a session, also while Reflect is working. A chosen model stays with its session.

@@ -23,23 +23,31 @@ Reflect supports multiple providers:
 ### Setting Up Credentials
 
 ```bash
-# Verify credential status
-reflect credentials status
-
 # Run the TUI and use /config to set keys interactively
 reflect
+
+# Or save a key from a script; it is read from standard input
+printf '%s' "$KEY" | reflect login anthropic
+
+# See which providers have a key
+reflect credentials status
 ```
 
-### Environment Variables (Fallback)
+### Keys from the Environment
 
-For CI/CD or headless environments, you can set API keys as environment variables. These serve as fallback when no keychain entry exists:
+Reflect ignores provider keys in the environment, so a key you set for another
+program doesn't pay for what Reflect does. Where there is no keychain, such as
+in CI or a container, ask for them:
 
 ```bash
-export XAI_API_KEY="xai-..."
-reflect
+export OPENAI_API_KEY="sk-..."
+reflect --env-keys -p "Summarize this repository"
 ```
 
-Fireworks uses its OpenAI-compatible API. Set `FIREWORKS_API_KEY`; the default
+`REFLECT_ENV_KEYS=1` does the same, for programs that start Reflect. A key from
+the environment then comes before the one in the keychain.
+
+Fireworks uses its OpenAI-compatible API; the default
 base URL is `https://api.fireworks.ai/inference/v1`. See the official
 [quickstart](https://docs.fireworks.ai/getting-started/quickstart),
 [API reference](https://docs.fireworks.ai/api-reference/introduction), and
@@ -61,8 +69,8 @@ reflect path
 
 ### Deployment-Aware Routing
 
-For deployment-aware routing, set in the global `~/.reflect/settings.json`
-(the project `.reflect/settings.json` copy is stripped on load):
+For deployment-aware routing, set in the global `settings.json`
+([where it is](05-configuration.md#settings-file); a project can't set it):
 
 ```json
 {
@@ -81,33 +89,6 @@ Reflect will route canonical model IDs through Relay's deployment catalog. Refre
 
 ---
 
-## OIDC (Customer SSO)
-
-Authenticate developers through your own Identity Provider (IdP) — such as Okta, Azure AD, or Auth0 — instead of a single vendor.
-
-### Configure via Settings
-
-```json
-// .reflect/settings.json
-{
-  "oidc": {
-    "issuer": "https://acme.okta.com",
-    "client_id": "0oa1b2c3d4e5f6g7h8i9"
-  }
-}
-```
-
-Reflect discovers endpoints via `{issuer}/.well-known/openid-configuration`, opens the IdP login page, and stores tokens in the keychain. Tokens auto-refresh silently via the stored `refresh_token`.
-
-### Required Scopes
-
-- `openid`
-- `profile`
-- `email`
-- `offline_access` (enables silent token refresh)
-
----
-
 ## Credential Status
 
 Check credential status at any time:
@@ -116,19 +97,9 @@ Check credential status at any time:
 reflect credentials status
 ```
 
-This verifies keychain entries and validates Relay's provider status.
-
----
-
-## Credential Precedence
-
-Reflect resolves credentials in this order:
-
-1. **Per-model configuration** — set via `/config` or settings
-2. **Keychain entry** — obtained through TUI configuration
-3. **Environment variable** — fallback (e.g., `XAI_API_KEY`)
-
-During a session, the active method handles all refreshes.
+This lists the providers with a saved key, and keys in the environment that
+are not used. `reflect preflight --live` also asks the chosen provider whether
+it accepts the key.
 
 ---
 
@@ -145,13 +116,11 @@ Reflect works with any LLM provider through Relay's adapter system:
 | Ollama (local) | Full support |
 | OpenRouter | Full support |
 
-Any provider can be set as default in your settings:
+Set the default provider and model with `/config`, or in a shell:
 
-```json
-{
-  "default_provider": "openai",
-  "default_model": "gpt-4o"
-}
+```bash
+reflect config provider openai
+reflect config model gpt-4o
 ```
 
 ---

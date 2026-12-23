@@ -127,8 +127,19 @@ func FormatCredentialCLIStatus(ctx context.Context) string {
 	} else {
 		fmt.Fprintf(&b, "  %s %s\n", theme.Tint("Configured:", theme.ReportMuted), theme.Tint(strings.Join(providers, ", "), theme.ReportInfo))
 	}
+	if engine, err := newRelayEngine(); err == nil {
+		if hint := gateway.UnusedKeysHint(gateway.UnusedEnvironmentKeys(ctx, engine)); hint != "" {
+			b.WriteString("  " + theme.Tint(hint, theme.ReportMuted) + "\n")
+		}
+	}
 	return strings.TrimRight(b.String(), "\n")
 }
+
+// UseEnvironmentKeys is gateway.UseEnvironmentKeys.
+func UseEnvironmentKeys() { gateway.UseEnvironmentKeys() }
+
+// EnvKeysVar is gateway.EnvKeysVar.
+const EnvKeysVar = gateway.EnvKeysVar
 
 // RemoveStoredCredential deletes stored API key(s) for a provider name or env var.
 func RemoveStoredCredential(ctx context.Context, target string) ([]string, error) {

@@ -148,9 +148,14 @@ done
 ## Environment Variables
 
 ```bash
-export XAI_API_KEY="xai-..."     # API key
-export REFLECT_HOME="/path"          # Custom config location
+export OPENAI_API_KEY="sk-..."       # provider key, used because of the next line
+export REFLECT_ENV_KEYS=1            # same as --env-keys
+export REFLECT_CONFIG_DIR="/path"    # settings
+export REFLECT_STATE_DIR="/path"     # sessions and other state
 ```
+
+Without `REFLECT_ENV_KEYS=1` or `--env-keys` only keys from the keychain count.
+See [Authentication](02-authentication.md#keys-from-the-environment).
 
 There is no log-file environment variable; the daemon writes its log to a
 fixed `daemon.log` under its run directory (`DaemonRunDir()/daemon.log`).

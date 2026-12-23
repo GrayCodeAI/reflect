@@ -236,7 +236,7 @@ func startupProviderWarnings(settings reflectconfig.Settings) []StartupWarning {
 		} else if !status.Configured {
 			message := fmt.Sprintf("No API key found for %s. Run /config to add it.", providerName)
 			if envKey := strings.TrimSpace(status.EnvVar); envKey != "" {
-				message = fmt.Sprintf("No API key found for %s. Set %s in your environment or run /config.", providerName, envKey)
+				message = fmt.Sprintf("No API key found for %s. Run /config to add it, or set %s and start Reflect with --env-keys.", providerName, envKey)
 			}
 			warnings = append(warnings, StartupWarning{Check: "api_key", Message: message})
 		}

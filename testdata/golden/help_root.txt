@@ -153,6 +153,7 @@ Flags:
       --disallowed-tools stringArray       comma or space-separated tool permission rules to deny (e.g. "Bash(git:*) Edit")
       --dry-run                            deny every tool call unconditionally (preview only, nothing executes)
       --dump-config                        Print the resolved harness plugin tree and exit
+      --env-keys                           use provider keys from the environment, such as OPENAI_API_KEY, before the keychain (same as REFLECT_ENV_KEYS=1)
       --fork-session                       when resuming, create a new session ID instead of reusing the original
   -h, --help                               help for reflect
       --input-format string                input format for --print: "text" or "stream-json" (default "text")

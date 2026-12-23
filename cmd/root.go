@@ -72,6 +72,7 @@ var (
 	preflightLiveFlag          bool
 	quietFlag                  bool
 	cwdFlag                    string
+	envKeysFlag                bool
 )
 
 var (
@@ -131,6 +132,15 @@ Run reflect and use /config to set up your first provider.`, registeredProviderC
 		// REFLECT_MEDIA=1 / REFLECT_STT=1 (see cmd/media_backends.go). This
 		// hook is inherited by every subcommand, including daemon start.
 		wireOptionalMediaBackends()
+		if envKeysFlag {
+			// Also for the daemon and other copies of Reflect it starts.
+			if err := os.Setenv(reflectconfig.EnvKeysVar, "1"); err != nil {
+				return err
+			}
+		}
+		if os.Getenv(reflectconfig.EnvKeysVar) == "1" {
+			reflectconfig.UseEnvironmentKeys()
+		}
 		if err := applyCwdFlag(); err != nil {
 			return err
 		}
@@ -289,6 +299,7 @@ func init() {
 	rootCmd.Flags().BoolVar(&recoverFlag, "recover", false, "scan for interrupted sessions and offer to resume")
 	rootCmd.Flags().BoolVar(&startupProfileFlag, "startup-profile", false, "print startup performance profile")
 	rootCmd.PersistentFlags().BoolVarP(&quietFlag, "quiet", "q", false, "suppress non-essential output (spinners, progress, decoration); machine-parseable output only")
+	rootCmd.PersistentFlags().BoolVar(&envKeysFlag, "env-keys", false, "use provider keys from the environment, such as OPENAI_API_KEY, before the keychain (same as REFLECT_ENV_KEYS=1)")
 	rootCmd.PersistentFlags().StringVar(&cwdFlag, "cwd", "", "run against this project directory instead of the current one")
 	preflightCmd.Flags().BoolVar(&preflightLiveFlag, "live", false, "verify selected provider connectivity and authentication")
 	preflightCmd.Flags().BoolVar(&preflightJSON, "json", false, "output preflight report as JSON")
