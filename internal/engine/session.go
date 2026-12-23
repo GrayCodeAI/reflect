@@ -1732,6 +1732,8 @@ type StreamEvent struct {
 	ToolReason ToolTerminalReason
 	// ToolInput is the redacted input of a "tool_use" event.
 	ToolInput map[string]any
+	// FileChanges are the files the call of a "tool_result" event changed.
+	FileChanges []FileChange
 	// StopReason is set on "done" events; see StreamEvent.Incomplete.
 	StopReason StopReason
 	Usage      *StreamUsage // usage data for this event

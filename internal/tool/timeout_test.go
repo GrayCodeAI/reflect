@@ -43,6 +43,11 @@ func TestTimeoutOf(t *testing.T) {
 			t.Fatalf("TimeoutOf = %v, want 0", got)
 		}
 	})
+	t.Run("a person has time to answer a question", func(t *testing.T) {
+		if got := TimeoutOf(AskUserQuestionTool{}); got < time.Hour {
+			t.Fatalf("TimeoutOf = %v, want hours", got)
+		}
+	})
 	t.Run("undeclaring tool falls through", func(t *testing.T) {
 		if got := TimeoutOf(plainTool{}); got != 0 {
 			t.Fatalf("TimeoutOf = %v, want 0", got)

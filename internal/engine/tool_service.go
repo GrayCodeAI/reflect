@@ -809,6 +809,14 @@ func bool2tag(isErr bool) string {
 	return "pipeline_stop"
 }
 
+// Redact removes secrets from text that a host shows.
+func (s *ToolService) Redact(text string) string {
+	if s.deps.redactOutput == nil {
+		return text
+	}
+	return s.deps.redactOutput(text)
+}
+
 // RedactedInput returns a call's input and one-line summary with secrets
 // redacted, for hosts that show them. The input is nil when its redacted form
 // is no longer valid.
@@ -985,6 +993,7 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		// Full primary set so ToolSearch can discover lazy/optional tools.
 		available = s.registry.PrimaryTools()
 	}
+	changes := &fileChanges{dir: s.WorkingDir()}
 	s.executionConfigMu.RLock()
 	askQuestion := s.askUserQuestion
 	openBrowser := s.openBrowser
@@ -1022,6 +1031,7 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		Forge:               s.deps.forge,
 		// P1-4: tool-layer file-mutation hooks feeding the hunk and workspace-changes trackers.
 		BeforeFileMutate: func(path string) {
+			changes.begin(path)
 			if tr := s.HunkTracker(); tr != nil {
 				tr.BeforeMutate(path)
 			}
@@ -1171,6 +1181,8 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 			result.output = output + "\n\nError: " + execErr.Error()
 		}
 	}
+	// Also after a failure: a tool can stop halfway through its files.
+	result.changes = changes.done(s.deps.redactOutput)
 	return result
 }
 
@@ -1440,6 +1452,8 @@ func (s *ToolService) CompleteResult(ctx context.Context, result toolExecResult,
 		Content:    output,
 		ToolState:  result.state,
 		ToolReason: result.reason,
+
+		FileChanges: result.changes,
 	})
 	if result.span != nil {
 		if isErr {
