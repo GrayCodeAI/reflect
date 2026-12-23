@@ -1,5 +1,7 @@
 package cmd
 
+import "github.com/GrayCodeAI/reflect/internal/provider/gateway"
+
 // Config panel state constants for the /config TUI.
 //
 // Fields on chatModel use these values:
@@ -31,4 +33,4 @@ const (
 	configProviderOllama = "ollama"
 )
 
-const configDefaultOllamaURL = "http://localhost:11434/v1"
+const configDefaultOllamaURL = gateway.OllamaAddress

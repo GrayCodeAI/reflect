@@ -44,7 +44,7 @@ func runPrintWithMode(text string, mode engine.WorkMode) error {
 	if err != nil {
 		return err
 	}
-	effectiveModel, effectiveProvider := effectiveModelAndProvider(settings)
+	effectiveModel, effectiveProvider := effectiveModelAndProvider(settings, "")
 	registry, err := defaultRegistry(settings)
 	if err != nil {
 		return err
@@ -422,7 +422,7 @@ func runRepl() error {
 		return err
 	}
 
-	effectiveModel, effectiveProvider := effectiveModelAndProvider(settings)
+	effectiveModel, effectiveProvider := effectiveModelAndProvider(settings, "")
 	registry, err := defaultRegistry(settings)
 	if err != nil {
 		return err

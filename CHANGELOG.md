@@ -22,6 +22,8 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 - `--env-keys`, or `REFLECT_ENV_KEYS=1`, uses provider keys from the environment, for CI and other places without a keychain. The documentation promised this, but such keys were ignored without a word. Now Reflect says so and how to use them.
 - `reflect exec --timeout 10m` limits the time of a run. Only `reflect -p` had it.
+- `reflect exec --provider` chooses the provider of a run, as `reflect --provider` does.
+- Ollama needs no setting up: `reflect --provider ollama --model qwen3-coder` works as the guide says, and so does `--model` alone if no other provider has the model. `OLLAMA_BASE_URL` counts without `--env-keys`, because an address isn't a key. If Ollama doesn't run or lacks the model, Reflect says what to do.
 - `cost_usd` in the JSON output of `reflect exec`: what the session has cost, or `null` if a price isn't known.
 - **ACP session recovery:** `session/load` replays tool calls with their results, without running anything again. New `session/resume` restores a session without replaying it. `session/list` returns ACP v1's fields and filters by folder. Sessions offer their work modes in the ACP v1 form.
 - **ACP client MCP servers:** servers in `mcpServers` join the session, and their tools ask for permission. Reflect tells the user about each server it can't use.
@@ -53,6 +55,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ### Fixed
 
+- **The model that you name is used**, with the provider that has it. `--model` of `reflect exec`, `mission` and `review run`, and the `model` of an agent or a recipe, had no effect once a provider was set up.
 - With Claude, an answer is one request in `turns_taken`, `reflect usage` and `reflect stats`. It counted as two. Token limits count the whole answer; they left out Claude's input.
 - **A command that you approved runs.** Reflect asked about commands with `$(…)`, `eval`, `sudo` or a pipe into a shell and refused them anyway. Your approval now counts for exactly this command. Without one such commands are still refused, and the model is told what to do instead.
 - Ordinary commands are no longer taken for dangerous ones: `pnpm exec jest`, `docker compose exec`, `find … -exec gofmt`, `… | sha256sum`, `env CI=1 npm test`, `python3 -m venv env`, `go test -run TestTruncate`, `cat .env.example`, `grep "rm -rf"`, or a commit message with "retrieval speed".

@@ -50,7 +50,7 @@ func runSkillsCreate(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	model, provider := effectiveModelAndProvider(settings)
+	model, provider := effectiveModelAndProvider(settings, "")
 	sess := newReflectSession(settings, provider, model, "You are a skill author.", tool.NewRegistry())
 
 	prompt := plugin.BuildNewSkillPrompt(desc)

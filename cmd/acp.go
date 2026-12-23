@@ -59,7 +59,7 @@ func runACP(cmd *cobra.Command, _ []string) error {
 	// non-vision model) is configured, image capability stays false and the
 	// server rejects image prompts rather than advertising support.
 	store := attachment.NewFSStore(filepath.Join(storage.StateDir(), "attachments"))
-	effectiveModel, _ := effectiveModelAndProvider(settings)
+	effectiveModel, _ := effectiveModelAndProvider(settings, "")
 	srv.SetAttachmentStore(store, engine.ModelSupportsVision(effectiveModel))
 
 	if plan, err := activeHarnessPlan(); err == nil && plan.Choice("tools") == "tools.standard" {

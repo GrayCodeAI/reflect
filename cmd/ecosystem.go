@@ -19,7 +19,7 @@ var ecosystemCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		modelName, providerName := effectiveModelAndProvider(settings)
+		modelName, providerName := effectiveModelAndProvider(settings, "")
 		if providerName == "" {
 			providerName = "auto"
 		}

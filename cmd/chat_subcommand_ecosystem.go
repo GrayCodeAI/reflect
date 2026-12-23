@@ -24,7 +24,7 @@ func (e *ecosystemSubcommand) Handle(m *chatModel, args []string, text string) (
 		m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 		return m, nil
 	}
-	modelName, providerName := effectiveModelAndProvider(settings)
+	modelName, providerName := effectiveModelAndProvider(settings, "")
 	if providerName == "" {
 		providerName = "auto"
 	}

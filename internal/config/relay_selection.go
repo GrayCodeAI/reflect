@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"os"
 
 	"github.com/GrayCodeAI/reflect/internal/provider/gateway"
 )
@@ -14,19 +15,42 @@ type (
 // EffectiveSelection resolves persisted selection and optional host overrides
 // through Relay's host-neutral engine contract.
 func EffectiveSelection(ctx context.Context, opts SelectionOptions) Selection {
-	engine, err := newRelayEngine()
+	return effectiveSelection(ctx, globalCustomProviders(), opts)
+}
+
+func EffectiveSelectionWithSettings(ctx context.Context, settings Settings, opts SelectionOptions) Selection {
+	return effectiveSelection(ctx, gatewayCustomGateways(settings.CustomProviders), opts)
+}
+
+func effectiveSelection(ctx context.Context, custom []gateway.CustomProviderConfig, opts SelectionOptions) Selection {
+	if gateway.NamesOllama(opts.ProviderOverride, opts.ModelOverride) {
+		gateway.UseOllama()
+	}
+	engine, err := gateway.New(ctx, custom)
 	if err != nil {
 		return Selection{}
+	}
+	if provider, model, ok := engine.FindModel(ctx, opts.ProviderOverride, opts.ModelOverride); ok {
+		opts.ProviderOverride, opts.ModelOverride = provider, model
 	}
 	return engine.EffectiveSelection(ctx, opts)
 }
 
-func EffectiveSelectionWithSettings(ctx context.Context, settings Settings, opts SelectionOptions) Selection {
+// UseOllama lets this process use Ollama without setting it up first if the
+// environment has its address or it is the chosen provider.
+func UseOllama(ctx context.Context) {
+	if os.Getenv(gateway.OllamaAddressVar) != "" || gateway.NamesOllama(ActiveProvider(ctx), "") {
+		gateway.UseOllama()
+	}
+}
+
+// CheckOllama says why Ollama can't answer with the model, or returns nil.
+func CheckOllama(ctx context.Context, settings Settings, model string) error {
 	engine, err := NewRelayEngineForSettings(settings)
 	if err != nil {
-		return Selection{}
+		return err
 	}
-	return engine.EffectiveSelection(ctx, opts)
+	return engine.CheckOllama(ctx, model)
 }
 
 // ProviderConfigured reports whether provider has the key or address it needs.

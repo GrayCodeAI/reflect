@@ -143,6 +143,7 @@ func init() {
 	execCmd.Flags().StringVar(&execOutputFormat, "output", "text", "Alias for --output-format (e.g. --output ndjson)")
 	execCmd.Flags().Var(&execAutoLevel, "auto", autonomyFlagUsage)
 	execCmd.Flags().StringVarP(&execModel, "model", "m", "", "Model ID to use")
+	execCmd.Flags().StringVar(&provider, "provider", "", "Provider to use (openai, ollama, ...), if not the one that has the model")
 	execCmd.Flags().IntVar(&execMaxTurns, "max-turns", 0, "Maximum agentic turns (0 = unlimited)")
 	execCmd.Flags().DurationVar(&timeout, "timeout", 0, "Time budget for the run, such as 10m (0 = unlimited)")
 	execCmd.Flags().StringVar(&execAgent, "agent", "", "Agent persona to use (from Reflect user state)")
@@ -327,22 +328,14 @@ func runExec(command *cobra.Command, args []string) error {
 
 	// Resolve effective model/provider without mutating globals.
 	// Priority: agent model > --model > recipe model > settings > global > auto-detect.
-	effectiveModel, effectiveProvider := effectiveModelAndProvider(settings)
-	if m := recipeModel(recipe); m != "" {
-		effectiveModel = m
-	}
-	if execModel != "" {
-		effectiveModel = execModel
-	}
-	if agentModel != "" {
-		effectiveModel = agentModel
-	}
+	effectiveModel, effectiveProvider := effectiveModelAndProvider(settings, firstNonEmptyTrimmed(agentModel, execModel, recipeModel(recipe)))
 
 	// Create engine session
 	sess, cfgErr := newConfiguredSessionInWorkspace(cwd, settings, effectiveProvider, effectiveModel, systemPrompt, registry, logger.New(io.Discard, logger.Error), recipeMaxTurns(recipe, execMaxTurns))
 	if cfgErr != nil {
 		return cfgErr
 	}
+	effectiveModel = sess.Model()
 
 	limitUnattended(sess, ghaCtx)
 
@@ -1138,18 +1131,16 @@ func execOnceInWorktree(prompt string, attemptIdx int, gha GHAContext) (*ExecRes
 	if err != nil {
 		return nil, err
 	}
-	effectiveModel, effectiveProvider := effectiveModelAndProvider(settings)
-	if execModel != "" {
-		effectiveModel = execModel
-	}
+	agentModel := ""
 	if execAgent != "" {
 		agentDef, lookupErr := agents.Get(execAgent)
 		if lookupErr != nil {
 			return nil, fmt.Errorf("agent %q: %w", execAgent, lookupErr)
 		}
 		systemPrompt = agentDef.Prompt + "\n\n" + systemPrompt
-		effectiveModel = agentDef.Model
+		agentModel = agentDef.Model
 	}
+	effectiveModel, effectiveProvider := effectiveModelAndProvider(settings, firstNonEmptyTrimmed(agentModel, execModel))
 
 	registry, err := defaultRegistry(settings)
 	if err != nil {

@@ -64,7 +64,7 @@ var modelsStatusCmd = &cobra.Command{
 		}
 		cmd.Println(reflectconfig.FormatCatalogHealth(reflectconfig.CatalogHealthReport(ctx)))
 		cmd.Println()
-		modelName, _ := effectiveModelAndProvider(settings)
+		modelName, _ := effectiveModelAndProvider(settings, "")
 		if len(args) > 0 {
 			modelName = args[0]
 		}

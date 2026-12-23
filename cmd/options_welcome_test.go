@@ -39,7 +39,7 @@ func TestEffectiveModelAndProvider_ClearsWithoutCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	model, provider := effectiveModelAndProvider(reflectconfig.Settings{})
+	model, provider := effectiveModelAndProvider(reflectconfig.Settings{}, "")
 	if model != "" || provider != "" {
 		t.Fatalf("expected empty selection without credentials, got model=%q provider=%q", model, provider)
 	}
@@ -65,7 +65,7 @@ func TestEffectiveModelAndProvider_KeepsWithCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	model, provider := effectiveModelAndProvider(reflectconfig.Settings{})
+	model, provider := effectiveModelAndProvider(reflectconfig.Settings{}, "")
 	if provider == "" {
 		t.Fatalf("expected provider with credentials, got model=%q provider=%q", model, provider)
 	}

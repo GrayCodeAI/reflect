@@ -233,9 +233,15 @@ func loadEffectiveSettings() (reflectconfig.Settings, error) {
 }
 
 func resolveSelection(settings reflectconfig.Settings) reflectconfig.Selection {
+	return selectModel(settings, "")
+}
+
+// selectModel is what a run uses: the model called wanted, or what the user has
+// chosen if that is empty.
+func selectModel(settings reflectconfig.Settings, wanted string) reflectconfig.Selection {
 	return reflectconfig.EffectiveSelectionWithSettings(context.Background(), settings, reflectconfig.SelectionOptions{
 		ProviderOverride: firstNonEmptyTrimmed(provider, settings.Provider),
-		ModelOverride:    firstNonEmptyTrimmed(model, settings.Model),
+		ModelOverride:    firstNonEmptyTrimmed(wanted, model, settings.Model),
 	})
 }
 
@@ -244,10 +250,16 @@ func resolveSelection(settings reflectconfig.Settings) reflectconfig.Selection {
 // to 1.2.0 then hands the prompt to that other one, which could be a cloud
 // service; later versions fail at the first request instead.
 func checkPrivateProvider(settings reflectconfig.Settings, selection reflectconfig.Selection) error {
+	ctx := context.Background()
+	if gateway.NormalizeProviderID(selection.Provider) == configProviderOllama {
+		return reflectconfig.CheckOllama(ctx, settings, selection.Model)
+	}
 	if firstNonEmptyTrimmed(provider, settings.Provider) != "" {
 		return nil // an explicit choice is never replaced
 	}
-	ctx := context.Background()
+	if selection.Provider != resolveSelection(settings).Provider {
+		return nil // nor is that of a model by its name
+	}
 	stored := reflectconfig.ActiveProvider(ctx)
 	chosen := gateway.NormalizeProviderID(stored)
 	if chosen == "" || (chosen != configProviderOllama && !isCustomProvider(settings, chosen)) {
@@ -304,12 +316,13 @@ func startupSelection(settings reflectconfig.Settings) reflectconfig.Selection {
 	}
 }
 
-func effectiveModelAndProvider(settings reflectconfig.Settings) (string, string) {
+// effectiveModelAndProvider is selectModel, or the client of a custom harness.
+func effectiveModelAndProvider(settings reflectconfig.Settings, wanted string) (string, string) {
 	if p := mountedHarness.Load(); p != nil && p.Choice("model") != "model.relay" {
 		_, provider, model, _ := customHarnessBackend(*p)
 		return model, provider
 	}
-	selection := resolveSelection(settings)
+	selection := selectModel(settings, wanted)
 	if !selection.HasConfiguredDeployment {
 		return "", ""
 	}
@@ -331,16 +344,17 @@ func newStartupReflectSession(selection reflectconfig.Selection, systemPrompt st
 	return engine.NewSession(providerID, strings.TrimSpace(selection.Model), systemPrompt, registry)
 }
 
+// chosenFor is the selection of a run whose provider and model are known.
+func chosenFor(settings reflectconfig.Settings, provider, model string) reflectconfig.Selection {
+	selection := selectModel(settings, model)
+	selection.Provider = firstNonEmptyTrimmed(provider, selection.Provider)
+	selection.Model = firstNonEmptyTrimmed(model, selection.Model)
+	return selection
+}
+
 func newReflectSession(settings reflectconfig.Settings, effectiveProvider, effectiveModel, systemPrompt string, registry *tool.Registry) *engine.Session {
-	selection := resolveSelection(settings)
-	if strings.TrimSpace(selection.Provider) == "" {
-		selection.Provider = effectiveProvider
-	}
-	if strings.TrimSpace(selection.Model) == "" {
-		selection.Model = effectiveModel
-	}
-	sess := engine.NewReflectSessionForSettings(context.Background(), settings, selection, selection.Provider, selection.Model, systemPrompt, registry)
-	return sess
+	selection := chosenFor(settings, effectiveProvider, effectiveModel)
+	return engine.NewReflectSessionForSettings(context.Background(), settings, selection, selection.Provider, selection.Model, systemPrompt, registry)
 }
 
 // newConfiguredReflectSession is the non-interactive command composition root.
@@ -357,7 +371,7 @@ func newConfiguredSessionInWorkspace(cwd string, settings reflectconfig.Settings
 	}
 	var sess *engine.Session
 	if p.Choice("model") == "model.relay" {
-		if err := checkPrivateProvider(settings, resolveSelection(settings)); err != nil {
+		if err := checkPrivateProvider(settings, chosenFor(settings, effectiveProvider, effectiveModel)); err != nil {
 			return nil, err
 		}
 		sess = newReflectSession(settings, effectiveProvider, effectiveModel, systemPrompt, registry)
@@ -433,10 +447,7 @@ func newConfiguredReflectSessionFactory(settings reflectconfig.Settings, session
 		if err != nil {
 			return nil, err
 		}
-		effectiveModel, effectiveProvider := effectiveModelAndProvider(settings)
-		if strings.TrimSpace(modelOverride) != "" {
-			effectiveModel = modelOverride
-		}
+		effectiveModel, effectiveProvider := effectiveModelAndProvider(settings, modelOverride)
 		return newConfiguredSessionInWorkspace(cwd, settings, effectiveProvider, effectiveModel, systemPrompt, registry, sessionLogger, maxTurnsOverride...)
 	}
 }

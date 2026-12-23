@@ -141,6 +141,7 @@ Run reflect and use /config to set up your first provider.`, registeredProviderC
 		if os.Getenv(reflectconfig.EnvKeysVar) == "1" {
 			reflectconfig.UseEnvironmentKeys()
 		}
+		reflectconfig.UseOllama(cmd.Context())
 		if err := applyCwdFlag(); err != nil {
 			return err
 		}

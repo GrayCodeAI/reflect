@@ -78,7 +78,7 @@ func runEvalTools(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	modelName, providerName := effectiveModelAndProvider(settings)
+	modelName, providerName := effectiveModelAndProvider(settings, "")
 	sess, err := newConfiguredReflectSession(settings, providerName, modelName, systemPrompt, registry, nil)
 	if err != nil {
 		return err

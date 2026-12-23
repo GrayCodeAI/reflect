@@ -47,7 +47,7 @@ func TestDoctorReportProviderModelOrder(t *testing.T) {
 		Model:    "claude-sonnet-4-20250514",
 		Provider: "anthropic",
 	}
-	model, provider := effectiveModelAndProvider(settings)
+	model, provider := effectiveModelAndProvider(settings, "")
 	report := doctorReport(settings)
 	if model != "" && !strings.Contains(report, "Model: "+model) {
 		t.Errorf("report should show model %q, got:\n%s", model, report)

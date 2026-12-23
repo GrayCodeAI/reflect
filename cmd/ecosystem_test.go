@@ -9,7 +9,7 @@ import (
 
 func TestEcosystemCmdRuns(t *testing.T) {
 	settings := reflectconfig.Settings{}
-	model, provider := effectiveModelAndProvider(settings)
+	model, provider := effectiveModelAndProvider(settings, "")
 	if provider == "" {
 		provider = "auto"
 	}

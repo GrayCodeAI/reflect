@@ -223,8 +223,7 @@ func reviewProvider(ctx context.Context) (types.ChatProvider, reflectconfig.Sele
 	if err != nil {
 		return nil, reflectconfig.Selection{}, err
 	}
-	settings.Model = firstNonEmptyTrimmed(reviewRunModel, settings.Model)
-	selection := resolveSelection(settings)
+	selection := selectModel(settings, reviewRunModel)
 	if err := checkPrivateProvider(settings, selection); err != nil {
 		return nil, selection, err
 	}

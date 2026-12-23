@@ -99,10 +99,7 @@ func runMission(_ *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	effectiveModel, effectiveProvider := effectiveModelAndProvider(settings)
-	if missionModel != "" {
-		effectiveModel = missionModel
-	}
+	effectiveModel, effectiveProvider := effectiveModelAndProvider(settings, missionModel)
 
 	autonomy := missionAuto.level()
 

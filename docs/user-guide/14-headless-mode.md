@@ -60,6 +60,22 @@ Event types:
 
 ---
 
+## Model and Provider
+
+`--model` names the model of a run. Reflect uses it with the provider that has
+it, and `--provider` says which one if there are several:
+
+```bash
+reflect exec --model claude-sonnet-5-6 "Fix the failing test"
+reflect exec --provider openrouter --model openai/gpt-4o "Fix the failing test"
+reflect exec --provider ollama --model qwen3-coder "Fix the failing test"
+```
+
+Without `--model` a run uses the model that you have chosen with
+`reflect config model`.
+
+---
+
 ## Session Management
 
 ### Named Session

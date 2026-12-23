@@ -33,7 +33,7 @@ func TestLiveOpenCodeGoMiniMaxM3FullReflectPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	effectiveModel, effectiveProvider := effectiveModelAndProvider(settings)
+	effectiveModel, effectiveProvider := effectiveModelAndProvider(settings, "")
 	registry, err := defaultRegistry(settings)
 	if err != nil {
 		t.Fatal(err)

@@ -37,7 +37,7 @@ func usingCustomProvider() bool {
 	if err != nil {
 		return false
 	}
-	_, provider := effectiveModelAndProvider(settings)
+	_, provider := effectiveModelAndProvider(settings, "")
 	return isCustomProvider(settings, provider)
 }
 
