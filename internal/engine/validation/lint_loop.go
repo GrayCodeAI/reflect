@@ -1,219 +1,189 @@
 package validation
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"go/parser"
+	"go/scanner"
+	"go/token"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// LintLoop implements the "reflected_message" pattern from Aider: when an edit
-// tool produces a lint/syntax error, the error is automatically fed back as
-// context for the next iteration so the agent can self-correct.
+// LintLoop tells the agent about a syntax error right after the edit that made
+// it, while it still knows what it wanted.
+//
+// It looks only at the edited file. Whatever needs the whole project, such as
+// types and names from other files, belongs into the verification at the end
+// of a turn: halfway through a change, a compiler complains about what the next
+// edit is going to do.
 type LintLoop struct {
-	// MaxReflections is the maximum number of lint-fix retries per file per session.
-	// Default is 3.
+	// MaxReflections is how often one file is reported until it is correct.
 	MaxReflections int
 
-	// LintCommands maps file extensions to lint commands. The placeholder {file}
-	// in the command string is replaced with the actual file path.
-	LintCommands map[string]string
-
-	// Enabled controls whether the lint loop is active.
+	// Enabled controls whether the loop is active.
 	Enabled bool
 
-	// reflectionCounts tracks how many lint reflections have been issued per file
-	// in the current session.
-	reflectionCounts map[string]int
-	mu               sync.Mutex
+	mu       sync.Mutex
+	reported map[string]int
 }
 
-// LintResult holds the output of a lint command execution.
-type LintResult struct {
-	// File is the path that was linted.
-	File string
-
-	// Errors contains the individual error/warning lines from the linter.
-	Errors []string
-
-	// ExitCode is the process exit code (0 = pass, non-zero = failure).
-	ExitCode int
-}
-
-// DefaultLintCommands returns the standard set of lint commands for common languages.
-func DefaultLintCommands() map[string]string {
-	return map[string]string{
-		".go":   "go vet {file}",
-		".py":   "python -m py_compile {file}",
-		".ts":   "tsc --noEmit {file}",
-		".tsx":  "tsc --noEmit {file}",
-		".js":   "node --check {file}",
-		".jsx":  "node --check {file}",
-		".rs":   "rustc --edition 2021 --crate-type lib -Z parse-only {file}",
-		".rb":   "ruby -c {file}",
-		".sh":   "bash -n {file}",
-		".bash": "bash -n {file}",
-	}
-}
+const (
+	syntaxTimeout   = 10 * time.Second
+	maxSyntaxErrors = 5
+)
 
 // NewLintLoop creates a LintLoop with sensible defaults.
 func NewLintLoop() *LintLoop {
-	return &LintLoop{
-		MaxReflections:   3,
-		LintCommands:     DefaultLintCommands(),
-		Enabled:          true,
-		reflectionCounts: make(map[string]int),
-	}
+	return &LintLoop{MaxReflections: 3, Enabled: true}
 }
 
-// RunLint executes the appropriate lint command for the given file path.
-// It returns nil if no lint command is configured for the file type, or if
-// the lint passes cleanly. Returns a LintResult with errors if lint fails.
-func (ll *LintLoop) RunLint(path string) (*LintResult, error) {
-	if !ll.Enabled {
-		return nil, nil
-	}
-
-	ext := filepath.Ext(path)
-	if ext == "" {
-		return nil, nil
-	}
-
-	cmdTemplate, ok := ll.LintCommands[ext]
-	if !ok {
-		return nil, nil
-	}
-
-	// Replace {file} placeholder with the actual path
-	cmdStr := strings.ReplaceAll(cmdTemplate, "{file}", path)
-
-	// Parse command into executable and arguments
-	parts := strings.Fields(cmdStr)
-	if len(parts) == 0 {
-		return nil, fmt.Errorf("lint_loop: empty command for extension %s", ext)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, parts[0], parts[1:]...) // #nosec G204 -- command parsed from tool-configured command string (lint/test command)
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
-	if err == nil {
-		// Lint passed
-		return nil, nil
-	}
-
-	// Lint failed — parse errors from output
-	exitCode := 1
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		exitCode = exitErr.ExitCode()
-	}
-
-	// Combine stdout and stderr for error output
-	combined := stderr.String()
-	if combined == "" {
-		combined = stdout.String()
-	}
-
-	errors := parseLintErrors(combined)
-	if len(errors) == 0 {
-		// If we got an exit code but no parseable errors, include raw output
-		errors = []string{strings.TrimSpace(combined)}
-	}
-
-	return &LintResult{
-		File:     path,
-		Errors:   errors,
-		ExitCode: exitCode,
-	}, nil
-}
-
-// BuildReflectedMessage formats a LintResult into a message the agent can understand
-// and act upon in the next iteration.
-func (ll *LintLoop) BuildReflectedMessage(result *LintResult) string {
-	if result == nil || len(result.Errors) == 0 {
+// AfterEdit checks a file whose content went from before to after and returns
+// a message for the agent, or "" if there is nothing to say. An empty before
+// stands for a new file. A file that was already broken when the agent came is
+// left alone: it may be a template, or a dialect the check doesn't know.
+func (ll *LintLoop) AfterEdit(ctx context.Context, path, before, after string) string {
+	check := syntaxCheckFor(path)
+	if ll == nil || !ll.Enabled || check == nil || after == "" {
 		return ""
 	}
-
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("The edit to %s introduced lint errors:\n", result.File))
-	for _, e := range result.Errors {
-		b.WriteString(fmt.Sprintf("  %s\n", e))
+	found := check(ctx, after)
+	ll.mu.Lock()
+	reported := ll.reported[path]
+	if len(found) == 0 {
+		delete(ll.reported, path)
 	}
-	b.WriteString("Please fix these issues.")
+	ll.mu.Unlock()
+	if len(found) == 0 || reported >= ll.MaxReflections || (reported == 0 && before != "" && len(check(ctx, before)) > 0) {
+		return ""
+	}
+	ll.mu.Lock()
+	if ll.reported == nil {
+		ll.reported = make(map[string]int)
+	}
+	ll.reported[path]++
+	ll.mu.Unlock()
+
+	name := filepath.Base(path)
+	var b strings.Builder
+	fmt.Fprintf(&b, "The edit left a syntax error in %s:", path)
+	for i, problem := range found {
+		if i == maxSyntaxErrors {
+			fmt.Fprintf(&b, "\n  and %d more", len(found)-i)
+			break
+		}
+		fmt.Fprintf(&b, "\n  %s:%d: %s", name, problem.line, problem.text)
+	}
+	b.WriteString("\nCorrect it before you go on.")
 	return b.String()
 }
 
-// ShouldRetry returns true if the number of lint reflections for this file
-// has not yet reached MaxReflections.
-func (ll *LintLoop) ShouldRetry(reflectionCount int) bool {
-	return reflectionCount < ll.MaxReflections
+type syntaxError struct {
+	line int
+	text string
 }
 
-// RecordReflection increments the reflection counter for a file and returns
-// the new count. Thread-safe.
-func (ll *LintLoop) RecordReflection(path string) int {
-	ll.mu.Lock()
-	defer ll.mu.Unlock()
-	if ll.reflectionCounts == nil {
-		ll.reflectionCounts = make(map[string]int)
-	}
-	ll.reflectionCounts[path]++
-	return ll.reflectionCounts[path]
-}
-
-// ReflectionCount returns the current reflection count for a file. Thread-safe.
-func (ll *LintLoop) ReflectionCount(path string) int {
-	ll.mu.Lock()
-	defer ll.mu.Unlock()
-	if ll.reflectionCounts == nil {
-		return 0
-	}
-	return ll.reflectionCounts[path]
-}
-
-// ResetFile clears the reflection count for a specific file.
-func (ll *LintLoop) ResetFile(path string) {
-	ll.mu.Lock()
-	defer ll.mu.Unlock()
-	delete(ll.reflectionCounts, path)
-}
-
-// Reset clears all reflection counts.
-func (ll *LintLoop) Reset() {
-	ll.mu.Lock()
-	defer ll.mu.Unlock()
-	ll.reflectionCounts = make(map[string]int)
-}
-
-// parseLintErrors splits lint output into individual error lines, filtering
-// out empty lines and common noise.
-func parseLintErrors(output string) []string {
-	lines := strings.Split(output, "\n")
-	var errors []string
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
+// syntaxCheckFor returns the check for a kind of file. A check only reports
+// what it is sure of: nothing if its program is missing, too slow or fails in
+// an unknown way.
+func syntaxCheckFor(path string) func(context.Context, string) []syntaxError {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".go":
+		return goSyntax
+	case ".py":
+		return func(ctx context.Context, text string) []syntaxError {
+			// -I: a file named ast.py in the project must not be run.
+			return runSyntaxCheck(ctx, text, pythonErrorRe, "python3", "-I", "-c", pythonSyntax)
 		}
-		// Skip common noise lines
-		if strings.HasPrefix(trimmed, "Compiling") ||
-			strings.HasPrefix(trimmed, "Finished") ||
-			strings.HasPrefix(trimmed, "warning: unused") {
-			continue
+	case ".js":
+		return scriptSyntax
+	case ".mjs":
+		return func(ctx context.Context, text string) []syntaxError { return nodeSyntax(ctx, text, "module") }
+	case ".cjs":
+		return func(ctx context.Context, text string) []syntaxError { return nodeSyntax(ctx, text, "commonjs") }
+	case ".sh", ".bash":
+		return func(ctx context.Context, text string) []syntaxError {
+			return runSyntaxCheck(ctx, text, bashErrorRe, "bash", "--norc", "-n")
 		}
-		errors = append(errors, trimmed)
+	case ".rb":
+		return func(ctx context.Context, text string) []syntaxError {
+			return runSyntaxCheck(ctx, text, rubyErrorRe, "ruby", "-c", "-")
+		}
 	}
-	return errors
+	return nil
+}
+
+const pythonSyntax = `import ast, sys
+try:
+    ast.parse(sys.stdin.buffer.read())
+except SyntaxError as e:
+    sys.exit(f"syntax:{e.lineno or 0}: {e.msg}")`
+
+var (
+	pythonErrorRe = regexp.MustCompile(`(?m)^syntax:(\d+): (.+)$`)
+	bashErrorRe   = regexp.MustCompile(`(?m)^bash: line (\d+): (.*(?:syntax error|unexpected).*)$`)
+	rubyErrorRe   = regexp.MustCompile(`(?m)^-:(\d+): (.*syntax error.*)$`)
+	nodeErrorRe   = regexp.MustCompile(`(?s)^.*?\[stdin\]:(\d+)\n.*?\n(SyntaxError: [^\n]+)`)
+)
+
+func goSyntax(_ context.Context, text string) []syntaxError {
+	_, err := parser.ParseFile(token.NewFileSet(), "", text, parser.SkipObjectResolution)
+	var list scanner.ErrorList
+	if !errors.As(err, &list) {
+		return nil
+	}
+	found := make([]syntaxError, 0, len(list))
+	for _, e := range list {
+		found = append(found, syntaxError{e.Pos.Line, e.Msg})
+	}
+	return found
+}
+
+// scriptSyntax checks a .js file, which can be a module or not. The wrong kind
+// already fails at the first import, so the error further down is the real one.
+func scriptSyntax(ctx context.Context, text string) []syntaxError {
+	script := nodeSyntax(ctx, text, "commonjs")
+	if len(script) == 0 {
+		return nil
+	}
+	module := nodeSyntax(ctx, text, "module")
+	if len(module) == 0 || module[0].line >= script[0].line {
+		return module
+	}
+	return script
+}
+
+func nodeSyntax(ctx context.Context, text, kind string) []syntaxError {
+	found := runSyntaxCheck(ctx, text, nodeErrorRe, "node", "--input-type="+kind, "--check", "-")
+	if len(found) > 0 && strings.Contains(found[0].text, "'<'") {
+		return nil // JSX, which many projects keep in .js files
+	}
+	return found
+}
+
+// runSyntaxCheck gives text to a program that reads a script without running
+// it, and finds errors in its output with re: a line number and a message.
+func runSyntaxCheck(ctx context.Context, text string, re *regexp.Regexp, program string, args ...string) []syntaxError {
+	ctx, cancel := context.WithTimeout(ctx, syntaxTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, program, args...) // #nosec G204 -- fixed programs and arguments
+	cmd.Stdin = strings.NewReader(text)
+	cmd.WaitDelay = time.Second
+	out, err := cmd.CombinedOutput()
+	var failed *exec.ExitError
+	if !errors.As(err, &failed) || ctx.Err() != nil {
+		return nil
+	}
+	var found []syntaxError
+	for _, m := range re.FindAllSubmatch(out, -1) {
+		line, _ := strconv.Atoi(string(m[1]))
+		found = append(found, syntaxError{line, string(m[2])})
+	}
+	return found
 }

@@ -452,9 +452,7 @@ func (s *Session) isolateEvaluation(workDir, stateDir string, inlineOutputLimit 
 	p.ExperienceStore.Dir = filepath.Join(stateDir, "experience")
 	p.KnowledgeBase.Dir = filepath.Join(stateDir, "knowledge")
 	p.FeedbackCollector.Dir = filepath.Join(stateDir, "feedback")
-	// Trial verifiers own validation. The interactive lint loop invokes host
-	// commands from the process directory and cannot be scoped to the trial.
-	p.LintLoop.Enabled = false
+	// Trial verifiers own validation.
 	s.life.SetLintLoop(nil)
 }
 

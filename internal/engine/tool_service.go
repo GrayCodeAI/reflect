@@ -1191,7 +1191,14 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		}
 	}
 	// Also after a failure: a tool can stop halfway through its files.
-	result.changes = changes.done(s.deps.redactOutput)
+	changes.done(func(before, after shownFile) {
+		result.changes = append(result.changes, fileChange(before, after, s.deps.redactOutput))
+		if life := s.deps.lifecycle; life != nil {
+			if problem := life.LintLoop().AfterEdit(ctx, before.path, before.text, after.text); problem != "" {
+				result.problems = append(result.problems, problem)
+			}
+		}
+	})
 	return result
 }
 
@@ -1345,18 +1352,8 @@ func (s *ToolService) PostProcess(ctx context.Context, result toolExecResult, tu
 			}
 		}
 	}
-	if life != nil && life.LintLoop() != nil && life.LintLoop().Enabled && !isErr && (canonical == "Write" || canonical == "Edit") {
-		if p, ok := pathArgument(result.tc.Arguments); ok {
-			count := life.LintLoop().ReflectionCount(p)
-			if life.LintLoop().ShouldRetry(count) {
-				if lintResult, lintErr := life.LintLoop().RunLint(p); lintErr == nil && lintResult != nil {
-					if reflected := life.LintLoop().BuildReflectedMessage(lintResult); reflected != "" {
-						life.LintLoop().RecordReflection(p)
-						output += "\n\n" + reflected
-					}
-				}
-			}
-		}
+	for _, problem := range result.problems {
+		output += "\n\n" + problem
 	}
 	// P1-4: post-tool attribution for mutating tools not wired through the
 	// file-tool hooks (and shadow refresh after Bash). Idempotent for tools
@@ -1397,9 +1394,6 @@ func (s *ToolService) PostProcess(ctx context.Context, result toolExecResult, tu
 		if toolResult := life.Pipeline().PostToolExecution(result.tc.Name, result.tc.Arguments, output, execErr); toolResult != nil {
 			if toolResult.StallWarning != "" {
 				output += "\n\n" + toolResult.StallWarning
-			}
-			if toolResult.LintErrors != "" {
-				output += "\n\nLint: " + toolResult.LintErrors
 			}
 			if toolResult.RecoveryAction != "" && toolResult.ShouldRetry {
 				output += "\n\nRecovery suggestion: " + toolResult.RecoveryAction

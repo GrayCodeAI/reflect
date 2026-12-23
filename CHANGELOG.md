@@ -55,6 +55,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - The model request for a session's title is part of the usage and cost.
 - Asking the council no longer limits the rest of the session to one turn.
 - Missions no longer count a worker, a validation or a plan that was cut off as finished.
+- After an edit the agent hears only about real syntax errors in that file, and once. It used to be told that names from other files of a Go package are undefined, that a missing `tsc` or `rustc` is an error in the code, and everything twice.
 
 ## [1.3.1] — 2026-12-15
 

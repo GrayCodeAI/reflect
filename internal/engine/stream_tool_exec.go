@@ -55,6 +55,8 @@ type toolExecResult struct {
 	reason ToolTerminalReason
 	// changes are the files the call changed.
 	changes []FileChange
+	// problems are syntax errors the call left in files, for the model.
+	problems []string
 }
 
 // filePathArgKeys is the list of argument names that are conventionally

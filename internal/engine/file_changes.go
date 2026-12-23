@@ -78,21 +78,19 @@ func (c *fileChanges) begin(path string) {
 	}
 }
 
-// done returns what changed since begin, passing file contents through redact.
-func (c *fileChanges) done(redact func(string) string) []FileChange {
+// done calls changed with each file that is not what it was at begin.
+func (c *fileChanges) done(changed func(before, after shownFile)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var changes []FileChange
 	for _, before := range c.before {
 		after := readShown(before.path)
-		if before.opaque || after.opaque || (before.exists == after.exists && before.text == after.text) {
-			continue
+		if !before.opaque && !after.opaque && (before.exists != after.exists || before.text != after.text) {
+			changed(before, after)
 		}
-		changes = append(changes, fileChange(before, after, redact))
 	}
-	return changes
 }
 
+// fileChange describes a change, passing file contents through redact.
 func fileChange(before, after shownFile, redact func(string) string) FileChange {
 	change := FileChange{Path: before.path, Created: !before.exists, Deleted: !after.exists}
 	change.Old, change.New, change.Line = changedPart(before.text, after.text)

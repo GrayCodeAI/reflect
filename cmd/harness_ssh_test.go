@@ -76,7 +76,7 @@ func TestSSHWorkspaceProfileBindsOnlyRemoteTools(t *testing.T) {
 		if err := configureSessionStartup(s, reflectconfig.Settings{AutoCommit: &enabled}); err != nil {
 			return err
 		}
-		if s.AutoCommit() || s.LifecycleSvc().Pipeline().FileMentionDetector != nil || s.LifecycleSvc().Pipeline().LintLoop.Enabled || s.LifecycleSvc().Pipeline().TestLoop.Enabled {
+		if s.AutoCommit() || s.LifecycleSvc().Pipeline().FileMentionDetector != nil || s.LifecycleSvc().LintLoop() != nil || s.LifecycleSvc().Pipeline().TestLoop.Enabled {
 			t.Fatal("SSH session retained local workspace automation")
 		}
 		// Semi-auto (the former Basic read-auto behavior's surviving

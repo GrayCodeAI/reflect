@@ -147,7 +147,6 @@ func disableLocalWorkspaceAutomation(sess *engine.Session) {
 	p := life.Pipeline()
 	p.FileMentionDetector = nil
 	p.ErrorRecovery = nil
-	p.LintLoop.Enabled = false
 	p.TestLoop.Enabled = false
 	sess.SetVerifyLoopConfig(verifyloop.Config{})
 	sess.SetSkillInvocationsEnabled(false)

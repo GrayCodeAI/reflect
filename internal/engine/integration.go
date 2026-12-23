@@ -56,7 +56,6 @@ type IntegrationPipeline struct {
 	FileMentionDetector *history.FileMentionDetector
 
 	// Post-tool pipeline
-	LintLoop      *validation.LintLoop
 	TestLoop      *validation.TestLoop
 	StallDetector *control.StallDetector
 	ErrorRecovery *errs.ErrorRecovery
@@ -188,7 +187,6 @@ type PostResponseResult struct {
 // PostToolResult holds the aggregated results of the post-tool-execution pipeline.
 type PostToolResult struct {
 	StallWarning   string
-	LintErrors     string
 	TestFailures   string
 	RecoveryAction string
 	ShouldRetry    bool
@@ -234,7 +232,6 @@ func NewIntegrationPipeline() *IntegrationPipeline {
 		FileMentionDetector: history.NewFileMentionDetector("."),
 
 		// Post-tool
-		LintLoop:      validation.NewLintLoop(),
 		TestLoop:      validation.NewTestLoop(),
 		StallDetector: control.NewStallDetector(),
 		ErrorRecovery: errs.NewErrorRecovery(),
@@ -439,8 +436,8 @@ func (p *IntegrationPipeline) PostResponse(response string, messages []types.Rel
 // errToolRefused marks a call that a rule or the user refused: it never ran.
 var errToolRefused = errors.New("tool call refused")
 
-// PostToolExecution runs checks after a tool completes: stall detection, lint,
-// test, error recovery, workspace state update, timeline record, and command
+// PostToolExecution runs checks after a tool completes: stall detection, test,
+// error recovery, workspace state update, timeline record, and command
 // history update.
 func (p *IntegrationPipeline) PostToolExecution(toolName string, args map[string]interface{}, output string, err error) *PostToolResult {
 	p.mu.Lock()
@@ -455,21 +452,10 @@ func (p *IntegrationPipeline) PostToolExecution(toolName string, args map[string
 		result.StallWarning = stallResult.Suggestion
 	}
 	if errors.Is(err, errToolRefused) {
-		return result // nothing to lint, to recover from or to record
+		return result // nothing to recover from or to record
 	}
 
-	// 2. Run lint if a file was edited
-	if isFileEditTool(toolName) {
-		filePath := integrationExtractFilePath(args)
-		if filePath != "" {
-			lintResult, lintErr := p.LintLoop.RunLint(filePath)
-			if lintErr == nil && lintResult != nil && lintResult.ExitCode != 0 {
-				result.LintErrors = p.LintLoop.BuildReflectedMessage(lintResult)
-			}
-		}
-	}
-
-	// 3. Run tests if code was modified
+	// 2. Run tests if code was modified
 	if isCodeModifyTool(toolName) && err == nil {
 		// Only flag test failures; actual test execution happens in the loop
 		filePath := integrationExtractFilePath(args)
@@ -479,7 +465,7 @@ func (p *IntegrationPipeline) PostToolExecution(toolName string, args map[string
 		}
 	}
 
-	// 4. Attempt error recovery if the tool failed
+	// 3. Attempt error recovery if the tool failed
 	if err != nil && p.ErrorRecovery != nil {
 		recoveryCtx := &errs.RecoveryContext{
 			Error:        err,
@@ -494,7 +480,7 @@ func (p *IntegrationPipeline) PostToolExecution(toolName string, args map[string
 		}
 	}
 
-	// 5. Update workspace state
+	// 4. Update workspace state
 	if isFileEditTool(toolName) {
 		filePath := integrationExtractFilePath(args)
 		if filePath != "" {
@@ -502,10 +488,10 @@ func (p *IntegrationPipeline) PostToolExecution(toolName string, args map[string
 		}
 	}
 
-	// 6. Record on timeline
+	// 5. Record on timeline
 	p.Timeline.AddAction(toolName, integrationExtractFilePath(args), 0)
 
-	// 7. Update command history for Bash calls
+	// 6. Update command history for Bash calls
 	if toolName == "Bash" {
 		cmd := ""
 		if c, ok := args["command"]; ok {
@@ -629,7 +615,6 @@ func (p *IntegrationPipeline) FormatPipelineStatus() string {
 	b.WriteString(formatStatus("  FileMentionDetector", p.FileMentionDetector != nil))
 
 	b.WriteString("\nPost-Tool Pipeline:\n")
-	b.WriteString(formatStatus("  LintLoop", p.LintLoop != nil))
 	b.WriteString(formatStatus("  TestLoop", p.TestLoop != nil))
 	b.WriteString(formatStatus("  StallDetector", p.StallDetector != nil))
 	b.WriteString(formatStatus("  ErrorRecovery", p.ErrorRecovery != nil))

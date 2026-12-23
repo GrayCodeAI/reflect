@@ -40,7 +40,9 @@ func TestFileChangesShowOnlyWhatChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := c.done(func(s string) string { return strings.ReplaceAll(s, "hunter2", "[hidden]") })
+	redact := func(s string) string { return strings.ReplaceAll(s, "hunter2", "[hidden]") }
+	var got []FileChange
+	c.done(func(before, after shownFile) { got = append(got, fileChange(before, after, redact)) })
 	want := []FileChange{
 		{
 			Path: filepath.Join(dir, "edited.txt"), Line: 17,
