@@ -63,3 +63,23 @@ func TestPromptAfterStopIsNotLostWithTheStoppedTurn(t *testing.T) {
 		t.Errorf("started = %d, waiting = %v, messages = %d; want the prompt to run now", started, m.waiting, m.session.MessageCount())
 	}
 }
+
+func TestCommandPaletteRunsTheChosenCommand(t *testing.T) {
+	isolateChatCommandSweepEnv(t)
+	m := newTestChatModel()
+	m.commandPalette = NewCommandPalette(80)
+	m.commandPalette.Open()
+	for _, r := range "quit" {
+		m, _ = sendMsg(t, m, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	if sel := m.commandPalette.Selected(); sel == nil || sel.Action != "/quit" {
+		t.Fatalf("selected %+v", sel)
+	}
+	m, cmd := sendMsg(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatalf("quitting = %v, but the program was not told to end", m.quitting)
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("the command of /quit does not end the program")
+	}
+}

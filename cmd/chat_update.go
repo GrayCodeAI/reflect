@@ -276,10 +276,11 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if action != "" {
 					// Execute the selected command
 					m.commandPalette.Close()
-					result, _ := m.handleCommand(action)
+					result, cmd := m.handleCommand(action)
 					if cm, ok := result.(chatModel); ok {
 						m = cm
 					}
+					paletteCmd = tea.Batch(paletteCmd, cmd)
 					m.viewDirty = true
 					m.updateViewportContent()
 				}
