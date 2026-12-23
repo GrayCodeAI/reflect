@@ -361,3 +361,19 @@ func truncateLabel(s string, n int) string {
 	}
 	return s
 }
+
+// StopBackgroundCommands ends the background tasks, monitors and jobs that
+// still run. They have process groups of their own, so they would go on after
+// Reflect has ended.
+func StopBackgroundCommands() {
+	var ids []string
+	for _, task := range taskruntime.Default.List() {
+		if task.Kind != taskruntime.KindAgent && taskruntime.Default.Kill(task.ID) == nil {
+			ids = append(ids, task.ID)
+		}
+	}
+	if len(ids) > 0 {
+		taskruntime.Default.WaitIDs(ids, 3*time.Second)
+	}
+	_ = jobsRegistry.Close()
+}

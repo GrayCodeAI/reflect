@@ -1,15 +1,18 @@
 package cmd
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	reflectgateway "github.com/GrayCodeAI/reflect/internal/provider/gateway"
+	"github.com/GrayCodeAI/reflect/internal/tool"
 )
 
 func TestFriendlyErrorNil(t *testing.T) {
@@ -558,6 +561,25 @@ func TestRunWithPanicRecovery_UsesPackageSaveFn(t *testing.T) {
 	}()
 	if !<-done {
 		t.Error("panicSaveFn should be invoked on panic recovery")
+	}
+}
+
+func TestBackgroundCommandsEndWithReflect(t *testing.T) {
+	dir := t.TempDir()
+	ctx := tool.WithToolContext(t.Context(), &tool.ToolContext{WorkingDir: dir})
+	err := RunWithPanicRecovery(func() error {
+		_, bashErr := tool.BashTool{}.Execute(ctx, json.RawMessage(`{"command":"sleep 4; touch bash","run_in_background":true}`))
+		_, monitorErr := tool.MonitorTool{}.Execute(ctx, json.RawMessage(`{"command":"sleep 4; touch monitor"}`))
+		_, jobErr := tool.JobsTool{}.Execute(ctx, json.RawMessage(`{"action":"run","command":"sleep 4; touch job"}`))
+		return errors.Join(bashErr, monitorErr, jobErr)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Second)
+	left, err := os.ReadDir(dir)
+	if err != nil || len(left) != 0 {
+		t.Errorf("commands went on after Reflect ended: %v, %v", left, err)
 	}
 }
 

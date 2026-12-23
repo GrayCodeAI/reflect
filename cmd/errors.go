@@ -13,6 +13,7 @@ import (
 
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/GrayCodeAI/reflect/internal/tool"
 )
 
 // friendlyError translates a raw error into a user-friendly message with an
@@ -41,7 +42,9 @@ var panicSaveFn func()
 // incrementally, so no saveFn loses at most the in-flight message.
 func RunWithPanicRecovery(fn func() error) (err error) {
 	defer panicRecovery(panicSaveFn)
-	return fn()
+	err = fn()
+	tool.StopBackgroundCommands()
+	return err
 }
 
 func panicRecovery(saveFn func()) {
