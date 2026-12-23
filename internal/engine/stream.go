@@ -840,7 +840,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 					streamErr = nil
 					break
 				}
-				ch <- StreamEvent{Type: "error", Content: "The model produced internal reasoning but no reply."}
+				emit(StreamEvent{Type: "error", Content: "The model produced internal reasoning but no reply."})
 				result.Close()
 				return
 			}

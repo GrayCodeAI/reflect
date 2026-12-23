@@ -100,6 +100,25 @@ func runPrintWithMode(text string, mode engine.WorkMode) error {
 	var lastUsage *engine.StreamUsage
 	turns := 1 // One print invocation is one user turn, even if usage arrives in parts.
 	started := time.Now()
+	// The partial answer is printed and saved like a whole one, but the run
+	// fails: scripts must not take it for a finished task.
+	finish := func(failure error) error {
+		switch outputFormat {
+		case "text":
+			if printed.Len() > 0 || failure == nil {
+				finishPrintTextResponse(printed.String())
+			}
+			printTextUsageFooter(lastUsage, started, turns, effectiveModel)
+		case "transcript":
+			printTranscript(sessionID, effectiveModel, printed.String(), lastUsage, started, turns)
+		case "json", "stream-json":
+			writePrintResult(printed.String(), sessionID, sess, failure)
+		}
+		if !noSessionPersistence {
+			saveRelaySession(sessionID, sess, lock)
+		}
+		return failure
+	}
 	for ev := range ch {
 		switch ev.Type {
 		case "content":
@@ -142,49 +161,15 @@ func runPrintWithMode(text string, mode engine.WorkMode) error {
 				writePrintUsageEvent(sessionID, ev.Usage)
 			}
 		case "error":
-			if outputFormat == "stream-json" {
-				writePrintResult(printed.String(), sessionID, sess, true, []string{ev.Content})
-			}
-			return fmt.Errorf("%s", ev.Content)
+			return finish(errors.New(ev.Content))
 		case "done":
-			// The partial answer is printed and saved like a whole one, but
-			// the run fails: scripts must not take it for a finished task.
-			incomplete := ev.Incomplete()
-			var problems []string
-			if incomplete != nil {
-				problems = []string{incomplete.Error()}
-			}
-			switch outputFormat {
-			case "text":
-				finishPrintTextResponse(printed.String())
-				printTextUsageFooter(lastUsage, started, turns, effectiveModel)
-			case "transcript":
-				printTranscript(sessionID, effectiveModel, printed.String(), lastUsage, started, turns)
-			case "json", "stream-json":
-				writePrintResult(printed.String(), sessionID, sess, incomplete != nil, problems)
-			}
-			if !noSessionPersistence {
-				saveRelaySession(sessionID, sess, lock)
-			}
-			return incomplete
+			return finish(ev.Incomplete())
 		}
 	}
 	if err := <-streamErrors; err != nil {
-		return err
+		return finish(err)
 	}
-	switch outputFormat {
-	case "text":
-		finishPrintTextResponse(printed.String())
-		printTextUsageFooter(lastUsage, started, turns, effectiveModel)
-	case "json":
-		writePrintResult(printed.String(), sessionID, sess, false, nil)
-	case "stream-json":
-		writePrintResult(printed.String(), sessionID, sess, false, nil)
-	}
-	if !noSessionPersistence {
-		saveRelaySession(sessionID, sess, lock)
-	}
-	return nil
+	return finish(errors.New("the run ended without a result"))
 }
 
 // applyPrintWorkMode forces mode on a print session when mode is
@@ -316,19 +301,19 @@ func renderPrintResponse(s string, markdown, color bool) string {
 	return renderMarkdown(s, w)
 }
 
-func writePrintResult(result, sessionID string, sess *engine.Session, isError bool, errors []string) {
+func writePrintResult(result, sessionID string, sess *engine.Session, failure error) {
 	event := map[string]interface{}{
 		"type":           "result",
 		"subtype":        "success",
-		"is_error":       isError,
+		"is_error":       failure != nil,
 		"result":         result,
 		"session_id":     sessionID,
 		"uuid":           genID(),
 		"total_cost_usd": sess.CostValue().Total(),
 	}
-	if isError {
+	if failure != nil {
 		event["subtype"] = "error_during_execution"
-		event["errors"] = errors
+		event["errors"] = []string{failure.Error()}
 	}
 	if outputFields != "" {
 		event = filterFields(event, parseFieldList(outputFields))
@@ -471,7 +456,7 @@ func runRepl() error {
 	for {
 		_, _ = fmt.Fprint(os.Stderr, "\n> ")
 		input, err := reader.ReadString('\n')
-		if err != nil {
+		if err != nil && (input == "" || !errors.Is(err, io.EOF)) {
 			if errors.Is(err, io.EOF) {
 				fmt.Fprintln(os.Stderr, "")
 				return nil
@@ -549,21 +534,21 @@ func runRepl() error {
 				if outputFormat == "stream-json" && ev.Usage != nil {
 					writePrintUsageEvent(sessionID, ev.Usage)
 				}
-			case "error":
-				if outputFormat == "stream-json" {
-					writePrintResult(printed.String(), sessionID, sess, true, []string{ev.Content})
+			case "error", "done":
+				failure := ev.Incomplete()
+				if ev.Type == "error" {
+					failure = errors.New(ev.Content)
 				}
-				fmt.Fprintf(os.Stderr, "%s\n", auditTint(fmt.Sprintf("Error: %s", ev.Content), errorCoral))
-			case "done":
 				switch outputFormat {
 				case "text":
 					if !strings.HasSuffix(printed.String(), "\n") {
 						fmt.Println()
 					}
-				case "json":
-					writePrintResult(printed.String(), sessionID, sess, false, nil)
-				case "stream-json":
-					writePrintResult(printed.String(), sessionID, sess, false, nil)
+				case "json", "stream-json":
+					writePrintResult(printed.String(), sessionID, sess, failure)
+				}
+				if failure != nil {
+					fmt.Fprintf(os.Stderr, "%s\n", auditTint(fmt.Sprintf("Error: %v", failure), errorCoral))
 				}
 				if !noSessionPersistence {
 					saveRelaySession(sessionID, sess, lock)

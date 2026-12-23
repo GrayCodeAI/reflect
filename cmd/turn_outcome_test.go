@@ -131,16 +131,27 @@ func TestHeadlessExitCodeTellsWhetherTheTaskFinished(t *testing.T) {
 		{"print", "All done.", true, []string{"-p", "say done"}},
 		{"print, turn limit", "turn limit", false, []string{"-p", "--output-format", "json", "--max-turns", "2", "LOOP please"}},
 		{"print, provider failure", "invalid key", false, []string{"-p", "--output-format", "json", "FAIL please"}},
-		{"print, time limit", "time budget", false, []string{"-p", "--output-format", "json", "--timeout", "8s", "SLOW please"}},
+		{"print json, provider failure", `"is_error":true`, false, []string{"-p", "--output-format", "json", "FAIL please"}},
+		{"print, time is up", "time budget exhausted", false, []string{"-p", "--timeout", "8s", "SLOW please"}},
+		{"print json, time is up", `"is_error":true`, false, []string{"-p", "--output-format", "json", "--timeout", "8s", "SLOW please"}},
+		{"repl, last line", "All done.", true, []string{"--repl"}},
+		{"repl, cut off", `"is_error":true`, true, []string{"--repl", "--output-format", "json"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 			defer cancel()
-			output, err := cliProject(t, provider)(ctx, tc.args...).CombinedOutput()
+			cmd := cliProject(t, provider)(ctx, tc.args...)
+			if tc.args[0] == "--repl" {
+				cmd.Stdin = strings.NewReader("CUT please")
+			}
+			output, err := cmd.CombinedOutput()
 			out := string(output)
 			if (err == nil) != tc.ok || !strings.Contains(out, tc.want) {
-				t.Fatalf("err = %v, want success = %v and %q in:\n%s", err, tc.ok, tc.want, out)
+				t.Errorf("err = %v, want success = %v and %q in:\n%s", err, tc.ok, tc.want, out)
+			}
+			if saved, _ := filepath.Glob(filepath.Join(cmd.Dir, "..", "state", "sessions", "*.jsonl")); len(saved) != 1 {
+				t.Errorf("the session cannot be continued, saved: %v", saved)
 			}
 		})
 	}
