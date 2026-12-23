@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/GrayCodeAI/reflect/internal/engine/cost"
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 )
@@ -58,5 +59,24 @@ func TestSession_GenerateTitle_DeterministicFallback(t *testing.T) {
 		if !found {
 			t.Errorf("expected SessionTitleFact with %q in journal", title)
 		}
+	}
+}
+
+// The request for the title costs money like any other, but isn't part of the
+// conversation, so it says nothing about how full the context is.
+func TestGenerateTitleCountsItsUsage(t *testing.T) {
+	cost.RegisterLivePricing("title-model", 10, 100)
+	sess := NewSessionWithClient(newMockClient(mockTextResponse("Websocket leak")), "test", "title-model", "", tool.NewRegistry(), true)
+	sess.AddUser("Fix memory leak in websocket listener")
+	before := sess.ContextUsedTokens()
+	title, err := sess.GenerateTitle(t.Context())
+	if err != nil || title != "Websocket leak" {
+		t.Fatalf("title %q, %v", title, err)
+	}
+	if got := sess.CostValue().Snapshot(); got.PromptTokens != 50 || got.CompletionTokens != 20 || got.TotalCostUSD != 0.0025 {
+		t.Fatalf("counted %+v", got)
+	}
+	if after := sess.ContextUsedTokens(); after != before {
+		t.Fatalf("the context went from %d to %d tokens", before, after)
 	}
 }

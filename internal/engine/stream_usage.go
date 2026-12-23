@@ -75,19 +75,30 @@ func updateResolvedRoute(provider, model string, route *types.ResolvedRoute) (st
 // It returns this request's cost delta (0 for nil/empty usage or unpriced
 // models) so the caller can attribute spend to the enclosing turn span.
 func (s *Session) recordStreamUsage(ch chan<- StreamEvent, providerUsage *types.RelayUsage, provider, model, taskType string, apiStart time.Time, estimated bool) float64 {
-	if providerUsage == nil {
+	if emptyUsage(providerUsage) {
 		return 0
 	}
-	prompt, completion := providerUsage.PromptTokens, providerUsage.CompletionTokens
-	if prompt <= 0 && completion <= 0 && providerUsage.CacheReadTokens <= 0 && providerUsage.CacheCreationTokens <= 0 {
-		return 0
-	}
-	provider = strings.TrimSpace(provider)
-	model = strings.TrimSpace(model)
-	s.RecordAPIUsage(prompt, completion)
+	s.RecordAPIUsage(providerUsage.PromptTokens, providerUsage.CompletionTokens)
 	if !estimated {
 		s.recordPressureSample(providerUsage)
 	}
+	return s.recordUsage(ch, providerUsage, provider, model, taskType, apiStart, estimated)
+}
+
+func emptyUsage(u *types.RelayUsage) bool {
+	return u == nil || (u.PromptTokens <= 0 && u.CompletionTokens <= 0 && u.CacheReadTokens <= 0 && u.CacheCreationTokens <= 0)
+}
+
+// recordUsage bills a request to the session. Requests beside the
+// conversation, such as the one for its title, call it directly: they say
+// nothing about how full the context is.
+func (s *Session) recordUsage(ch chan<- StreamEvent, providerUsage *types.RelayUsage, provider, model, taskType string, apiStart time.Time, estimated bool) float64 {
+	if emptyUsage(providerUsage) {
+		return 0
+	}
+	prompt, completion := providerUsage.PromptTokens, providerUsage.CompletionTokens
+	provider = strings.TrimSpace(provider)
+	model = strings.TrimSpace(model)
 	costBefore := s.CostValue().Total()
 	s.CostValue().AddForModel(model, prompt, completion)
 	// Counters-only cache/thinking feeding: Relay PromptTokens already

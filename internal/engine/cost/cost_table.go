@@ -26,22 +26,36 @@ func RegisterLivePricing(model string, inputPerM, outputPerM float64) {
 	livePricing.Store(model, [2]float64{inputPerM, outputPerM})
 }
 
+// ModelPricing returns a model's rates per million tokens. Without a listed
+// price they are a guess, or zero; see PriceKnown.
 func ModelPricing(modelName string) (inputPricePerM, outputPricePerM float64) {
+	inputPricePerM, outputPricePerM, _ = pricing(modelName)
+	return inputPricePerM, outputPricePerM
+}
+
+// PriceKnown reports whether the catalog or the provider lists a price for
+// the model, which can be zero.
+func PriceKnown(modelName string) bool {
+	_, _, known := pricing(modelName)
+	return known
+}
+
+func pricing(modelName string) (inputPricePerM, outputPricePerM float64, known bool) {
 	modelName = strings.TrimSpace(modelName)
 	if v, ok := livePricing.Load(modelName); ok {
 		if p, ok := v.([2]float64); ok {
-			return p[0], p[1]
+			return p[0], p[1], true
 		}
 	}
 	info, ok := routing.Find(modelName)
 	if ok {
-		return info.InputPrice, info.OutputPrice
+		return info.InputPrice, info.OutputPrice, info.PriceKnown
 	}
 	// Fall back to tier-based defaults so routing decisions still produce
 	// meaningful cost estimates even when the catalog lacks pricing data.
 	tier := routing.CostTierOf(modelName)
 	if d, ok := tierDefaults[tier]; ok {
-		return d[0], d[1]
+		return d[0], d[1], false
 	}
-	return 3.0, 15.0
+	return 3.0, 15.0, false
 }

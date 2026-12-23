@@ -132,8 +132,11 @@ type ModelInfo struct {
 	ContextSize int     `json:"context_size"`
 	InputPrice  float64 `json:"input_price_per_million"`
 	OutputPrice float64 `json:"output_price_per_million"`
-	Description string  `json:"description,omitempty"`
-	Recommended bool    `json:"recommended,omitempty"`
+	// PriceKnown is false when the catalog has no price; the prices are then
+	// zero, which doesn't mean free.
+	PriceKnown  bool   `json:"price_known,omitempty"`
+	Description string `json:"description,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
 }
 
 func fromEngineModel(model relayengine.Model) ModelInfo {
@@ -141,6 +144,7 @@ func fromEngineModel(model relayengine.Model) ModelInfo {
 		Name: model.ID, Provider: model.ProviderID,
 		ContextSize: model.ContextWindow,
 		InputPrice:  model.InputPricePer1M, OutputPrice: model.OutputPricePer1M,
+		PriceKnown:  model.PriceKnown,
 		Description: model.Description,
 	}
 }
