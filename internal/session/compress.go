@@ -1,17 +1,22 @@
 package session
 
 import (
-	"bufio"
+	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/eventlog/zstdz"
+	"github.com/GrayCodeAI/reflect/internal/safewrite"
 )
 
-// CompressOldSessions gzips session files older than maxAge.
+// CompressOldSessions compresses session files older than maxAge into the
+// .jsonl.zstd encoding, which every reader of the store knows.
 // Returns the number of sessions compressed.
 func CompressOldSessions(maxAge time.Duration) (int, error) {
 	dir := sessionsDir()
@@ -24,177 +29,106 @@ func CompressOldSessions(maxAge time.Duration) (int, error) {
 	cutoff := time.Now().Add(-maxAge)
 
 	for _, e := range entries {
-		ext := filepath.Ext(e.Name())
-		if ext != ".jsonl" && ext != ".json" {
-			continue
+		path := filepath.Join(dir, e.Name())
+		switch filepath.Ext(path) {
+		case ".gz":
+			_ = restoreGzipped(path)
+		case ".jsonl":
+			info, err := e.Info()
+			if err != nil || !info.ModTime().Before(cutoff) {
+				continue
+			}
+			if compressFile(path, info.ModTime()) == nil {
+				compressed++
+			}
 		}
-
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		if !info.ModTime().Before(cutoff) {
-			continue
-		}
-
-		srcPath := filepath.Join(dir, e.Name())
-		dstPath := srcPath + ".gz"
-
-		// Skip if already compressed
-		if _, err := os.Stat(dstPath); err == nil {
-			continue
-		}
-
-		if err := compressFile(srcPath, dstPath); err != nil {
-			continue
-		}
-
-		// Remove the original after successful compression
-		_ = os.Remove(srcPath)
-		compressed++
 	}
 	return compressed, nil
 }
 
-// DecompressSession decompresses a .jsonl.gz file for loading.
+// DecompressSession loads a session that CompressOldSessions compressed.
 func DecompressSession(id string) (*Session, error) {
 	if err := ValidateID(id); err != nil {
 		return nil, err
 	}
-	dir := sessionsDir()
+	if _, err := os.Stat(jsonlPathForCompressed(id, true)); err != nil {
+		return nil, fmt.Errorf("no compressed session found for %s", id)
+	}
+	return Load(id)
+}
 
-	// Try .jsonl.gz first, then .json.gz
-	var gzPath string
-	for _, ext := range []string{".jsonl.gz", ".json.gz"} {
-		candidate := filepath.Join(dir, idElem(id)+ext)
-		if _, err := os.Stat(candidate); err == nil {
-			gzPath = candidate
+// compressFile replaces a .jsonl session with its .jsonl.zstd encoding. The
+// lines that fileSummary shows in the session list stay plain text.
+func compressFile(path string, modTime time.Time) error {
+	dst := path + ".zstd"
+	if _, err := os.Stat(dst); err == nil {
+		return fmt.Errorf("%s already exists", dst)
+	}
+	if detectCompression(path) == JsonlCompressionZstd {
+		return os.Rename(path, dst) // an older SaveWithZstd wrote it under this name
+	}
+	data, err := os.ReadFile(path) // #nosec G304 -- path built from sessionsDir() + directory entry name from os.ReadDir
+	if err != nil {
+		return err
+	}
+	plain := 0
+	for range 10 {
+		end := bytes.IndexByte(data[plain:], '\n')
+		if end < 0 {
+			break
+		}
+		var row struct{ Role, Content string }
+		_ = json.Unmarshal(data[plain:plain+end], &row)
+		plain += end + 1
+		if row.Role == "user" && row.Content != "" {
 			break
 		}
 	}
-	if gzPath == "" {
-		return nil, fmt.Errorf("no compressed session found for %s", id)
+	if plain == 0 {
+		return errors.New("session has no complete line")
 	}
-
-	f, err := os.Open(gzPath) // #nosec G304 -- path built from sessionsDir()+session ID with fixed compressed extensions
+	frame, err := zstdz.CompressFrame(data[plain:])
 	if err != nil {
-		return nil, fmt.Errorf("open compressed session: %w", err)
+		return err
+	}
+	if err := safewrite.WriteFile(dst, append(data[:plain:plain], frame...)); err != nil {
+		return err
+	}
+	_ = os.Chtimes(dst, modTime, modTime) // the session list is sorted by it
+	return os.Remove(path)
+}
+
+// restoreGzipped puts back a session that an earlier version stored as .gz.
+// Nothing reads that encoding, so the session was gone for the user.
+func restoreGzipped(gzPath string) error {
+	path := gzPath[:len(gzPath)-len(".gz")]
+	for _, other := range []string{path, path + ".zstd"} {
+		if _, err := os.Stat(other); err == nil {
+			return fmt.Errorf("%s already exists", other)
+		}
+	}
+	f, err := os.Open(gzPath) // #nosec G304 -- path built from sessionsDir() + directory entry name from os.ReadDir
+	if err != nil {
+		return err
 	}
 	defer func() { _ = f.Close() }()
-
 	gz, err := gzip.NewReader(f)
 	if err != nil {
-		return nil, fmt.Errorf("gzip reader: %w", err)
+		return err
 	}
-	defer func() { _ = gz.Close() }()
-
-	// Determine format based on original extension
-	isJSONL := filepath.Ext(gzPath[:len(gzPath)-3]) == ".jsonl"
-
-	if isJSONL {
-		return parseJSONLFromReader(id, gz)
-	}
-	return parseLegacyJSONFromReader(id, gz)
-}
-
-func compressFile(src, dst string) (err error) {
-	in, err := os.Open(src) // #nosec G304 -- src is an internal session file path built by the session store
+	data, err := io.ReadAll(gz)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = in.Close() }()
-
-	// 0600: the compressed file holds the same private session history as the
-	// source JSONL; os.Create would leave it group/world-readable.
-	out, err := os.OpenFile(dst, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600) // #nosec G304 -- dst is an internal session file path built by the session store
-	if err != nil {
+	if err := safewrite.WriteFile(path, data); err != nil {
 		return err
 	}
-	// Capture the close error: the caller deletes the original once this returns
-	// nil, so a failed final flush must surface as an error (and discard the
-	// truncated .gz) rather than silently replacing the source with a bad copy.
-	defer func() {
-		if cerr := out.Close(); cerr != nil && err == nil {
-			err = cerr
-			_ = os.Remove(dst)
-		}
-	}()
-
-	gw := gzip.NewWriter(out)
-	if _, copyErr := io.Copy(gw, in); copyErr != nil {
-		_ = gw.Close()
-		_ = os.Remove(dst)
-		return copyErr
+	// The first line of a .jsonl and the whole of a .json hold the time.
+	var header struct {
+		UpdatedAt time.Time `json:"updated_at"`
 	}
-	if closeErr := gw.Close(); closeErr != nil {
-		_ = os.Remove(dst)
-		return closeErr
+	if json.NewDecoder(bytes.NewReader(data)).Decode(&header) == nil && !header.UpdatedAt.IsZero() {
+		_ = os.Chtimes(path, header.UpdatedAt, header.UpdatedAt)
 	}
-	return nil
-}
-
-func parseJSONLFromReader(id string, r io.Reader) (*Session, error) {
-	var s Session
-	s.ID = id
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
-	firstLine := true
-
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-
-		if firstLine {
-			firstLine = false
-			var meta map[string]interface{}
-			if err := json.Unmarshal(line, &meta); err != nil {
-				return nil, err
-			}
-			if v, ok := meta["model"].(string); ok {
-				s.Model = v
-			}
-			if v, ok := meta["provider"].(string); ok {
-				s.Provider = v
-			}
-			if v, ok := meta["cwd"].(string); ok {
-				s.CWD = v
-			}
-			if v, ok := meta["name"].(string); ok {
-				s.Name = v
-			}
-			if v, ok := meta["created_at"].(string); ok {
-				s.CreatedAt, _ = time.Parse(time.RFC3339, v)
-			}
-			if v, ok := meta["updated_at"].(string); ok {
-				s.UpdatedAt, _ = time.Parse(time.RFC3339, v)
-			}
-			continue
-		}
-
-		var msg Message
-		if err := json.Unmarshal(line, &msg); err != nil {
-			continue
-		}
-		s.Messages = append(s.Messages, msg)
-	}
-
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-	return &s, nil
-}
-
-func parseLegacyJSONFromReader(id string, r io.Reader) (*Session, error) {
-	data, err := io.ReadAll(r)
-	if err != nil {
-		return nil, err
-	}
-	var s Session
-	if err := json.Unmarshal(data, &s); err != nil {
-		return nil, err
-	}
-	s.ID = id
-	return &s, nil
+	return os.Remove(gzPath)
 }
