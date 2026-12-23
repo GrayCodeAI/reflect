@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -42,6 +43,7 @@ type Server struct {
 	reader     *bufio.Scanner
 	pending    map[int]chan json.RawMessage // response channels keyed by request ID
 	pendErrors map[int]string               // error details keyed by request ID
+	endCause   string                       // why the stdout reader stopped, if it failed
 	pendMu     sync.Mutex
 	closeOnce  sync.Once
 	closeErr   error
@@ -133,7 +135,7 @@ func ConnectWithOptions(ctx context.Context, name, command string, opts ConnectO
 	}
 
 	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 1024*1024), 1024*1024) // 1MB buffer
+	scanner.Buffer(make([]byte, 0, 64<<10), maxMCPResponseSize)
 
 	s := &Server{
 		Name:        name,
@@ -205,10 +207,13 @@ func (s *Server) readLoop() {
 		// Otherwise it's a notification — ignore for now
 	}
 	// Scanner done — log the cause if it was an error (e.g., oversized
-	// response exceeding the 1MB buffer), then close all pending channels.
+	// response), then close all pending channels.
 	var cause string
 	if err := s.reader.Err(); err != nil {
 		cause = err.Error()
+		if errors.Is(err, bufio.ErrTooLong) {
+			cause = fmt.Sprintf("response exceeds %d byte limit", maxMCPResponseSize)
+		}
 		slog.Warn("mcp: stdout reader stopped", "server", s.Name, "error", err)
 	}
 	// The connection is permanently broken: kill the child so it cannot
@@ -226,6 +231,7 @@ func (s *Server) readLoop() {
 		slog.Warn("mcp: server connection lost", "server", s.Name, "cause", cause)
 	}
 	s.pendMu.Lock()
+	s.endCause = cause
 	for id, ch := range s.pending {
 		close(ch)
 		delete(s.pending, id)
@@ -411,7 +417,7 @@ func (s *Server) callWithTimeout(ctx context.Context, method string, params inte
 	// a request registered now would never be answered and would hang
 	// until the call timeout (M7).
 	if s.dead.Load() {
-		return nil, fmt.Errorf("mcp: connection closed (server %s is no longer running)", s.Name)
+		return nil, s.closedError()
 	}
 
 	s.mu.Lock()
@@ -460,7 +466,7 @@ func (s *Server) callWithTimeout(ctx context.Context, method string, params inte
 	case result, ok := <-ch:
 		timer.Stop()
 		if !ok {
-			return nil, fmt.Errorf("mcp: connection closed")
+			return nil, s.closedError()
 		}
 		if result == nil {
 			// Include the server's error code and message if available,
@@ -489,6 +495,16 @@ func (s *Server) callWithTimeout(ctx context.Context, method string, params inte
 		s.pendMu.Unlock()
 		return nil, ctx.Err()
 	}
+}
+
+// closedError says that the server is gone and, if known, why.
+func (s *Server) closedError() error {
+	s.pendMu.Lock()
+	defer s.pendMu.Unlock()
+	if s.endCause != "" {
+		return fmt.Errorf("mcp: connection closed (server %s was stopped: %s)", s.Name, s.endCause)
+	}
+	return fmt.Errorf("mcp: connection closed (server %s is no longer running)", s.Name)
 }
 
 func (s *Server) notify(method string, params interface{}) {
