@@ -49,6 +49,7 @@ func Fork(sessionID string, atIndex int) (*Session, error) {
 		CacheWriteTokens:    original.CacheWriteTokens,
 		Model:               original.Model,
 		Provider:            original.Provider,
+		ModelChosen:         original.ModelChosen,
 		CWD:                 original.CWD,
 		Name:                fmt.Sprintf("fork of %s at %d", sessionID, atIndex),
 		Messages:            make([]Message, atIndex+1),
@@ -115,6 +116,7 @@ func ForkAtEvent(sessionID string, seqCutoff uint64) (*Session, error) {
 		CacheWriteTokens:    original.CacheWriteTokens,
 		Model:               original.Model,
 		Provider:            original.Provider,
+		ModelChosen:         original.ModelChosen,
 		CWD:                 original.CWD,
 		Name:                fmt.Sprintf("fork of %s at event seq %d", sessionID, seqCutoff),
 		Messages:            make([]Message, msgCutoff+1),
@@ -302,7 +304,7 @@ func OpenForkSnapshotAs(original *Session, id string) (*Session, *LockFile, erro
 		return nil, nil, err
 	}
 	child := &Session{
-		ID: id, Model: original.Model, Provider: original.Provider, Agent: original.Agent,
+		ID: id, Model: original.Model, Provider: original.Provider, ModelChosen: original.ModelChosen, Agent: original.Agent,
 		WorkMode: original.WorkMode, SpentUSD: original.SpentUSD, CWD: original.CWD, RemoteWorkspace: original.RemoteWorkspace,
 		PromptTokens: original.PromptTokens, CompletionTokens: original.CompletionTokens,
 		CacheReadTokens: original.CacheReadTokens, CacheWriteTokens: original.CacheWriteTokens,

@@ -53,14 +53,17 @@ type Session struct {
 	dbRevision          string
 	generationRevision  string
 	generationChunksDir string
-	ID                  string  `json:"id"`
-	ParentSessionID     string  `json:"parent_session_id,omitempty"`
-	DelegationDepth     int     `json:"delegation_depth,omitempty"`
-	Model               string  `json:"model"`
-	Provider            string  `json:"provider"`
-	Agent               string  `json:"agent,omitempty"`
-	WorkMode            string  `json:"work_mode,omitempty"`
-	SpentUSD            float64 `json:"spent_usd,omitempty"`
+	ID                  string `json:"id"`
+	ParentSessionID     string `json:"parent_session_id,omitempty"`
+	DelegationDepth     int    `json:"delegation_depth,omitempty"`
+	Model               string `json:"model"`
+	Provider            string `json:"provider"`
+	// ModelChosen means the user chose Provider and Model for this session.
+	// Otherwise it follows the configured model when it is opened again.
+	ModelChosen bool    `json:"model_chosen,omitempty"`
+	Agent       string  `json:"agent,omitempty"`
+	WorkMode    string  `json:"work_mode,omitempty"`
+	SpentUSD    float64 `json:"spent_usd,omitempty"`
 	// Token splits persisted beside SpentUSD (additive, omitempty) so
 	// `reflect eval export --session` can emit ATIF prompt/completion/
 	// cache splits. Sessions written before these fields existed load
@@ -229,6 +232,9 @@ func writeJSONLSession(s *Session, dir string, compress bool) error {
 	}
 	if s.WorkMode != "" {
 		meta["work_mode"] = s.WorkMode
+	}
+	if s.ModelChosen {
+		meta["model_chosen"] = true
 	}
 	if s.ParentSessionID != "" {
 		meta["parent_session_id"] = s.ParentSessionID
@@ -514,6 +520,7 @@ func RecoverFromWAL(sessionID string) (*Session, error) {
 		return nil, err
 	}
 	s.WorkMode = asString(meta["work_mode"])
+	s.ModelChosen, _ = meta["model_chosen"].(bool)
 	s.SpentUSD, _ = meta["spent_usd"].(float64)
 	s.PromptTokens, s.CompletionTokens, s.CacheReadTokens, s.CacheWriteTokens = readTokenSplits(meta)
 	if p := asString(meta["parent_session_id"]); p != "" {
@@ -802,6 +809,7 @@ func readJSONL(r io.Reader, id string, validate bool) (*Session, error) {
 			return nil, err
 		}
 		s.WorkMode = asString(meta["work_mode"])
+		s.ModelChosen, _ = meta["model_chosen"].(bool)
 		s.SpentUSD, _ = meta["spent_usd"].(float64)
 		s.PromptTokens, s.CompletionTokens, s.CacheReadTokens, s.CacheWriteTokens = readTokenSplits(meta)
 		s.Name = asString(meta["name"])
