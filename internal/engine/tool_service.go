@@ -921,11 +921,11 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 	// independent of the permission/autonomy engine. Blocks writes/exec during
 	// an active spec workflow until ApproveImplementation.
 	if s.deps.permissions != nil {
-		if d, handled := s.deps.permissions.SpecStageDecision(ctx, safety.ToolCallInfo{Name: tc.Name, ID: tc.ID, Args: tc.Arguments}, tc.Name); handled && d.Outcome == safety.DecisionDeny {
+		if d, handled := s.deps.permissions.SpecStageDecision(ctx, safety.ToolCallInfo{Name: tc.Name, ID: tc.ID, Args: tc.Arguments, WorkingDir: s.WorkingDir()}, tc.Name); handled && d.Outcome == safety.DecisionDeny {
 			return finishDenied("denied", d.Message)
 		}
 	}
-	granted, denyMsg := s.deps.permissions.CheckTool(ctx, safety.ToolCallInfo{Name: tc.Name, ID: tc.ID, Args: tc.Arguments})
+	granted, denyMsg := s.deps.permissions.CheckTool(ctx, safety.ToolCallInfo{Name: tc.Name, ID: tc.ID, Args: tc.Arguments, WorkingDir: s.WorkingDir()})
 	emitApprovalHostEvent(tc.Name, granted)
 	if s.deps.recordPolicy != nil {
 		s.deps.recordPolicy(tc, "permission", granted, denyMsg)
@@ -1057,7 +1057,7 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 			if s.deps.permissions == nil {
 				return false, "permission service is unavailable"
 			}
-			d := s.deps.permissions.EvaluateTool(pctx, safety.ToolCallInfo{Name: name, ID: "", Args: args})
+			d := s.deps.permissions.EvaluateTool(pctx, safety.ToolCallInfo{Name: name, Args: args, WorkingDir: s.WorkingDir()})
 			if d.Outcome == safety.DecisionAllow {
 				return true, ""
 			}

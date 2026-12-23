@@ -555,3 +555,55 @@ func TestStoredRuleForAToolCoversAllItsCalls(t *testing.T) {
 		t.Errorf("after the rule was revoked = %s (%s), want allow", d.Outcome, d.Reason)
 	}
 }
+
+// An answer about a link is about the file that it leads to now.
+func TestExactRulesFollowLinks(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	link := func(target string) {
+		t.Helper()
+		_ = os.Remove("current.txt")
+		if err := os.Symlink(target, "current.txt"); err != nil {
+			t.Skip(err)
+		}
+	}
+	link("one.txt")
+	pe := NewPermissionEngine()
+	pe.Autonomy = AutonomyManual
+	asked := 0
+	pe.PromptFn = func(req PermissionRequest) {
+		asked++
+		pe.Memory.AlwaysAllowExact(req.ToolName, req.Identity)
+		req.Response <- true
+	}
+	edit := func(path string) ToolCallInfo {
+		return ToolCallInfo{Name: "Edit", Args: map[string]interface{}{"path": path}}
+	}
+	for range 2 {
+		if ok, msg := pe.CheckTool(context.Background(), edit("current.txt")); !ok || asked != 1 {
+			t.Fatalf("allowed %v (%s) after %d questions, want one question", ok, msg, asked)
+		}
+	}
+	link("two.txt")
+	if d := pe.EvaluateTool(context.Background(), edit("current.txt")); d.Outcome != DecisionAsk {
+		t.Errorf("the link leads to another file: %s (%s), want ask", d.Outcome, d.Reason)
+	}
+
+	store := permissions.NewStableRuleStore(filepath.Join(t.TempDir(), "stable-rules.json"))
+	if err := store.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := store.Remember(stableid.KindFileMutation, stableid.CanonicalIdentity(stableid.KindFileMutation, "two.txt"), "two.txt", stableid.Deny); !ok {
+		t.Fatal("rule was not stored")
+	}
+	pe.ExactRules = store
+	pe.Autonomy = AutonomyYOLO
+	for _, path := range []string{"two.txt", "./two.txt", filepath.Join(root, "two.txt"), "current.txt"} {
+		if d := pe.EvaluateTool(context.Background(), edit(path)); d.Outcome != DecisionDeny {
+			t.Errorf("two.txt is denied for the project: Edit %s = %s (%s), want deny", path, d.Outcome, d.Reason)
+		}
+	}
+}

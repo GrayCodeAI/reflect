@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -474,7 +475,7 @@ func (pe *PermissionEngine) evaluateToolDecision(ctx context.Context, tc ToolCal
 	// Personal hard ceiling — evaluated before hooks and spec workflow gates.
 	// A never-rule is the user's unconditional deny and must not be bypassed by
 	// a workflow allow, autonomy tier, remembered grant, or break-glass switch.
-	if denied, spec := pe.checkNeverAllow(tc.Name, ToolIdentity(tc.Name, tc.Args)); denied {
+	if denied, spec := pe.checkNeverAllow(tc); denied {
 		return Decision{Outcome: DecisionDeny, Reason: ReasonRuleDenied, Message: "denied by personal ceiling: " + spec}
 	}
 
@@ -524,7 +525,7 @@ func (pe *PermissionEngine) evaluateToolDecision(ctx context.Context, tc ToolCal
 	// for deny rules; inside the store, deny wins over allow.
 	// Persisted exact rules were migrated into this store by #1, so the
 	// classifier-dangerous deferral below applies to them as well.
-	if allowed, found, msg := pe.lookupRememberedRule(tc, toolName, summary); found {
+	if allowed, found, msg := pe.lookupRememberedRule(tc); found {
 		if allowed {
 			if !classifierDangerousDeferred {
 				return Decision{Outcome: DecisionAllow, Reason: ReasonGrantAllowed, Message: msg}
@@ -800,16 +801,19 @@ func migratedExactRulesFromStore(store *permissions.StableRuleStore) []permissio
 // migration this is the ONLY rule store the decision path reads: legacy
 // stores were migrated read-once (see MigrateLegacyRules) and are frozen —
 // Memory writes reach the primary store only through its mirror.
-func (pe *PermissionEngine) lookupRememberedRule(tc ToolCallInfo, toolName, summary string) (bool, bool, string) {
+func (pe *PermissionEngine) lookupRememberedRule(tc ToolCallInfo) (bool, bool, string) {
 	pe.ensurePrimaryRuleStore()
-	identity := ToolIdentity(tc.Name, tc.Args)
-	if pe.Rules != nil {
-		if allowed, found := pe.Rules.Check(toolName, summary, identity, time.Now()); found {
-			if allowed {
-				return true, true, "Permission allowed by remembered rule."
-			}
+	real, other := ruleNames(tc)
+	allowed := false
+	for i, name := range slices.Concat(real, other) {
+		ok, found := pe.Rules.Check(name.tool, name.text, name.identity, time.Now())
+		if found && !ok {
 			return false, true, "Permission denied (rule)."
 		}
+		allowed = allowed || ok && i < len(real)
+	}
+	if allowed {
+		return true, true, "Permission allowed by remembered rule."
 	}
 	return false, false, ""
 }
@@ -832,20 +836,24 @@ func (pe *PermissionEngine) NeverAllow() []string {
 
 // checkNeverAllow reports whether a tool call matches a never-rule. Returns
 // (denied, matchedSpec).
-func (pe *PermissionEngine) checkNeverAllow(toolName, identity string) (bool, string) {
+func (pe *PermissionEngine) checkNeverAllow(tc ToolCallInfo) (bool, string) {
 	pe.neverAllowMu.RLock()
 	rules := pe.neverAllow
 	pe.neverAllowMu.RUnlock()
+	if len(rules) == 0 {
+		return false, ""
+	}
 
-	canon := canonicalToolName(toolName)
-	for _, spec := range rules {
-		tool, pattern := parseRuleSpec(spec)
-		if tool != "*" && tool != canon {
-			continue
-		}
-		// Empty pattern means tool-wide (e.g. "Delete" blocks all Delete calls).
-		if pattern == "" || permissions.DenyRuleMatches(canon, pattern, identity) {
-			return true, spec
+	for _, name := range slices.Concat(ruleNames(tc)) {
+		for _, spec := range rules {
+			tool, pattern := parseRuleSpec(spec)
+			if tool != "*" && canonicalToolName(tool) != name.tool {
+				continue
+			}
+			// Empty pattern means tool-wide (e.g. "Delete" blocks all Delete calls).
+			if pattern == "" || permissions.DenyRuleMatches(name.tool, pattern, name.text) {
+				return true, spec
+			}
 		}
 	}
 	return false, ""
@@ -998,7 +1006,7 @@ func (pe *PermissionEngine) promptDecisionWithSummary(ctx context.Context, tc To
 			ToolName: tc.Name,
 			ToolID:   tc.ID,
 			Summary:  summary,
-			Identity: ToolIdentity(tc.Name, tc.Args),
+			Identity: rememberedIdentity(tc),
 		},
 		Args:     tc.Args,
 		Response: resp,
@@ -1176,4 +1184,7 @@ type ToolCallInfo struct {
 	Name string
 	ID   string
 	Args map[string]interface{}
+	// WorkingDir is the workspace of the session: relative paths and path
+	// rules start there. Empty means the directory of the process.
+	WorkingDir string
 }

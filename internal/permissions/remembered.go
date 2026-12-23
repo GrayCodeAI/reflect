@@ -179,7 +179,7 @@ func (r *RememberedRules) Check(toolName, summary, identity string, now time.Tim
 		if g.Exact && g.Identity != identity {
 			continue
 		}
-		if !g.Exact && g.Pattern != "" && !grantMatchPattern(g.Pattern, summary) {
+		if !g.Exact && g.Pattern != "" && !nameMatches(g.Pattern, summary, g.Allow) {
 			continue
 		}
 		if !foundWinner || grantPrecedesRemembered(g, winner) {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -426,6 +427,65 @@ func inspectToolInvocation(name string, args map[string]interface{}) toolInvocat
 		inv.needsAsk = !inv.hasCommand || tool.IsSuspicious(inv.command) || tool.IsPowerShellSuspicious(inv.command)
 	}
 	return inv
+}
+
+// ruleName is one way for a rule to name a call: the tool, the text for its
+// pattern and the identity for an exact rule.
+type ruleName struct{ tool, text, identity string }
+
+// ruleNames returns the names of a call that rules are held against. An allow
+// rule has to cover one of real. A deny rule may hit any, also the path that a
+// link was given as.
+func ruleNames(tc ToolCallInfo) (real, other []ruleName) {
+	inv := inspectToolInvocation(tc.Name, tc.Args)
+	file := workFile(tc)
+	if file == "" {
+		return []ruleName{{inv.name, inv.identity, inv.identity}}, nil
+	}
+	policy := ToolPolicyFor(inv.name)
+	changes := hasCapability(policy, CapabilityFilesystemWrite) || hasCapability(policy, CapabilityFilesystemDelete)
+	names := func(files []string) (out []ruleName) {
+		for _, name := range files {
+			identity := inv.identity
+			if inv.path != "" {
+				identity = strings.TrimSuffix(identity, inv.path) + name
+			}
+			out = append(out, ruleName{inv.name, name, identity})
+			if changes && identity != name {
+				// A stored rule against changes of a file is for every tool.
+				other = append(other, ruleName{inv.name, name, name})
+			}
+		}
+		return out
+	}
+	used, given := permissions.FileNames(tc.WorkingDir, file)
+	real = names(used)
+	written := names(given)
+	return real, append(other, written...)
+}
+
+// rememberedIdentity is the identity that "always" is stored for. Behind a link
+// it names the file that is used now, because the link may change later.
+func rememberedIdentity(tc ToolCallInfo) string {
+	identity := ToolIdentity(tc.Name, tc.Args)
+	real, _ := ruleNames(tc)
+	if slices.ContainsFunc(real, func(name ruleName) bool { return name.identity == identity }) {
+		return identity
+	}
+	return real[0].identity
+}
+
+// workFile returns the file or directory that a built-in tool works on.
+func workFile(tc ToolCallInfo) string {
+	if !isKnownTool(tc.Name) {
+		return ""
+	}
+	for _, key := range []string{"path", "file_path", "file", "destination"} {
+		if file, _ := tc.Args[key].(string); file != "" {
+			return file
+		}
+	}
+	return ""
 }
 
 // argumentsText writes the arguments of a call, always in the same order.

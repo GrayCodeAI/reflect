@@ -35,7 +35,7 @@ func shellText(toolName, text string) string {
 // stops "cd app && FOO=1 git -C . push origin".
 func DenyRuleMatches(toolName, pattern, identity string) bool {
 	if !isShellTool(toolName) {
-		return grantMatchPattern(pattern, identity)
+		return nameMatches(pattern, identity, false)
 	}
 	pattern = shellText(toolName, pattern)
 	forms := CommandForms(toolName, identity)
