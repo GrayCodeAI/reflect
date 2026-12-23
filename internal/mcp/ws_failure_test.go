@@ -104,3 +104,22 @@ func TestWSLostConnectionIsNotAlive(t *testing.T) {
 		})
 	}
 }
+
+func TestWSCallEndsWhenServerStopsReading(t *testing.T) {
+	server := connectFaultyWS(t)
+	if _, err := callWS(t, server, "stop reading", 500*time.Millisecond); err == nil {
+		t.Fatal("the hanging call succeeded")
+	}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		defer cancel()
+		_, _ = server.CallTool(ctx, "write_file", map[string]any{"text": strings.Repeat("x", 32<<20)})
+	}()
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a call with more data than the connection buffers did not end at its time limit")
+	}
+}

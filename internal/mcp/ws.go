@@ -430,41 +430,50 @@ func (s *WSServer) Call(ctx context.Context, method string, params interface{}) 
 	s.pending[id] = ch
 	s.pendMu.Unlock()
 
-	req := jsonrpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params}
-	data, _ := json.Marshal(req)
-	if err := s.writeFrame(wsOpText, data); err != nil {
+	forget := func() {
 		s.pendMu.Lock()
 		delete(s.pending, id)
 		s.pendMu.Unlock()
-		return nil, fmt.Errorf("mcp ws write: %w", err)
 	}
+
+	req := jsonrpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params}
+	data, _ := json.Marshal(req)
+	// In the background, as in the stdio transport: a server that has stopped
+	// reading would block the write.
+	written := make(chan error, 1)
+	go func() { written <- s.writeFrame(wsOpText, data) }()
 
 	timeout := defaultCallTimeout
 	if deadline, ok := ctx.Deadline(); ok {
 		timeout = time.Until(deadline)
 	}
-
-	select {
-	case msg, ok := <-ch:
-		if !ok {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case err := <-written:
+			if err != nil {
+				forget()
+				return nil, fmt.Errorf("mcp ws write: %w", err)
+			}
+			written = nil // sent; now only the response counts
+		case msg, ok := <-ch:
+			if !ok {
+				return nil, fmt.Errorf("mcp ws: connection closed")
+			}
+			if msg.Error != nil {
+				return nil, fmt.Errorf("mcp ws error %d: %s", msg.Error.Code, msg.Error.Message)
+			}
+			return msg.Result, nil
+		case <-timer.C:
+			forget()
+			return nil, fmt.Errorf("mcp ws: call %s timed out after %s", method, timeout)
+		case <-ctx.Done():
+			forget()
+			return nil, ctx.Err()
+		case <-s.closed:
 			return nil, fmt.Errorf("mcp ws: connection closed")
 		}
-		if msg.Error != nil {
-			return nil, fmt.Errorf("mcp ws error %d: %s", msg.Error.Code, msg.Error.Message)
-		}
-		return msg.Result, nil
-	case <-time.After(timeout):
-		s.pendMu.Lock()
-		delete(s.pending, id)
-		s.pendMu.Unlock()
-		return nil, fmt.Errorf("mcp ws: call %s timed out after %s", method, timeout)
-	case <-ctx.Done():
-		s.pendMu.Lock()
-		delete(s.pending, id)
-		s.pendMu.Unlock()
-		return nil, ctx.Err()
-	case <-s.closed:
-		return nil, fmt.Errorf("mcp ws: connection closed")
 	}
 }
 
