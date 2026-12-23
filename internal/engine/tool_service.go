@@ -873,6 +873,12 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		}
 		return result
 	}
+	// Relay hands over arguments that are no JSON object under "_raw". The tool
+	// would run with its defaults, which nobody asked for.
+	if raw, ok := tc.Arguments["_raw"].(string); ok && len(tc.Arguments) == 1 {
+		problem := json.Unmarshal([]byte(raw), &map[string]any{})
+		return finishDenied("bad_arguments", fmt.Sprintf("%s was not run: its arguments are not a complete JSON object (%v). If the output limit cut them off, make smaller calls.", tc.Name, problem))
+	}
 	if s.deps.permissions == nil {
 		return finishDenied("denied", "permission service is unavailable")
 	}

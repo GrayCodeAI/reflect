@@ -40,6 +40,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - `reflect -p` starts without the model catalog when the selected provider is one of your `custom_providers`.
 - ACP `session/load` works in the folder the client names. It used to stay in the folder the session was saved with.
 - Questions to the user no longer time out after 60 seconds.
+- A tool call whose arguments were cut off, for example by the output limit, is not run. The tool used to run with its defaults.
 - The model request for a session's title is part of the usage and cost.
 - Asking the council no longer limits the rest of the session to one turn.
 - Missions no longer count a worker, a validation or a plan that was cut off as finished.
