@@ -362,21 +362,22 @@ func newConfiguredSessionInWorkspace(cwd string, settings reflectconfig.Settings
 	if err := configureSession(sess, settings, maxTurnsOverride...); err != nil {
 		return nil, err
 	}
-	// Wire in-process extensions: pre/post hook interceptors on the tool
-	// pipeline (auto-loaded tools arrive via registryForWorkspace) and
-	// lifecycle events for session_start/prompt/session_end. Non-fatal:
-	// a broken extension must never block session creation.
-	extRuntime := loadExtensionRuntime(cwd)
-	if extRuntime != nil && len(extRuntime.Manifests()) > 0 {
-		_ = extRuntime.RegisterInterceptors(sess.Tools().Pipeline())
-		sess.SetLifecycleHook(func(event string) {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			extRuntime.Notify(ctx, event)
-		})
-		extRuntime.Notify(context.Background(), "session_start")
-	}
 	return sess, nil
+}
+
+// attachExtensions wires in-process extensions into sess, replacing the ones
+// attached before: pre/post hooks on every tool call, including those of its
+// sub-agents, and the session_start/prompt/session_end lifecycle events.
+// Extension tools arrive separately, via registryForWorkspace.
+func attachExtensions(sess *engine.Session, extRuntime *extruntime.Runtime) {
+	sess.SetToolHooks(extRuntime.RegisterInterceptors)
+	notify := func(event string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		extRuntime.Notify(ctx, event)
+	}
+	sess.SetLifecycleHook(notify)
+	notify("session_start")
 }
 
 // loadExtensionRuntime loads global + project extensions for cwd when the
@@ -625,6 +626,10 @@ func configureSessionStartup(sess *engine.Session, settings reflectconfig.Settin
 		disableLocalWorkspaceAutomation(sess)
 	}
 
+	// Non-fatal: a broken extension must never block session creation.
+	if extRuntime := loadExtensionRuntime(sess.WorkingDir()); extRuntime != nil {
+		attachExtensions(sess, extRuntime)
+	}
 	return nil
 }
 

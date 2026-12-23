@@ -499,6 +499,11 @@ func missionSessionFactory(settings reflectconfig.Settings, p profile.Plan) miss
 		if err := applySessionHarness(sess, p); err != nil {
 			return nil, err
 		}
+		// Workers are sub-agents of the mission: extension hooks govern their
+		// tool calls, session events stay with the host session.
+		if extRuntime := loadExtensionRuntime(""); extRuntime != nil {
+			sess.SetToolHooks(extRuntime.RegisterInterceptors)
+		}
 		return sess, nil
 	}
 }

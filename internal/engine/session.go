@@ -125,6 +125,11 @@ type Session struct {
 	// ("prompt", "session_end"). Wired by the host (cmd) from the
 	// in-process extension runtime; nil in tests and sub-sessions.
 	lifecycleHook func(event string)
+	// toolHooks registers the host's tool interceptors (extension hooks) on a
+	// pipeline and returns a function that removes them; sub-sessions inherit
+	// it. removeToolHooks takes this session's own registration back.
+	toolHooks       func(*tool.Pipeline) func()
+	removeToolHooks func()
 	// CAPA clarification memory provider and recorder callbacks.
 	clarificationProvider func() []ambiguity.ResolvedPreference
 	clarificationRecorder func(question, answer, decision string)
@@ -595,6 +600,7 @@ func (s *Session) subSession(model, systemPrompt string, registry *tool.Registry
 		sub.taskOwner = s
 	}
 	sub.pluginHooks = s.pluginHooks
+	toolHooks := s.toolHooks
 	// Children inherit the parent's mission attribution so helpers spawned
 	// by a mission worker stay billed to that mission; the child's own
 	// SubagentID is set by its spawn site. The canonical quota project
@@ -606,6 +612,7 @@ func (s *Session) subSession(model, systemPrompt string, registry *tool.Registry
 		WorktreePath:    s.usageAttrib.WorktreePath,
 	}
 	s.mu.RUnlock()
+	sub.SetToolHooks(toolHooks)
 	// WireSubagent: propagate journal to sub-session's GoalTracker so
 	// goal.change events on sub-agent forks also record into the spine.
 	if j := s.persist.Journal(); j != nil && sub.goals != nil {
@@ -1006,6 +1013,24 @@ func (s *Session) SetLifecycleHook(fn func(event string)) {
 	s.mu.Lock()
 	s.lifecycleHook = fn
 	s.mu.Unlock()
+}
+
+// SetToolHooks replaces the tool interceptors owned by the host, such as the
+// pre and post hooks of extensions. register adds them to a pipeline and
+// returns a function that removes them. Sub-sessions created from now on run
+// the same ones: a hook that denies a tool also denies it to a sub-agent.
+func (s *Session) SetToolHooks(register func(*tool.Pipeline) func()) {
+	if s == nil || register == nil {
+		return
+	}
+	remove := register(s.Tools().Pipeline())
+	s.mu.Lock()
+	previous := s.removeToolHooks
+	s.toolHooks, s.removeToolHooks = register, remove
+	s.mu.Unlock()
+	if previous != nil {
+		previous()
+	}
 }
 
 // Close fires the session_end lifecycle event (idempotent) so hosts can
