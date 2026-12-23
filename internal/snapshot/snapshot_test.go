@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -272,20 +274,48 @@ func TestTracker_LeavesARunningSnapshotAlone(t *testing.T) {
 	}
 }
 
-func TestTracker_Diff(t *testing.T) {
+// The files as they are now count, not those of the last snapshot: Reflect takes
+// its snapshot before a run changes anything.
+func TestChangesSinceASnapshot(t *testing.T) {
 	dir := setupTestProject(t)
-	tracker := New(dir)
-	tracker.Init()
-
-	hash1, _ := tracker.Track("before")
-	os.WriteFile(filepath.Join(dir, "new.go"), []byte("package main\n"), 0o644)
-	hash2, _ := tracker.Track("after")
-
-	diffs, err := tracker.Diff(hash1, hash2)
-	if err != nil {
-		t.Fatalf("Diff failed: %v", err)
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if len(diffs) == 0 {
-		t.Error("expected at least one diff")
+	for name, text := range map[string]string{"grows.txt": "one\n", "goes away.txt": "one\ntwo\n", "picture.bin": "\x00\x01", "stays.txt": "same\n"} {
+		write(name, text)
+	}
+	tracker := New(dir)
+	if err := tracker.Init(); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := tracker.Track("before Edit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := tracker.Changes(hash); err != nil || len(got) != 0 {
+		t.Fatalf("before any change: %v, error %v", got, err)
+	}
+
+	write("grows.txt", "one\ntwo\n")
+	write("größer new.txt", "one\n")
+	write("picture.bin", "\x00\x02")
+	if err := os.Remove(filepath.Join(dir, "goes away.txt")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := tracker.Changes(hash)
+	want := []FileDiff{
+		{File: "goes away.txt", Deletions: 2, Status: "deleted"},
+		{File: "grows.txt", Additions: 1, Status: "modified"},
+		{File: "größer new.txt", Additions: 1, Status: "added"},
+		{File: "picture.bin", Status: "modified"},
+	}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("changes = %+v, error %v\nwant %+v", got, err, want)
+	}
+	if _, err := tracker.Changes("nosuch"); err == nil || !strings.Contains(err.Error(), "nosuch") {
+		t.Errorf("an unknown snapshot: %v", err)
 	}
 }

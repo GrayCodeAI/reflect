@@ -1,12 +1,14 @@
 package snapshot
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,15 +25,14 @@ type Tracker struct {
 	mu         sync.Mutex
 }
 
-// Patch represents a recorded snapshot with its changed files.
+// Patch is a recorded snapshot.
 type Patch struct {
 	Hash      string    `json:"hash"`
 	Message   string    `json:"message"`
-	Files     []string  `json:"files"`
 	Timestamp time.Time `json:"timestamp"`
 }
 
-// FileDiff represents a diff for a single file between two snapshots.
+// FileDiff is how a file has changed since a snapshot.
 type FileDiff struct {
 	File      string `json:"file"`
 	Additions int    `json:"additions"`
@@ -157,46 +158,50 @@ func (t *Tracker) Restore(hash string) error {
 	return nil
 }
 
-// Diff returns the list of changed files between two snapshot hashes.
-func (t *Tracker) Diff(from, to string) ([]FileDiff, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	out, err := t.gitWorkOutput("diff", "--numstat", from, to)
+// Changes returns how the project's files differ now from the given snapshot.
+func (t *Tracker) Changes(hash string) ([]FileDiff, error) {
+	unlock, err := t.lock(context.Background())
 	if err != nil {
 		return nil, err
 	}
+	defer unlock()
 
+	// New files only count once they are in the shadow repository's index.
+	if err := t.gitWork("add", "--all", "--", t.projectDir); err != nil {
+		return nil, fmt.Errorf("add: %w", err)
+	}
+	// Each file is there twice: as ":modes hashes status NUL name NUL", then as
+	// "added TAB deleted TAB name NUL", with "-" for the lines of a binary file.
+	out, err := t.gitWorkOutput("diff", "--cached", "--no-renames", "--raw", "--numstat", "-z", hash, "--")
+	if err != nil {
+		return nil, fmt.Errorf("compare with snapshot %s: %w", hash, gitError(err))
+	}
+	names := map[string]string{"A": "added", "D": "deleted"}
+	status := map[string]string{}
 	var diffs []FileDiff
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		if line == "" {
+	for fields := strings.Split(out, "\x00"); len(fields) > 1; fields = fields[1:] {
+		if strings.HasPrefix(fields[0], ":") {
+			status[fields[1]] = names[fields[0][len(fields[0])-1:]]
+			fields = fields[1:]
 			continue
 		}
-		parts := strings.Fields(line)
-		if len(parts) < 3 {
-			continue
-		}
-		var adds, dels int
-		if _, err := fmt.Sscanf(parts[0], "%d", &adds); err != nil {
-			continue // skip malformed lines
-		}
-		if _, err := fmt.Sscanf(parts[1], "%d", &dels); err != nil {
-			continue // skip malformed lines
-		}
-
-		status := "modified"
-		if adds > 0 && dels == 0 {
-			status = "added"
-		}
-
-		diffs = append(diffs, FileDiff{
-			File:      parts[2],
-			Additions: adds,
-			Deletions: dels,
-			Status:    status,
-		})
+		added, rest, _ := strings.Cut(fields[0], "\t")
+		deleted, file, _ := strings.Cut(rest, "\t")
+		d := FileDiff{File: file, Status: cmp.Or(status[file], "modified")}
+		d.Additions, _ = strconv.Atoi(added)
+		d.Deletions, _ = strconv.Atoi(deleted)
+		diffs = append(diffs, d)
 	}
 	return diffs, nil
+}
+
+// gitError adds what git printed to the exit status it ended with.
+func gitError(err error) error {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+		return errors.New(strings.TrimSpace(string(exit.Stderr)))
+	}
+	return err
 }
 
 // History returns the last N snapshots.

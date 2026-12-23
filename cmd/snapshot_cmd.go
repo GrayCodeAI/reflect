@@ -100,21 +100,14 @@ func (m chatModel) diffSnapshot(hash string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// Get current HEAD
-	history, _ := t.History(1)
-	if len(history) == 0 {
-		m.messages = append(m.messages, displayMsg{role: "error", content: "no snapshots to diff against"})
-		return m, nil
-	}
-
-	diffs, err := t.Diff(hash, history[0].Hash)
+	diffs, err := t.Changes(hash)
 	if err != nil {
 		m.messages = append(m.messages, displayMsg{role: "error", content: "diff failed: " + err.Error()})
 		return m, nil
 	}
 
 	if len(diffs) == 0 {
-		m.messages = append(m.messages, displayMsg{role: "system", content: "No changes between " + hash + " and current."})
+		m.messages = append(m.messages, displayMsg{role: "system", content: "No changes since " + hash + "."})
 		return m, nil
 	}
 
@@ -199,16 +192,7 @@ var snapshotDiffCmd = &cobra.Command{
 		if err := t.Init(); err != nil {
 			return err
 		}
-		history, _ := t.History(1)
-		if len(history) == 0 {
-			if snapshotJSON {
-				fmt.Println("[]")
-			} else {
-				fmt.Println(auditTint("No snapshots to diff against.", textMuted))
-			}
-			return nil
-		}
-		diffs, err := t.Diff(args[0], history[0].Hash)
+		diffs, err := t.Changes(args[0])
 		if err != nil {
 			return err
 		}

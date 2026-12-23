@@ -63,10 +63,10 @@ func init() {
 		},
 	})
 
-	// /undo — undo last exchange (file edits via tool.UndoLatest)
+	// /undo — take back the last change of a file (tool.UndoLatest)
 	subcommandRegistry.Register(&delegatingCommand{
 		name:        "undo",
-		description: "undo the last exchange (file edits)",
+		description: "take back the last change the agent made to a file",
 		usage:       "",
 		handler: func(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
 			restored, err := tool.UndoLatest()

@@ -52,6 +52,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ### Fixed
 
+- `reflect snapshot diff` and `/snapshot diff` compare a snapshot with your files as they are now, new and deleted files included. They compared it with the latest snapshot and said "No changes" right after an edit.
 - Rove and other ACP clients can open a folder that you haven't trusted yet. Reflect refused every one of them. Hooks and other automation of the project stay off, and a notice says so if there are any. `reflect -p` starts in such a folder too, unless the project has automation.
 - The hooks of a trusted project also run in its worktrees, for example with `reflect exec --worktree`.
 - `reflect exec --output-format json` exits 1 when the run fails. It used to exit 0.
