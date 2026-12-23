@@ -91,6 +91,8 @@ func ClassifyError(err error) ClassifiedError {
 	switch {
 	case says("no model is selected"):
 		return ClassifiedError{ExitConfig, "No model is selected. Pick one with /model.", "Name one with --model. To set up a provider and choose its model, run: reflect setup"}
+	case says("does not satisfy requested capabilities"):
+		return ClassifiedError{ExitConfig, "The model can't do what the request needs. Reflect works with models that can use tools, and that see images if you attach any.\n  Choose another with /model.", "Reflect needs a model that can use tools, and one that sees images if you attach any. List the models with: reflect models list"}
 	case says("error_only_reasoning", "reasoning tokens but no answer", "reasoning but no answer"):
 		return ClassifiedError{ExitGeneral, "The model produced internal reasoning but no reply.\n" +
 			"  This often happens when thinking/reasoning consumes the whole token budget (LongCat defaults thinking on) or when OpenCode Go / MiniMax drops the answer after thinking.\n" +

@@ -127,6 +127,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - The kind of a failure comes from its HTTP status. Any `429`, `500` or `401` in the text counted before, also in a request id, so a refused request could be called a rate limit or a wrong key.
 - Headless runs say once what went wrong, without the log lines of every attempt. Warnings are one line each.
 - Error messages no longer name the commands `/models` and `/provider`, which don't exist.
+- A model that can't use tools is refused with that reason and a way to find another one. With Relay's next version the message also names what is missing.
 
 ## [1.3.1] — 2026-12-15
 

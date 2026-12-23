@@ -59,11 +59,14 @@ func TestTheClassOfAProvidersAnswer(t *testing.T) {
 			ExitRateLimit, "openai: no reason given (HTTP 429)", "Wait a moment, or choose another model.",
 		},
 		"relay: openai stream failed (HTTP 503)": {ExitNetwork, "openai: no reason given (HTTP 503)", tryLater},
-		"no model is selected":                   {ExitConfig, "no model is selected", "Name one with --model. To set up a provider and choose its model, run: reflect setup"},
-		"relay: messages must not be empty":      {ExitGeneral, "relay: messages must not be empty", ""},
-		"incomplete: time budget exhausted":      {ExitTimeout, "incomplete: time budget exhausted", ""},
-		"exit status 429":                        {ExitRateLimit, "exit status 429", "Wait a moment, or choose another model."},
-		"run 4290 of 5001 failed":                {ExitGeneral, "run 4290 of 5001 failed", ""},
+		`relay engine: model "openai/gpt-instruct" does not satisfy requested capabilities: tools`: {
+			ExitConfig, `relay engine: model "openai/gpt-instruct" does not satisfy requested capabilities: tools`, "Reflect needs a model that can use tools, and one that sees images if you attach any. List the models with: reflect models list",
+		},
+		"no model is selected":              {ExitConfig, "no model is selected", "Name one with --model. To set up a provider and choose its model, run: reflect setup"},
+		"relay: messages must not be empty": {ExitGeneral, "relay: messages must not be empty", ""},
+		"incomplete: time budget exhausted": {ExitTimeout, "incomplete: time budget exhausted", ""},
+		"exit status 429":                   {ExitRateLimit, "exit status 429", "Wait a moment, or choose another model."},
+		"run 4290 of 5001 failed":           {ExitGeneral, "run 4290 of 5001 failed", ""},
 	} {
 		reason := Reason(text)
 		if reason != want.reason {
