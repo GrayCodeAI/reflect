@@ -9,9 +9,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/filelock"
+	"github.com/GrayCodeAI/reflect/internal/safewrite"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 )
 
@@ -28,75 +29,52 @@ type PromptQueueState struct {
 	Items []PromptQueueItem `json:"items,omitempty"`
 }
 
-var (
-	queueState *PromptQueueState
-	queueMu    sync.RWMutex
-)
-
-// queueStatePath returns the path to the prompt queue state file.
+// queueStatePath returns the path to the prompt queue of the current project. A
+// prompt queued for one project must not reach the agent in another.
 func queueStatePath() string {
-	return filepath.Join(storage.StateDir(), "prompt_queue.json")
+	return filepath.Join(storage.ProjectStateDir(""), "prompt_queue.json")
 }
 
-// loadPromptQueueLocked returns the in-memory queue state, loading it from
-// disk on first use. Callers must already hold queueMu: every exported
-// accessor in this file must take the mutex exactly once — the historical
-// re-entrant locking here deadlocked EnqueuePrompt, DequeuePrompt,
-// GetPromptQueue, and RemovePromptFromQueue on first use.
-func loadPromptQueueLocked() *PromptQueueState {
-	if queueState != nil {
-		return queueState
-	}
-
-	queueState = &PromptQueueState{}
+// LoadPromptQueue reads the queue. A missing or malformed file is an empty queue.
+func LoadPromptQueue() *PromptQueueState {
 	data, err := os.ReadFile(queueStatePath())
 	if err != nil {
-		return queueState // Missing or unreadable: empty state.
+		return &PromptQueueState{}
 	}
-
-	if err := json.Unmarshal(data, queueState); err != nil {
-		// Malformed: discard the partially decoded state and start empty.
-		queueState = &PromptQueueState{}
+	state := &PromptQueueState{}
+	if err := json.Unmarshal(data, state); err != nil {
+		return &PromptQueueState{}
 	}
-	return queueState
+	return state
 }
 
-// ResetPromptQueueForTest discards the cached in-memory queue state so the
-// next access re-reads the on-disk file. Test isolation helper.
-func ResetPromptQueueForTest() {
-	queueMu.Lock()
-	queueState = nil
-	queueMu.Unlock()
-}
-
-// LoadPromptQueue loads the prompt queue from disk.
-func LoadPromptQueue() *PromptQueueState {
-	queueMu.Lock()
-	defer queueMu.Unlock()
-	return loadPromptQueueLocked()
-}
-
-// SavePromptQueue writes the prompt queue to disk. Callers must hold queueMu
-// (all in-package writers do).
+// SavePromptQueue replaces the queue. To change it, use updatePromptQueue.
 func SavePromptQueue(state *PromptQueueState) error {
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(queueStatePath(), data, 0o600)
+	return safewrite.WriteFile(queueStatePath(), data)
+}
+
+// updatePromptQueue changes the queue under a lock that every Reflect process
+// takes, so that no prompt is lost or taken twice.
+func updatePromptQueue(change func(*PromptQueueState)) error {
+	unlock, err := filelock.Lock(queueStatePath() + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	state := LoadPromptQueue()
+	change(state)
+	return SavePromptQueue(state)
 }
 
 // EnqueuePrompt adds a prompt to the queue.
 func EnqueuePrompt(prompt, subject string) error {
-	queueMu.Lock()
-	defer queueMu.Unlock()
-
-	state := loadPromptQueueLocked()
-
-	item := NewPromptQueueItem(prompt, subject)
-	state.Items = append(state.Items, item)
-
-	return SavePromptQueue(state)
+	return updatePromptQueue(func(state *PromptQueueState) {
+		state.Items = append(state.Items, NewPromptQueueItem(prompt, subject))
+	})
 }
 
 // NewPromptQueueItem creates a new queue item with an ID.
@@ -121,62 +99,38 @@ func formatQueueTime() string {
 
 // DequeuePrompt removes and returns the first item from the queue.
 func DequeuePrompt() (*PromptQueueItem, error) {
-	queueMu.Lock()
-	defer queueMu.Unlock()
-
-	state := loadPromptQueueLocked()
-
-	if len(state.Items) == 0 {
+	if LoadPromptQueue().Count() == 0 {
 		return nil, nil
 	}
-
-	item := state.Items[0]
-	state.Items = state.Items[1:]
-
-	_ = SavePromptQueue(state) // Ignore save error for dequeue
-	return &item, nil
+	var item *PromptQueueItem
+	err := updatePromptQueue(func(state *PromptQueueState) {
+		if len(state.Items) > 0 {
+			item, state.Items = &state.Items[0], state.Items[1:]
+		}
+	})
+	if err != nil {
+		return nil, err // still queued, so running it now would run it twice
+	}
+	return item, nil
 }
 
 // ClearPromptQueue removes all items from the queue.
 func ClearPromptQueue() error {
-	queueMu.Lock()
-	defer queueMu.Unlock()
-
-	state := &PromptQueueState{Items: nil}
-	// Keep the in-memory cache in sync with the cleared file, otherwise
-	// GetPromptQueue keeps serving the stale pre-clear items.
-	queueState = state
-
-	return SavePromptQueue(state)
+	return updatePromptQueue(func(state *PromptQueueState) { state.Items = nil })
 }
 
-// GetPromptQueue returns a copy of the current queue items.
+// GetPromptQueue returns the current queue items.
 func GetPromptQueue() []PromptQueueItem {
-	// The lazy disk load mutates the shared cache, so this takes the full
-	// lock rather than RLock.
-	queueMu.Lock()
-	defer queueMu.Unlock()
-
-	state := loadPromptQueueLocked()
-	items := make([]PromptQueueItem, len(state.Items))
-	copy(items, state.Items)
-	return items
+	return LoadPromptQueue().Items
 }
 
 // RemovePromptFromQueue removes a specific item by index.
 func RemovePromptFromQueue(index int) error {
-	queueMu.Lock()
-	defer queueMu.Unlock()
-
-	state := loadPromptQueueLocked()
-
-	if index < 0 || index >= len(state.Items) {
-		return nil // Invalid index, nothing to remove
-	}
-
-	state.Items = append(state.Items[:index], state.Items[index+1:]...)
-
-	return SavePromptQueue(state)
+	return updatePromptQueue(func(state *PromptQueueState) {
+		if index >= 0 && index < len(state.Items) {
+			state.Items = append(state.Items[:index], state.Items[index+1:]...)
+		}
+	})
 }
 
 // Count returns the number of items in the queue.

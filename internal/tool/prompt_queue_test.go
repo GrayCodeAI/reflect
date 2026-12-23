@@ -8,14 +8,11 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/storage"
 )
 
-// isolatePromptQueue redirects the state directory to a fresh temp dir and
-// drops the in-memory queue cache so each test starts from the on-disk file.
+// isolatePromptQueue redirects the state directory to a fresh temp dir.
 func isolatePromptQueue(t *testing.T) {
 	t.Helper()
 	storage.SetTestDirs(t, t.TempDir())
-	ResetPromptQueueForTest()
-	t.Cleanup(ResetPromptQueueForTest)
-	if err := os.MkdirAll(storage.StateDir(), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(queueStatePath()), 0o755); err != nil {
 		t.Fatalf("mkdir state dir: %v", err)
 	}
 }
@@ -64,19 +61,18 @@ func TestPromptQueueEnqueueDequeueRoundtrip(t *testing.T) {
 	}
 }
 
-// TestPromptQueuePersistsAcrossReload proves items survive the in-memory
-// cache being dropped (disk round-trip), not just the process lifetime.
+// TestPromptQueuePersistsAcrossReload proves items survive on disk, not just
+// for the process lifetime.
 func TestPromptQueuePersistsAcrossReload(t *testing.T) {
 	isolatePromptQueue(t)
 
 	if err := EnqueuePrompt("durable task", ""); err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(storage.StateDir(), "prompt_queue.json")); err != nil {
+	if _, err := os.Stat(queueStatePath()); err != nil {
 		t.Fatalf("queue file missing after enqueue: %v", err)
 	}
 
-	ResetPromptQueueForTest()
 	if state := LoadPromptQueue(); state.Count() != 1 {
 		t.Fatalf("after reload, count = %d, want 1", state.Count())
 	}
@@ -132,7 +128,7 @@ func TestPromptQueueRemoveInvalidIndexIsNoop(t *testing.T) {
 func TestPromptQueueMalformedFileStartsEmpty(t *testing.T) {
 	isolatePromptQueue(t)
 
-	if err := os.WriteFile(filepath.Join(storage.StateDir(), "prompt_queue.json"), []byte("{not json"), 0o600); err != nil {
+	if err := os.WriteFile(queueStatePath(), []byte("{not json"), 0o600); err != nil {
 		t.Fatalf("write malformed file: %v", err)
 	}
 	if state := LoadPromptQueue(); state.Count() != 0 {
@@ -143,5 +139,41 @@ func TestPromptQueueMalformedFileStartsEmpty(t *testing.T) {
 	}
 	if got := len(GetPromptQueue()); got != 1 {
 		t.Fatalf("length after recovery = %d, want 1", got)
+	}
+}
+
+// A prompt queued for one project must not steer the agent in another one.
+func TestPromptQueueBelongsToTheProject(t *testing.T) {
+	isolatePromptQueue(t)
+	project := t.TempDir()
+	t.Chdir(project)
+	if err := EnqueuePrompt("delete the legacy module", ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	if item, err := DequeuePrompt(); err != nil || item != nil {
+		t.Errorf("another project gets %+v, %v", item, err)
+	}
+	t.Chdir(project)
+	if item, err := DequeuePrompt(); err != nil || item == nil {
+		t.Errorf("the project itself gets %+v, %v", item, err)
+	}
+}
+
+func TestPromptQueueSeesChangesOfOtherProcesses(t *testing.T) {
+	isolatePromptQueue(t)
+	for _, prompt := range []string{"a", "b"} {
+		if err := EnqueuePrompt(prompt, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Another process takes "a" and queues "c".
+	if err := os.WriteFile(queueStatePath(), []byte(`{"items":[{"prompt":"b"},{"prompt":"c"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"b", "c"} {
+		if item, err := DequeuePrompt(); err != nil || item == nil || item.Prompt != want {
+			t.Fatalf("got %+v, %v; want %q", item, err, want)
+		}
 	}
 }

@@ -19,8 +19,6 @@ func isolateSteeringTestState(t *testing.T) {
 	if err := os.MkdirAll(storage.StateDir(), 0o755); err != nil {
 		t.Fatalf("mkdir state dir: %v", err)
 	}
-	tool.ResetPromptQueueForTest()
-	t.Cleanup(tool.ResetPromptQueueForTest)
 }
 
 func TestSubmitWhileWaitingSteersActiveRun(t *testing.T) {
