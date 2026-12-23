@@ -20,15 +20,12 @@ func (m mouseMsg) Mouse() tea.Mouse { return m.mouse }
 var mouseSGRLeakRE = regexp.MustCompile(`(?:\x1b)?\[?<[0-9;.+^$*-]+[Mm]`)
 
 // mouseSGRLeakPartialRE matches CSI mouse bytes split across KeyRunes events.
-// Must include "[" or "<" + digit — never a bare letter (typing "m" must pass through).
-var mouseSGRLeakPartialRE = regexp.MustCompile(`^(?:\x1b\[|\[)(?:<[0-9;.+^$*-]*)?[Mm]?$|^<[0-9][0-9;.+^$*-]*[Mm]?$`)
+// Must include ESC, "[<" or "<" + digit — never a single key that a user can type
+// (typing "m" or "[" must pass through).
+var mouseSGRLeakPartialRE = regexp.MustCompile(`^(?:\x1b\[(?:<[0-9;.+^$*-]*)?|\[<[0-9;.+^$*-]*|<[0-9][0-9;.+^$*-]*)[Mm]?$`)
 
 // mouseSGRLeakTailRE matches tails like "<64;84;24M" or "65;84;24M".
 var mouseSGRLeakTailRE = regexp.MustCompile(`^<?[0-9]+(?:;[0-9]+)+[Mm]$`)
-
-// mouseSGRStripRE removes complete and partial SGR mouse garbage from input text.
-// Requires "<" + digit or a bracket-led CSI prefix so words ending in "m" are kept.
-var mouseSGRStripRE = regexp.MustCompile(`(?:\x1b)?\[?<[0-9][0-9;.+^$*-]*[Mm]?|(?:\x1b)?\[(?:<[0-9;.+^$*-]*)?[Mm]?|<?[0-9]+(?:;[0-9]+)+[Mm]`)
 
 // mouseSGRReportRE parses xterm SGR mouse reports (e.g. "[<65;99;16M" or "<65;99;16M").
 var mouseSGRReportRE = regexp.MustCompile(`(?:\x1b)?\[?<(\d+);(\d+);(\d+)([Mm])`)
@@ -57,13 +54,14 @@ func isMouseSequenceLeak(msg tea.KeyMsg) bool {
 	return isMouseRuneLeak(msg.Key().Text)
 }
 
-// stripMouseLeaks removes accumulated SGR mouse garbage from an input value.
+// stripMouseLeaks removes SGR mouse reports from an input value. Only complete
+// ones: code is full of "a[i]" and "x <5".
 func stripMouseLeaks(s string) string {
 	if s == "" || (!strings.Contains(s, "<") && !strings.Contains(s, "\x1b")) {
 		return s
 	}
 	for {
-		next := mouseSGRStripRE.ReplaceAllString(s, "")
+		next := mouseSGRReportRE.ReplaceAllString(s, "")
 		if next == s {
 			return next
 		}

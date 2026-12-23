@@ -167,7 +167,7 @@ func TestMouseSequenceLeak_Filtered(t *testing.T) {
 }
 
 func TestMouseSequenceLeak_PartialFragments(t *testing.T) {
-	partials := []string{"[", "[<", "[<65", "65;99;16M"}
+	partials := []string{"[<", "[<65", "65;99;16M"}
 	for _, s := range partials {
 		msg := tea.KeyPressMsg{Code: '[', Text: s}
 		if !isMouseSequenceLeak(msg) {
@@ -194,6 +194,41 @@ func TestMouseSequenceLeak_CursorConcatenated(t *testing.T) {
 	}
 	if got := stripMouseLeaks(leak); got != "" {
 		t.Fatalf("stripMouseLeaks = %q, want empty", got)
+	}
+}
+
+func newPromptModel() *chatModel {
+	m := newTestChatModel()
+	m.uiFocus = focusPrompt
+	m.input.Focus()
+	return m
+}
+
+func typeKeys(t *testing.T, m *chatModel, text string) *chatModel {
+	t.Helper()
+	for _, r := range text {
+		m, _ = sendMsg(t, m, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	return m
+}
+
+func TestCodeInTheChatInputStaysAsTheUserWroteIt(t *testing.T) {
+	const code = "if a[i] <5 && b[0]<10 {"
+	if got := typeKeys(t, newPromptModel(), code).input.Value(); got != code {
+		t.Errorf("typed %q, got %q", code, got)
+	}
+	m, _ := sendMsg(t, newPromptModel(), tea.PasteMsg{Content: code})
+	if got := typeKeys(t, m, " why?").input.Value(); got != code+" why?" {
+		t.Errorf("pasted %q, got %q", code, got)
+	}
+}
+
+// Some terminals deliver a mouse report as if it had been typed.
+func TestMouseReportThatArrivesKeyByKeyLeavesNothingBehind(t *testing.T) {
+	for _, report := range []string{"[<65;99;16M", "<64;84;24M", "[<0;10;5m"} {
+		if got := typeKeys(t, newPromptModel(), "a[0]"+report+"!").input.Value(); got != "a[0]!" {
+			t.Errorf("after %q the input is %q", report, got)
+		}
 	}
 }
 
