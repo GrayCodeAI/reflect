@@ -168,7 +168,10 @@ func init() {
 			level := strings.ToLower(args[0])
 			switch level {
 			case "low", "medium", "high":
-				_ = reflectconfig.SetGlobalSetting("reasoningEffort", level)
+				if err := reflectconfig.SetGlobalSetting("reasoningEffort", level); err != nil {
+					m.messages = append(m.messages, displayMsg{role: "error", content: "Reasoning effort was not changed: " + err.Error()})
+					return m, nil
+				}
 				m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Reasoning effort → %s", level)})
 			default:
 				m.messages = append(m.messages, displayMsg{role: "error", content: "Valid levels: low, medium, high"})
@@ -800,7 +803,10 @@ func init() {
 			style := strings.ToLower(args[0])
 			switch style {
 			case "concise", "normal", "detailed":
-				_ = reflectconfig.SetGlobalSetting("outputStyle", style)
+				if err := reflectconfig.SetGlobalSetting("outputStyle", style); err != nil {
+					m.messages = append(m.messages, displayMsg{role: "error", content: "Output style was not changed: " + err.Error()})
+					return m, nil
+				}
 				m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Output style → %s", style)})
 			default:
 				m.messages = append(m.messages, displayMsg{role: "error", content: "Valid styles: concise, normal, detailed"})
