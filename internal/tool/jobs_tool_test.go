@@ -179,3 +179,22 @@ func TestJobsToolEngineRegistryShared(t *testing.T) {
 	}
 	_ = jobs.ErrNotFound // keep the jobs import meaningful for future engine wiring tests
 }
+
+// The race detector finds a read that is not synchronized with the command.
+func TestJobsToolReadsWhileTheCommandWrites(t *testing.T) {
+	resetJobsRegistry(t)
+	started, err := (JobsTool{}).Execute(t.Context(), json.RawMessage(`{"action":"run","command":"seq 1 20000"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, _ := json.Marshal(JobsInput{Action: "read", ID: strings.TrimPrefix(started, "job started: ")})
+	for {
+		out, err := (JobsTool{}).Execute(t.Context(), input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(out, "status: running") {
+			break
+		}
+	}
+}

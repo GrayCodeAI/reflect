@@ -218,7 +218,7 @@ func bashJobRun(ctx context.Context, command string, outputLimit int) func() job
 			return jobs.Hooks{
 				Cancel:     func(string) {},
 				Done:       done,
-				ReadOutput: func() string { return lw.buf.String() },
+				ReadOutput: lw.String,
 			}
 		}
 
@@ -241,7 +241,7 @@ func bashJobRun(ctx context.Context, command string, outputLimit int) func() job
 				}
 			},
 			Done:       done,
-			ReadOutput: func() string { return lw.buf.String() },
+			ReadOutput: lw.String,
 		}
 	}
 }

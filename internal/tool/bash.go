@@ -11,6 +11,7 @@ import (
 	"os/user"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/config"
@@ -140,11 +141,20 @@ var commandSubstitutionPatterns = []*regexp.Regexp{
 // command continues to run and is eventually killed by the context timeout,
 // but the process memory stays bounded.
 type limitedWriter struct {
+	mu       sync.Mutex // a job is read while its command still writes
 	buf      bytes.Buffer
 	maxBytes int
 }
 
+func (w *limitedWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
 func (w *limitedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.buf.Len() >= w.maxBytes {
 		return len(p), nil // silently discard, keep the command unblocked
 	}
@@ -469,7 +479,7 @@ func (b BashTool) Execute(ctx context.Context, input json.RawMessage) (string, e
 	cmd.Stdout = &lw
 	cmd.Stderr = &lw
 	err = cmd.Run()
-	result := lw.buf.String()
+	result := lw.String()
 
 	// Apply safety output truncation (50KB) — the limitedWriter may have
 	// captured up to MaxOutputBytes (500KB), so we still truncate for the
