@@ -61,7 +61,7 @@ type WSServer struct {
 
 	mu      sync.Mutex
 	nextID  int
-	pending map[int]chan json.RawMessage
+	pending map[int]chan jsonrpcResponse
 	pendMu  sync.Mutex
 
 	closeOnce sync.Once
@@ -83,7 +83,7 @@ func ConnectWS(ctx context.Context, name, rawURL string, headers map[string]stri
 		Headers: headers,
 		conn:    conn,
 		rw:      rw,
-		pending: make(map[int]chan json.RawMessage),
+		pending: make(map[int]chan jsonrpcResponse),
 		closed:  make(chan struct{}),
 	}
 
@@ -264,11 +264,7 @@ func (s *WSServer) readLoop() {
 			if !ok {
 				continue
 			}
-			if msg.Error != nil {
-				ch <- nil
-			} else {
-				ch <- msg.Result
-			}
+			ch <- msg
 			close(ch)
 		}
 	}
@@ -429,7 +425,7 @@ func (s *WSServer) Call(ctx context.Context, method string, params interface{}) 
 	id := s.nextID
 	s.mu.Unlock()
 
-	ch := make(chan json.RawMessage, 1)
+	ch := make(chan jsonrpcResponse, 1)
 	s.pendMu.Lock()
 	s.pending[id] = ch
 	s.pendMu.Unlock()
@@ -449,14 +445,14 @@ func (s *WSServer) Call(ctx context.Context, method string, params interface{}) 
 	}
 
 	select {
-	case result, ok := <-ch:
+	case msg, ok := <-ch:
 		if !ok {
 			return nil, fmt.Errorf("mcp ws: connection closed")
 		}
-		if result == nil {
-			return nil, fmt.Errorf("mcp ws: server returned error")
+		if msg.Error != nil {
+			return nil, fmt.Errorf("mcp ws error %d: %s", msg.Error.Code, msg.Error.Message)
 		}
-		return result, nil
+		return msg.Result, nil
 	case <-time.After(timeout):
 		s.pendMu.Lock()
 		delete(s.pending, id)
