@@ -76,3 +76,23 @@ func TestExtensionPreHookHoldsInEveryFrontend(t *testing.T) {
 		}
 	}
 }
+
+func TestExtensionsLoadDoesNotStackHooks(t *testing.T) {
+	dir := installTestExtension(t, `{"name":"policy","pre_hooks":["pre.sh"]}`, map[string]string{"pre.sh": denyBashHook})
+	m := newTestChatModel()
+	for range 3 {
+		m.extensionsLoad()
+	}
+	err := m.session.Tools().Pipeline().Run(tool.StagePreExecute, context.Background(),
+		tool.ToolRequest{Call: types.ToolCall{ID: "1", Name: "Read"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls, err := os.ReadFile(filepath.Join(dir, "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(calls), "Read\n"); n != 1 {
+		t.Fatalf("one tool call ran the hook %d times after /extensions load was used 3 times", n)
+	}
+}

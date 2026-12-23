@@ -102,19 +102,15 @@ func (m *chatModel) extensionsLoad() *chatModel {
 		return m
 	}
 	// Register extension tools into the session's registry so the model
-	// can call them next turn, and wire hook interceptors into the
-	// tool pipeline.
+	// can call them next turn, and replace the hooks loaded before.
 	if m.session != nil {
 		reg := m.session.Tools().Registry()
 		if err := r.RegisterTools(reg); err != nil {
 			m.messages = append(m.messages, displayMsg{role: "error", content: "extensions: " + err.Error()})
 			return m
 		}
-		_ = r.RegisterInterceptors(m.session.Tools().Pipeline())
+		attachExtensions(m.session, r)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	r.Notify(ctx, "session_start")
 	m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Loaded %d extension(s)", len(r.Manifests()))})
 	return m
 }
