@@ -109,7 +109,7 @@ func ConnectWS(ctx context.Context, name, rawURL string, headers map[string]stri
 func wsDial(ctx context.Context, rawURL string, headers map[string]string) (net.Conn, *bufio.ReadWriter, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, withoutURL(err)
 	}
 
 	secure := false

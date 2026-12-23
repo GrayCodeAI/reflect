@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -100,7 +101,7 @@ func (s *HTTPServer) post(ctx context.Context, msg jsonrpcRequest) (*http.Respon
 	body, _ := json.Marshal(msg)
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", s.URL, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, withoutURL(err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json, text/event-stream")
@@ -118,13 +119,23 @@ func (s *HTTPServer) post(ctx context.Context, msg jsonrpcRequest) (*http.Respon
 	}
 	resp, err := s.client.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("mcp %s request: %w", s.Type, err)
+		return nil, fmt.Errorf("mcp %s request: %w", s.Type, withoutURL(err))
 	}
 	if resp.StatusCode == http.StatusNotFound && session != "" {
 		_ = resp.Body.Close()
 		return nil, errSessionEnded
 	}
 	return resp, nil
+}
+
+// withoutURL drops the URL that net/http and net/url put into their errors. The
+// URL of a server may carry a key, and errors reach logs and the model.
+func withoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+	return err
 }
 
 func (s *HTTPServer) roundTrip(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {

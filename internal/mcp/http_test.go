@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -52,5 +53,22 @@ func TestHTTPCallRejectsOversizedResponse(t *testing.T) {
 
 	if _, err := server.Call(context.Background(), "test", nil); err == nil {
 		t.Fatal("Call accepted an oversized response")
+	}
+}
+
+// The URL of a server may carry a key, and errors reach logs and the model.
+func TestErrorsDoNotRepeatTheServerURL(t *testing.T) {
+	const key = "made-up-key"
+	srv := httptest.NewServer(http.NotFoundHandler())
+	unreachable := strings.TrimPrefix(srv.URL, "http://")
+	srv.Close()
+	for _, address := range []string{unreachable, "127.0.0.1:no-port"} {
+		_, httpErr := ConnectHTTP(t.Context(), "fixture", "http://"+address+"/mcp?apiKey="+key, nil)
+		_, wsErr := ConnectWS(t.Context(), "fixture", "ws://"+address+"/mcp?apiKey="+key, nil)
+		for _, err := range []error{httpErr, wsErr} {
+			if err == nil || strings.Contains(err.Error(), key) {
+				t.Errorf("error = %v, want one without the key", err)
+			}
+		}
 	}
 }
