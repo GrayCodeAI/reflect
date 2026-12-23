@@ -66,6 +66,12 @@ func scriptedProvider(t *testing.T) string {
 			finish = "length"
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		if strings.Contains(ask, "SLOW") {
+			_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":null}]}\n\n", delta)
+			_ = http.NewResponseController(w).Flush()
+			<-r.Context().Done()
+			return
+		}
 		_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":%q}]}\n\ndata: [DONE]\n\n", delta, finish)
 	}))
 	t.Cleanup(server.Close)
@@ -89,6 +95,7 @@ func TestHeadlessExitCodeTellsWhetherTheTaskFinished(t *testing.T) {
 		{"print", "All done.", true, []string{"-p", "say done"}},
 		{"print, turn limit", "turn limit", false, []string{"-p", "--output-format", "json", "--max-turns", "2", "LOOP please"}},
 		{"print, provider failure", "invalid key", false, []string{"-p", "--output-format", "json", "FAIL please"}},
+		{"print, time limit", "time budget", false, []string{"-p", "--output-format", "json", "--timeout", "8s", "SLOW please"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

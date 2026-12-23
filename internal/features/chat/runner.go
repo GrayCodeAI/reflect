@@ -19,13 +19,23 @@ type StreamSource interface {
 // stream worker. Delivery is cancellation-aware so abandoning the output
 // channel cannot strand the worker on an unbuffered send.
 func StreamChannel(ctx context.Context, source StreamSource) (<-chan engine.StreamEvent, <-chan error) {
-	events := make(chan engine.StreamEvent)
+	events := make(chan engine.StreamEvent, 1)
 	errors := make(chan error, 1)
 	go func() {
 		err := RunStream(ctx, source, func(event engine.StreamEvent) {
 			select {
 			case events <- event:
 			case <-ctx.Done():
+				if event.Type != "done" && event.Type != "error" {
+					return
+				}
+				// The consumer must learn how the run ended, if need be
+				// instead of the last thing it has not read yet.
+				select {
+				case <-events:
+				default:
+				}
+				events <- event
 			}
 		})
 		close(events)

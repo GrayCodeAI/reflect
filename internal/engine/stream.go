@@ -263,12 +263,31 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 	// blocking forever) if the context is already done — e.g. the consumer
 	// exited early after an error. This bounds the agentLoop goroutine and
 	// prevents leaks on the post-stream bare sends below.
+	interrupted := false
 	emit := func(ev StreamEvent) {
+		if ev.Type == "error" && ctx.Err() != nil {
+			interrupted = true // the failure only follows from it
+			return
+		}
 		select {
 		case ch <- ev:
 		case <-ctx.Done():
+			interrupted = interrupted || ev.Type == "done"
 		}
 	}
+	// A turn interrupted halfway says so, or hosts take it for finished. This
+	// is deferred first to run last: a host may use the session again as soon
+	// as it hears that the turn is over.
+	defer func() {
+		if !interrupted {
+			return
+		}
+		_, reason := interruption(ctx)
+		select {
+		case ch <- StreamEvent{Type: "done", StopReason: reason}:
+		case <-time.After(time.Second): // nobody reads any more
+		}
+	}()
 	// A sub-agent started in the background outlives its tool call but not the
 	// run: nothing reads its answer afterwards.
 	background, stopBackground := context.WithCancel(ctx)
@@ -722,6 +741,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 				select {
 				case <-ctx.Done():
 					result.Close()
+					interrupted = true
 					return
 				case ev, ok := <-result.Events:
 					if !ok {
@@ -782,7 +802,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 						if isRetryableStreamError(streamErr) {
 							break // break switch, will check in outer loop
 						}
-						ch <- StreamEvent{Type: "error", Content: ev.Error}
+						emit(StreamEvent{Type: "error", Content: ev.Error})
 						result.Close()
 						return
 					case "done":

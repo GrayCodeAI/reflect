@@ -17,15 +17,20 @@ import (
 // stop immediately when limits are hit.
 const gracefulExhaustionEnv = "REFLECT_GRACEFUL_EXHAUSTION"
 
+// interruption says why ctx, which is done, ended the turn.
+func interruption(ctx context.Context) (message string, reason StopReason) {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "Time budget exhausted.", StopTimeout
+	}
+	return "Request cancelled.", StopCancelled
+}
+
 // checkGuardConditions runs all pre-turn guard checks.
 // Returns false when the loop should stop (abort conditions met).
 // On first-stage loop detection, injects a break-loop message and continues.
 func (s *Session) checkGuardConditions(ctx context.Context, ch chan<- StreamEvent, turnCount int, snowball *branching.SnowballDetector, loopDet *control.LoopDetector) bool {
 	if ctx.Err() != nil {
-		msg, reason := "Request cancelled.", StopCancelled
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			msg, reason = "Time budget exhausted.", StopTimeout
-		}
+		msg, reason := interruption(ctx)
 		ch <- StreamEvent{Type: "content", Content: "\n\n" + msg}
 		ch <- StreamEvent{Type: "done", StopReason: reason}
 		return false

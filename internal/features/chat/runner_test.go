@@ -83,6 +83,24 @@ func TestStreamChannelDeliversEventsAndStartupErrors(t *testing.T) {
 	}
 }
 
+// The time limit ends the run, not the reader: a lost ending looks like success.
+func TestStreamChannelDeliversTheEndingAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, ending := range []engine.StreamEvent{{Type: "done", StopReason: engine.StopTimeout}, {Type: "error", Content: "no key"}} {
+		for range 20 { // the outcome used to be random
+			events, errors := StreamChannel(ctx, testStreamSource{events: []engine.StreamEvent{{Type: "content", Content: "half"}, ending}})
+			var last engine.StreamEvent
+			for event := range events {
+				last = event
+			}
+			if err := <-errors; err != nil || last.Type != ending.Type || last.StopReason != ending.StopReason {
+				t.Fatalf("the run ended with %+v, %v; want %+v", last, err, ending)
+			}
+		}
+	}
+}
+
 func TestStreamChannelCancellationDoesNotStrandWorker(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

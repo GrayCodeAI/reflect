@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
@@ -105,6 +106,47 @@ func TestStreamReportsWhyTheTurnEnded(t *testing.T) {
 				t.Fatalf("Incomplete() = %v", err)
 			}
 		})
+	}
+}
+
+// stalledClient never finishes the answer, or never starts it.
+type stalledClient struct {
+	turnsClient
+	starts bool
+}
+
+func (c *stalledClient) StreamChatContinue(ctx context.Context, _ []types.RelayMessage, _ types.ChatOptions, _ types.ContinuationConfig) (*types.StreamResult, error) {
+	if !c.starts {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	ch := make(chan types.RelayStreamEvent, 1)
+	ch <- types.RelayStreamEvent{Type: "content", Content: "half an ans"}
+	return &types.StreamResult{Events: ch}, nil
+}
+
+// A turn that is interrupted while the model works has to say so too: a host
+// takes a stream that just closes for a finished request.
+func TestStreamReportsAnInterruptedTurn(t *testing.T) {
+	for _, starts := range []bool{true, false} {
+		for range 10 { // the outcome used to be random
+			s := NewSession("", "mock-model", "test", tool.NewRegistry(noopTool{}))
+			s.SetTestClient(&stalledClient{starts: starts})
+			s.AddUser("please refactor the parser module")
+			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+			ch, err := s.Stream(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var last StreamEvent
+			for ev := range ch {
+				last = ev
+			}
+			if last.Type != "done" || last.StopReason != StopTimeout {
+				t.Fatalf("answer started = %v: the turn ended with %+v, want done for the reason %q", starts, last, StopTimeout)
+			}
+		}
 	}
 }
 
