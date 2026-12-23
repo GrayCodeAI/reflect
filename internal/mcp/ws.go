@@ -305,6 +305,9 @@ func (s *WSServer) readMessage() (opcode int, payload []byte, err error) {
 		if op != wsOpContinuation {
 			msgOpcode = op
 		}
+		if len(buf)+len(frame) > maxMCPResponseSize {
+			return 0, nil, fmt.Errorf("message exceeds %d byte limit", maxMCPResponseSize)
+		}
 		buf = append(buf, frame...)
 		if fin {
 			return msgOpcode, buf, nil
@@ -337,6 +340,11 @@ func (s *WSServer) readFrame() (fin bool, opcode int, payload []byte, err error)
 			return
 		}
 		length = binary.BigEndian.Uint64(ext[:])
+	}
+
+	if length > maxMCPResponseSize {
+		err = fmt.Errorf("frame of %d bytes exceeds %d byte limit", length, maxMCPResponseSize)
+		return
 	}
 
 	var mask [4]byte

@@ -74,7 +74,7 @@ func TestWSPingOfServerIsAnswered(t *testing.T) {
 
 // Connections are shared, so a dead one must not be handed to the next session.
 func TestWSLostConnectionIsNotAlive(t *testing.T) {
-	for _, tool := range []string{"disconnect"} {
+	for _, tool := range []string{"disconnect", "huge frame"} {
 		t.Run(tool, func(t *testing.T) {
 			server := connectFaultyWS(t)
 			if _, err := callWS(t, server, tool, 10*time.Second); err == nil {
