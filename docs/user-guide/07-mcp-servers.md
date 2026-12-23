@@ -12,7 +12,7 @@ details.
 ## Configuration
 
 MCP servers are configured under the `mcp_servers` key in the global
-`~/.reflect/settings.json` only. A project `.reflect/settings.json` cannot
+`settings.json` ([where it is](05-configuration.md#settings-file)) only. A project `.reflect/settings.json` cannot
 register MCP servers: project settings are stripped to a repository-safe
 subset on load, and `mcp_servers` is removed unconditionally (folder trust
 does not restore it — see [Project-Scoped Servers](#project-scoped-servers)
@@ -118,7 +118,7 @@ settings are reduced to a repository-safe subset on load
 (`projectSafeSettings` in `internal/config/settings.go`), and `mcp_servers`
 is stripped unconditionally — trusting the folder does not restore it, so a
 cloned repository cannot start servers on your machine via settings. Configure
-servers in the global `~/.reflect/settings.json` instead.
+servers in the global `settings.json` instead.
 
 Projects can still ship MCP servers through a [plugin](09-plugins.md):
 plugin-supplied servers go through the separate, consent-gated plugin

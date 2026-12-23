@@ -1,8 +1,8 @@
 # Execution & Permissions
 
-Reflect executes agent commands directly on the host. There is no container or
-OS-level sandbox layer; the safety boundary is the permission engine plus the
-tool-level guards described below.
+Unless you turn on the [sandbox](#sandbox), Reflect executes agent commands
+directly on the host. The safety boundary then is the permission engine plus
+the tool-level guards described below.
 
 ---
 
@@ -63,6 +63,34 @@ Independent of the autonomy tier, Reflect always enforces:
 
 ---
 
+## Sandbox
+
+The sandbox runs shell commands of the agent apart from the rest of the
+computer. It is off by default. Turn it on in the global `settings.json`
+([where it is](05-configuration.md#settings-file)), or with `REFLECT_SANDBOX` and
+`REFLECT_SANDBOX_PRESET`:
+
+```json
+{
+  "sandbox": "os",
+  "sandbox_preset": "workspace-write"
+}
+```
+
+| `sandbox` | Uses |
+|-----------|------|
+| `os` | what the system has: Bubblewrap on Linux, `sandbox-exec` on macOS |
+| `bwrap`, `seatbelt` | that one |
+| `docker`, `microsandbox` | a container or a small virtual machine; `REFLECT_SANDBOX_IMAGE` chooses the image |
+| `off` | nothing |
+
+`sandbox_preset` is `read-only`, `workspace-write` or `full`. If the chosen
+sandbox isn't available, commands are refused rather than run without it.
+`/sandbox` shows what is on and what the computer offers. File tools, MCP
+servers and hooks don't run in it.
+
+---
+
 ## Dry-Run Kill Switch
 
 `/autonomy dry-run on` denies every tool call unconditionally, regardless of
@@ -72,8 +100,9 @@ tier or spec stage. Useful for CI/headless previews.
 
 ## Folder Trust
 
-`/trust` manages folder trust for project automation. Hooks and project-local
-plugins only load in trusted folders.
+`/trust add`, or `reflect trust add` in a shell, lets the automation of a
+project run: its hooks, plugins, MCP servers and language servers. In other
+folders they don't load.
 
 ---
 

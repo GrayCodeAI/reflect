@@ -59,8 +59,9 @@ token in GitHub Actions secrets.
 ## MCP Integration
 
 Reflect can use MCP servers for extended capabilities. Configure them as an
-`mcp_servers` array in `settings.json` (global `~/.reflect/settings.json` or
-project `.reflect/settings.json`):
+`mcp_servers` array in the global `settings.json` ([where it
+is](../docs/user-guide/05-configuration.md#settings-file)). A project can't
+declare them:
 
 ```json
 {
@@ -81,7 +82,5 @@ Tools are exposed to the agent as `mcp__filesystem__<tool>`. See
 
 ## Configuration
 
-Reflect reads `~/.reflect/settings.json` and, after you trust the folder,
-`.reflect/settings.json` for project overrides. Model, provider, and permission
-settings live there; see the [main README](../README.md) for full
-documentation.
+See [Configuration](../docs/user-guide/05-configuration.md) for the settings
+file and what a project may override in its `.reflect/settings.json`.

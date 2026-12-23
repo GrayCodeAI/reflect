@@ -253,7 +253,7 @@ func diagnosticsProvider(ctx context.Context, provider string) string {
 }
 
 func settingsSummary(settings reflectconfig.Settings) string {
-	return configCommandSummary(settings)
+	return configCommandSummary(settings) + "\n\n" + auditTint("Settings file: "+storage.SettingsPath(), textMuted)
 }
 
 func mcpConfigSummary(settings reflectconfig.Settings) string {

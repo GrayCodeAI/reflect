@@ -78,7 +78,7 @@ All script paths must stay inside the extension directory. Scripts run as
 ```
 
 `install` installs a package (see
-[Packages](21-packages-and-templates.md)); `load` re-registers tools and
+[Packages](44-packages-and-templates.md)); `load` re-registers tools and
 hooks into the live session and fires `session_start`.
 
 ---

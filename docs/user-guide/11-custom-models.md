@@ -36,91 +36,77 @@ In the TUI:
 /model claude-3-5-sonnet
 ```
 
-### Config Default
+### Default
 
-```json
-// ~/.reflect/settings.json
-{
-  "default_provider": "openai",
-  "default_model": "gpt-4o"
-}
+```bash
+reflect config provider openai
+reflect config model gpt-4o
 ```
+
+In the TUI, `/config` does the same.
 
 ---
 
-## Configuring Custom Models
+## Custom Providers
 
-Add custom models in `~/.reflect/settings.json`:
+Reflect can use any server with an OpenAI-compatible interface. Add it to the
+global `settings.json` ([where it is](05-configuration.md#settings-file)):
 
 ```json
 {
-  "models": {
-    "my-local-model": {
-      "model": "codellama",
-      "base_url": "http://localhost:11434/v1",
-      "name": "CodeLlama (Local)",
-      "context_window": 128000
-    },
-    "custom-openai": {
-      "model": "gpt-4-turbo",
-      "base_url": "https://api.example.com/v1",
-      "api_key": "sk-...",
-      "name": "Custom GPT-4"
+  "custom_providers": [
+    {
+      "name": "my-server",
+      "base_url": "https://models.example.com/v1",
+      "api_key_env": "MY_SERVER_KEY",
+      "model": "my-model",
+      "tools": true
     }
-  }
+  ]
 }
 ```
 
-### Credential Resolution
+| Field | Meaning |
+|-------|---------|
+| `name` | Name of the provider, for `--provider` and `/config` |
+| `base_url` | Address up to and including `/v1` |
+| `api_key_env` | Name under which the key is saved. Leave it out for a server without a key |
+| `model` | Model to use when none is chosen |
+| `tools` | `false` if the model can't call tools. Reflect then only chats with it |
 
-Reflect resolves credentials in this order:
+There is no field for the key itself, since keys don't belong in settings. Save
+it in the keychain, or see [keys from the
+environment](02-authentication.md#keys-from-the-environment):
 
-1. Per-model `api_key` field
-2. Environment variable (`env_key`)
-3. Signed-in session token
-4. Global fallback (`XAI_API_KEY`, etc.)
+```bash
+printf '%s' "$KEY" | reflect login my-server
+reflect --provider my-server --model my-model
+```
+
+What you send to a custom provider goes to no other provider, even when the
+server doesn't answer.
 
 ---
 
-## Provider Examples
+## Local Models
 
-### Anthropic (Claude)
-
-```json
-{
-  "models": {
-    "claude-opus": {
-      "model": "claude-opus-4-6",
-      "base_url": "https://api.anthropic.com/v1",
-      "name": "Claude Opus",
-      "extra_headers": {
-        "x-api-key": "sk-ant-...",
-        "anthropic-version": "2023-06-01"
-      }
-    }
-  }
-}
-```
-
-### Ollama (Local Models)
-
-```json
-{
-  "models": {
-    "ollama-llama": {
-      "model": "llama-3.1-70b",
-      "base_url": "http://localhost:11434/v1",
-      "name": "Llama 3.1 (Local)"
-    }
-  }
-}
-```
-
-Make sure Ollama is running:
+Ollama is built in and needs no key and no settings:
 
 ```bash
 ollama serve
-ollama pull llama-3.1-70b
+ollama pull qwen3-coder
+reflect --provider ollama --model qwen3-coder
+```
+
+Set `OLLAMA_BASE_URL` if it runs elsewhere. Other local servers, such as
+llama.cpp, LM Studio or vLLM, are custom providers without `api_key_env`:
+
+```json
+{
+  "custom_providers": [
+    { "name": "llama", "base_url": "http://localhost:8080/v1", "model": "local" }
+  ]
+}
 ```
 
 ---

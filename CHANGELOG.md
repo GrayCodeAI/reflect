@@ -74,6 +74,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - Tool servers (MCP) end together with Reflect.
 - A plugin whose required plugin was turned off no longer stops every new session. Only its own tools are left out.
 - Scripts of extensions no longer get provider keys from the environment.
+- The pages about settings, custom models, authentication, headless use and the sandbox described settings and a single sign-on that don't exist. They now describe what Reflect does, and where its settings file is; `reflect config` prints the location.
 - The cost of Claude sessions counts cached input at its own price, 2.5 to 10 percent of the normal one. It was counted in full, so a cost limit ended sessions far too early.
 - Shortening a long conversation keeps a very long message if no summary of it could be made. Half of it used to disappear without a trace. Pictures from similar tool calls in a row are kept, too.
 - A message for another session is refused while that session is open elsewhere. It could overwrite what happened there.

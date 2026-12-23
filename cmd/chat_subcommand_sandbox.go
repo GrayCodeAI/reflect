@@ -8,6 +8,7 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/sandbox"
+	"github.com/GrayCodeAI/reflect/internal/storage"
 )
 
 // sandboxSubcommand reports and toggles sandboxed tool execution.
@@ -51,8 +52,8 @@ func (c *sandboxSubcommand) Handle(m *chatModel, args []string, text string) (te
 		return "not found"
 	}
 	m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf(
-		"Sandbox: %s\nDocker: %s\nMicrosandbox (msb): %s\nBwrap: %s\nSeatbelt (sandbox-exec): %s\n\nTo enable, set \"sandbox\": \"docker\" in ~/.reflect/settings.json and optionally \"sandbox_preset\": \"read-only\"|\"workspace-write\"|\"full\",\nor export REFLECT_SANDBOX=docker|microsandbox|bwrap|seatbelt|os|<preset>|<mode>:<preset> (and optionally REFLECT_SANDBOX_IMAGE, REFLECT_SANDBOX_PRESET). Default is off (host execution); presets are opt-in.",
-		status, available(sandbox.DockerAvailable()), available(sandbox.MicrosandboxAvailable()), available(sandbox.BwrapAvailable()), available(sandbox.SeatbeltAvailable()),
+		"Sandbox: %s\nDocker: %s\nMicrosandbox (msb): %s\nBwrap: %s\nSeatbelt (sandbox-exec): %s\n\nTo enable, set \"sandbox\": \"docker\" in %s and optionally \"sandbox_preset\": \"read-only\"|\"workspace-write\"|\"full\",\nor export REFLECT_SANDBOX=docker|microsandbox|bwrap|seatbelt|os|<preset>|<mode>:<preset> (and optionally REFLECT_SANDBOX_IMAGE, REFLECT_SANDBOX_PRESET). Default is off (host execution); presets are opt-in.",
+		status, available(sandbox.DockerAvailable()), available(sandbox.MicrosandboxAvailable()), available(sandbox.BwrapAvailable()), available(sandbox.SeatbeltAvailable()), storage.SettingsPath(),
 	)})
 	return m, nil
 }

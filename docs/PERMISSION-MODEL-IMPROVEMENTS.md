@@ -1,9 +1,9 @@
 # Reflect permission model
 
-Reflect executes tools directly on the host. There is no Docker-backed execution
-path and no product sandbox runtime. Safety comes from a layered, fail-closed
-policy pipeline, path guards, trust checks, tool-level hard stops, and explicit
-human approval.
+Reflect executes tools directly on the host, unless the optional
+[sandbox](user-guide/18-execution-and-permissions.md#sandbox) for shell commands is on.
+Safety comes from a layered, fail-closed policy pipeline, path guards, trust
+checks, tool-level hard stops, and explicit human approval.
 
 ## Decision pipeline
 
@@ -60,11 +60,12 @@ The reset command asks for confirmation before mutating the rule store.
 
 | Tier | Intended behavior |
 |---|---|
-| `supervised` | Ask for every action that is not read-only |
-| `scout` | Automatically permit clearly safe inspection |
-| `builder` | Permit normal edits; ask for higher-impact execution |
-| `operator` | Broad trusted operation with hard stops intact |
-| `autonomous` | No normal prompts; governance, hooks, spec gates, and hard stops remain |
+| `Manual` | Ask for every tool call |
+| `Semi-auto` | Permit safe reads and edits; ask for higher-impact execution (the default) |
+| `YOLO` | No normal prompts; governance, hooks, spec gates, and hard stops remain |
+
+The earlier five names still work and are mapped to these three, see
+[Execution & Permissions](user-guide/18-execution-and-permissions.md#autonomy-tiers).
 
 Use `/autonomy` in the TUI to inspect or change the tier. Use
 `/autonomy rules` to see active grants and their provenance. Use
@@ -100,9 +101,9 @@ containment boundary. The following are separate defenses:
 - Worktrees provide repository-level isolation for delegated agents.
 - Dry-run provides a deterministic preview mode for CI and review.
 
-If a task requires stronger process or filesystem containment than these host
-controls provide, run Reflect inside an environment chosen by the operator. That
-deployment decision is intentionally outside Reflect's product runtime.
+If a task requires stronger containment than these host controls provide, turn
+on the [sandbox](user-guide/18-execution-and-permissions.md#sandbox), which holds
+shell commands only, or run Reflect inside a container or virtual machine.
 
 ## Verification
 

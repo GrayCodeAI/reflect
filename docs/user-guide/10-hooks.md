@@ -13,7 +13,7 @@ session. The output of other hooks goes to the debug log only, so write to a
 file what you want to keep.
 
 Hooks are **observers with side effects**. They do not approve or deny tool
-calls — use permission rules for that (see [Permissions](06-permissions.md)).
+calls — use permission rules for that (see [Permissions](22-permissions-and-safety.md)).
 
 ---
 

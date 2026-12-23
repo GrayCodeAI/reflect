@@ -61,7 +61,7 @@ Run `/terminal-setup` for diagnostics.
 
 **Cause**: Zellij, tmux control mode, or config.
 
-**Fix**: Set in `~/.reflect/settings.json`:
+**Fix**: Set in the global `settings.json` ([where it is](05-configuration.md#settings-file)):
 
 ```json
 { "terminal": { "alt_screen": "always" } }

@@ -8,82 +8,88 @@ Reflect reads configuration from settings files, environment variables, and has 
 
 Configuration is resolved in this order (highest priority first):
 
-1. **CLI `--settings` JSON override** (`LoadSettingsWithOverride`)
-2. **Per-command CLI flags** (e.g., `--provider`, `--model`)
-3. **Environment variables** (only where explicitly read; there is no global env layer)
-4. **Project settings** (`.reflect/settings.json`, repository-safe subset only —
-   `model`, `provider`, permissions, MCP servers and providers are stripped)
-5. **User settings** (`~/.reflect/settings.json`)
+1. **Command-line options** (e.g., `--provider`, `--model`)
+2. **`--settings`**, a JSON object or a file for one run
+3. **Environment variables** (only where one is documented; there is no general rule)
+4. **Project settings** (`.reflect/settings.json`; what could loosen your own
+   settings is ignored: model, provider, permissions, sandbox, MCP servers,
+   custom providers)
+5. **Your settings** (the settings file)
 6. **Built-in defaults**
 
 ---
 
 ## Settings File
 
-Location: `~/.reflect/settings.json`
+| System | Location |
+|--------|----------|
+| Linux | `~/.config/reflect/settings.json` |
+| macOS | `~/Library/Application Support/reflect/settings.json` |
+| any, with `REFLECT_CONFIG_DIR` set | `$REFLECT_CONFIG_DIR/settings.json` |
 
-This is the main configuration file. Reflect writes to it when you save changes via `/config` or `/autonomy save`.
+`reflect config` prints the location. The other pages call it the global
+`settings.json`. Reflect writes to it when you save changes via `/config` or
+`/autonomy save`.
 
 ### Basic Settings
 
 ```json
 {
-  "default_provider": "openai",
-  "default_model": "gpt-4o",
-  "deployment_routing": true
+  "theme": "tokyo-night",
+  "auto_lint": true,
+  "max_budget_usd": 5,
+  "usage_limits": { "max_steps": 100, "wall_clock_seconds": 1800 }
 }
 ```
 
-### Autonomy Configuration
+The provider and the model are not in this file. Choose them with `/config`,
+`reflect config provider NAME` and `reflect config model NAME`, or for one run
+with `--provider` and `--model`.
+
+### Permissions
 
 ```json
 {
-  "autonomy": {
-    "tier": "builder",
-    "dry_run": false
-  }
+  "autonomy": 2,
+  "auto_allow": ["Read", "Bash(git status:*)"],
+  "never_allow": ["Bash(git push:*)"]
 }
 ```
 
-**Tiers:**
-- `always_ask` — prompts for permission on every tool call
-- `scout` — classifier approves safe tools
-- `builder` — broader tool access for development
-- `operator` — full tool access for trusted operations
-- `autonomous` — no permission prompts
+`autonomy` is `0` for Manual, `2` for Semi-auto (the default) and `4` for YOLO.
+A rule in `never_allow` counts in every mode, also in YOLO. See
+[Permissions and Safety](22-permissions-and-safety.md).
 
-- `devbox` — container-oriented development policy
-
-### Agent Configuration
+### Sandbox
 
 ```json
 {
-  "autonomy": {
-    "rules": {
-      "allow": ["Bash(git:*)"],
-      "deny": ["Bash(rm -rf *)"]
+  "sandbox": "bwrap",
+  "sandbox_preset": "workspace-write"
+}
+```
+
+Shell commands then run in the sandbox instead of directly on the computer. See
+[Execution & Permissions](18-execution-and-permissions.md#sandbox).
+
+### Custom Providers
+
+Any server with an OpenAI-compatible interface:
+
+```json
+{
+  "custom_providers": [
+    {
+      "name": "my-server",
+      "base_url": "https://models.example.com/v1",
+      "api_key_env": "MY_SERVER_KEY",
+      "model": "my-model"
     }
-  }
+  ]
 }
 ```
 
-### Custom Models
-
-Add custom model endpoints:
-
-```json
-{
-  "models": {
-    "my-custom-model": {
-      "model": "custom-model-id",
-      "base_url": "https://api.example.com/v1",
-      "api_key": "sk-...",
-      "name": "Display Name",
-      "context_window": 128000
-    }
-  }
-}
-```
+See [Custom Models](11-custom-models.md).
 
 ---
 
@@ -93,8 +99,12 @@ Key environment variables for configuration.
 
 ### Authentication
 
+Reflect uses these keys only with `--env-keys` or `REFLECT_ENV_KEYS=1`. See
+[Authentication](02-authentication.md#keys-from-the-environment).
+
 | Variable | Description |
 |----------|-------------|
+| `REFLECT_ENV_KEYS` | `1` uses provider keys from the environment |
 | `XAI_API_KEY` | xAI API key |
 | `ANTHROPIC_API_KEY` | Anthropic API key |
 | `OPENAI_API_KEY` | OpenAI API key |
@@ -132,7 +142,7 @@ Place configuration in `.reflect/` within your repository:
 
 ## MCP Servers
 
-Configure MCP servers in global `~/.reflect/settings.json` only — project
+Configure MCP servers in the global `settings.json` only — a project
 `.reflect/settings.json` cannot register MCP servers (stripped by
 `projectSafeSettings`; project automation additionally requires folder trust,
 see below):
@@ -164,20 +174,14 @@ Folder trust controls whether project automation (hooks, plugins, MCP, LSP) can 
 ### Trust Commands
 
 ```
-/trust                  # Manage folder trust
-/trust status           # Check trust status
-/trust revoke <path>    # Revoke trust for a folder
+/trust status           # Is this folder trusted?
+/trust add              # Trust it
+/trust remove           # Stop trusting it
 ```
 
-### Trust Store
-
-Location: `~/.reflect/trusted_folders.toml`
-
-```toml
-[[folders]]
-path = "/Users/me/projects/my-app"
-trusted_at = "2026-07-16T00:00:00Z"
-```
+In a shell it is `reflect trust add [path]`, also `check`, `list` and `remove`.
+Programs that start Reflect, such as an editor, a terminal or a CI job, can't
+ask, so trust the folder there before you start them.
 
 Projects must be trusted before their hooks, plugins, MCP servers, or LSP servers can execute.
 

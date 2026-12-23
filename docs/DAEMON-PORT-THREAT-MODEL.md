@@ -109,15 +109,6 @@ set.
 reflect daemon --port 9000
 ```
 
-Or in `~/.reflect/settings.json`:
-```json
-{
-  "daemon": {
-    "port": 9000
-  }
-}
-```
-
 ---
 
 ## Shared machine considerations

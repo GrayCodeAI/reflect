@@ -5,8 +5,8 @@ capabilities with additional tools.
 
 ## Configuration
 
-MCP servers are configured under the `mcp_servers` array in `settings.json`
-(global: `~/.reflect/settings.json`, project: `.reflect/settings.json`).
+MCP servers are configured under the `mcp_servers` array in the global
+`settings.json` ([where it is](user-guide/05-configuration.md#settings-file)).
 
 ```json
 {

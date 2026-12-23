@@ -83,7 +83,7 @@ arbitrary commands when a developer clones and runs reflect in that directory.
 hooks/MCP/plugins/LSP additionally require folder trust: the project root
 must be trusted via `reflect trust add` (`AllowProjectAutomation` in
 `internal/trust/store.go`). There is no `--allow-project-mcp` flag.
-Global MCP servers (from `~/.reflect/settings.json`) are always loaded.
+Global MCP servers (from the global `settings.json`) are always loaded.
 
 ### Security-sensitive fields
 
@@ -111,7 +111,7 @@ Highest priority first (`LoadSettings` / `LoadSettingsWithOverride` in
 2. Per-command CLI flags (e.g., `--model`, `--provider`)
 3. Environment variables (only where explicitly read; there is no global env layer)
 4. Project `.reflect/settings.json` (repository-safe subset only — see above)
-5. Global `~/.reflect/settings.json`
+5. Global `settings.json` (`~/.config/reflect/` on Linux, `~/Library/Application Support/reflect/` on macOS)
 6. Built-in defaults (lowest priority)
 
 Project-level config CANNOT escalate permissions beyond what global config

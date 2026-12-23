@@ -57,7 +57,7 @@ Submitting `/theme` on its own opens the picker.
 
 ### Via Settings
 
-Set the theme in `~/.reflect/settings.json`:
+Set the theme in the global `settings.json` ([where it is](05-configuration.md#settings-file)):
 
 ```json
 {
@@ -77,15 +77,7 @@ Set `theme: "auto"` to have Reflect follow your operating system's light/dark ap
 }
 ```
 
-By default, dark mode maps to the **dark** theme and light mode maps to the **light** theme. Override either mapping:
-
-```json
-{
-  "theme": "auto",
-  "auto_dark_theme": "tokyo-night",
-  "auto_light_theme": "light"
-}
-```
+Dark mode uses the **dark** theme and light mode the **light** theme.
 
 ### How Detection Works
 

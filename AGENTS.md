@@ -174,7 +174,7 @@ directories. Show what loaded with `/hooks` in the TUI. See
 
 ## 5. MCP integration
 
-MCP servers are configured as an array in the global `~/.reflect/settings.json`
+MCP servers are configured as an array in the global `settings.json`
 only. A project `.reflect/settings.json` cannot register MCP servers:
 `projectSafeSettings` strips `mcp_servers` unconditionally, so folder trust
 never enables settings-file servers (projects ship MCP through plugins
