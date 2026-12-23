@@ -79,7 +79,7 @@ func TestWriteBehindBatchesThenTimeout(t *testing.T) {
 
 func TestWriteBehindBackgroundFailureRetains(t *testing.T) {
 	var writeCount atomic.Int32
-	var failCount atomic.Int32
+	failed := make(chan struct{}, 8)
 	w := NewWriteBehind(WriteBehindOptions{
 		MaxDelay: 10 * time.Millisecond,
 		Write: func(events []eventlog.WireEvent) error {
@@ -87,25 +87,24 @@ func TestWriteBehindBackgroundFailureRetains(t *testing.T) {
 			return errTestFailure
 		},
 		ReportBackgroundFailure: func(_ eventlog.WireEvent, err error) {
-			failCount.Add(1)
+			failed <- struct{}{}
 		},
 	})
 
 	ev := eventlog.WireEvent{Type: "turn/start", Seq: 1, Data: []byte("{}")}
 	w.Enqueue(ev)
 
-	// Wait for background write to fail + re-queue.
-	time.Sleep(30 * time.Millisecond)
-
-	if writeCount.Load() < 1 {
-		t.Errorf("expected at least 1 attempt, got %d", writeCount.Load())
+	select {
+	case <-failed:
+	case <-time.After(time.Minute):
+		t.Fatal("the failed write was not reported")
 	}
-	if failCount.Load() < 1 {
-		t.Errorf("expected failure report, got %d", failCount.Load())
+	if n := writeCount.Load(); n != 1 {
+		t.Errorf("%d attempts, want 1 until there is something new to write", n)
 	}
 	// Events should be retained (not lost).
-	if w.PendingCount() < 1 {
-		t.Errorf("expected retained events, got %d", w.PendingCount())
+	if n := w.PendingCount(); n != 1 {
+		t.Errorf("%d events retained, want 1", n)
 	}
 }
 
