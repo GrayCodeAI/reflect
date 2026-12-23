@@ -607,3 +607,36 @@ func TestExactRulesFollowLinks(t *testing.T) {
 		}
 	}
 }
+
+// The user guide has MCPTool(linear__*) for all tools of the server linear.
+func TestMCPToolRules(t *testing.T) {
+	call := ToolCallInfo{Name: "mcp__linear__create_issue", Args: map[string]interface{}{"title": "x"}}
+	for _, tt := range []struct {
+		allow, deny, never string
+		want               DecisionOutcome
+	}{
+		{deny: "MCPTool(linear__*)", want: DecisionDeny},
+		{never: "MCPTool(linear__*)", want: DecisionDeny},
+		{never: "MCPTool", want: DecisionDeny},
+		{deny: "MCPTool(github__*)", want: DecisionAsk},
+		{allow: "MCPTool(linear__*)", want: DecisionAllow},
+		{allow: "MCPTool(linear__create_issue)", want: DecisionAllow},
+		{allow: "MCPTool(github__*)", want: DecisionAsk},
+	} {
+		pe := NewPermissionEngine()
+		pe.Autonomy = AutonomySemiAuto
+		pe.UntrustedTools = map[string]struct{}{call.Name: {}}
+		if tt.allow != "" {
+			pe.Memory.AllowSpec(tt.allow)
+		}
+		if tt.deny != "" {
+			pe.Memory.DenySpec(tt.deny)
+		}
+		if tt.never != "" {
+			pe.SetNeverAllow([]string{tt.never})
+		}
+		if d := pe.EvaluateTool(context.Background(), call); d.Outcome != tt.want {
+			t.Errorf("allow %q, deny %q, never %q: %s = %s (%s), want %s", tt.allow, tt.deny, tt.never, call.Name, d.Outcome, d.Reason, tt.want)
+		}
+	}
+}

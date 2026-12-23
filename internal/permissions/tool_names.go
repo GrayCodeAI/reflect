@@ -129,6 +129,8 @@ func CanonicalToolName(name string) string {
 		return "TerminalSend"
 	case "config":
 		return "Config"
+	case "mcptool", "mcp_tool":
+		return "MCPTool" // in rules: every tool of the MCP servers
 	case "brief", "sendusermessage":
 		return "SendUserMessage"
 	default:

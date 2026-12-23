@@ -440,7 +440,11 @@ func ruleNames(tc ToolCallInfo) (real, other []ruleName) {
 	inv := inspectToolInvocation(tc.Name, tc.Args)
 	file := workFile(tc)
 	if file == "" {
-		return []ruleName{{inv.name, inv.identity, inv.identity}}, nil
+		real = []ruleName{{inv.name, inv.identity, inv.identity}}
+		if remote, ok := strings.CutPrefix(inv.name, "mcp__"); ok {
+			real = append(real, ruleName{"MCPTool", remote, ""})
+		}
+		return real, nil
 	}
 	policy := ToolPolicyFor(inv.name)
 	changes := hasCapability(policy, CapabilityFilesystemWrite) || hasCapability(policy, CapabilityFilesystemDelete)
