@@ -110,12 +110,17 @@ func buildSelectedSystemPrompt(ctx context.Context, plan profile.Plan, input eng
 	return base, nil
 }
 
+// reflectSystemPrompt returns Reflect's own prompt for a session in cwd. Without
+// the workspace context, the caller adds that later with
+// buildDeferredWorkspacePromptContext.
 func reflectSystemPrompt(cwd string, includeWorkspaceContext bool) string {
 	ctx := prompts.DefaultContext()
 	ctx.WorkDir = cwd
 
 	var ws *prompts.WorkspaceContext
+	var instructions string
 	if includeWorkspaceContext {
+		instructions = strings.TrimSpace(reflectconfig.BuildInstructionContext(cwd, addDirs))
 		// Gather workspace context and inject into prompt context
 		ws = prompts.GatherWorkspaceContext(cwd)
 		if ws != nil {
@@ -142,6 +147,9 @@ func reflectSystemPrompt(cwd string, includeWorkspaceContext bool) string {
 	base := prompt.System() + "\n\n" + reflectconfig.BuildWorkspaceStartupContext(cwd, addDirs)
 	if modularPrompt != "" {
 		base += "\n\n" + modularPrompt
+	}
+	if instructions != "" {
+		base += "\n\n" + instructions
 	}
 	if ws != nil {
 		wsFormatted := ws.Format()

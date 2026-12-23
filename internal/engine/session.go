@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
+
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/cost"
@@ -20,6 +22,8 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/engine/streaming"
 	"github.com/GrayCodeAI/reflect/internal/engine/validation"
+
+	relayengine "github.com/GrayCodeAI/relay/engine"
 
 	agentcontracts "github.com/GrayCodeAI/reflect/internal/contracts/agent"
 	"github.com/GrayCodeAI/reflect/internal/conversationarc"
@@ -44,7 +48,6 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 	"github.com/GrayCodeAI/reflect/internal/types"
 	"github.com/GrayCodeAI/reflect/internal/verifyloop"
-	relayengine "github.com/GrayCodeAI/relay/engine"
 )
 
 // MemoryRecaller abstracts memory recall/remember so engine avoids importing memory directly.
@@ -831,6 +834,17 @@ func (s *Session) operatorPrompt() *string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.fixedPrompt
+}
+
+// projectInstructions returns what a sub-agent must know about the project,
+// such as AGENTS.md. There is nothing if the user replaced Reflect's prompt by
+// one without it.
+func (s *Session) projectInstructions() string {
+	text := strings.TrimSpace(reflectconfig.BuildInstructionContext(s.WorkingDir(), nil))
+	if prompt := s.operatorPrompt(); prompt != nil && !strings.Contains(*prompt, text) {
+		return ""
+	}
+	return text
 }
 
 // SetModel updates the active model for subsequent requests.

@@ -66,6 +66,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - `Patch` and `AtomicMultiEdit` change all their files or none, and clients see the changes. A patch no longer replaces an existing file with a new one, or a line that isn't the one it names.
 - `Write` changes the file behind a link instead of replacing the link.
 - `Screenshot` and `Browser` save a picture without a path. They used to refuse.
+- The model gets `AGENTS.md` and the other project instructions in `reflect exec`, over ACP (in Rove, for example), in the daemon and in missions. Only the terminal UI passed them on. Sub-agents get them too, except those that only explore.
 - `reflect review run` reviews a commit for the first time. It failed for every commit without a review.
 - A review that can't reach the model says so and exits with an error. It used to report "no issues found". The first commit of a repository and merges are no longer taken for empty.
 - `/autonomy` works again, as another name for `/permission`.
