@@ -1,11 +1,12 @@
 package tool
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -59,8 +60,9 @@ func ParsePatch(input string) (*PatchParser, error) {
 		case strings.HasPrefix(line, "*** Update File:"):
 			fp.Path = strings.TrimSpace(strings.TrimPrefix(line, "*** Update File:"))
 			i++
-		case strings.HasPrefix(line, "*** Create File:"):
-			fp.Path = strings.TrimSpace(strings.TrimPrefix(line, "*** Create File:"))
+		case createsFile(line):
+			_, path, _ := strings.Cut(line, ":")
+			fp.Path = strings.TrimSpace(path)
 			fp.IsNew = true
 			i++
 		case strings.HasPrefix(line, "*** Delete File:"):
@@ -78,7 +80,7 @@ func ParsePatch(input string) (*PatchParser, error) {
 			trimmed := strings.TrimSpace(lines[i])
 			if trimmed == "*** End Patch" ||
 				strings.HasPrefix(trimmed, "*** Update File:") ||
-				strings.HasPrefix(trimmed, "*** Create File:") ||
+				createsFile(trimmed) ||
 				strings.HasPrefix(trimmed, "*** Delete File:") {
 				break
 			}
@@ -104,7 +106,7 @@ func ParsePatch(input string) (*PatchParser, error) {
 					}
 					if lt == "*** End Patch" ||
 						strings.HasPrefix(lt, "*** Update File:") ||
-						strings.HasPrefix(lt, "*** Create File:") ||
+						createsFile(lt) ||
 						strings.HasPrefix(lt, "*** Delete File:") {
 						break
 					}
@@ -130,28 +132,19 @@ func ParsePatch(input string) (*PatchParser, error) {
 			} else {
 				// For new files, lines without prefix are content lines
 				if fp.IsNew {
-					hunk := Hunk{}
+					start := i
 					for i < len(lines) {
-						l := lines[i]
-						lt := strings.TrimSpace(l)
+						lt := strings.TrimSpace(lines[i])
 						if lt == "*** End Patch" ||
 							strings.HasPrefix(lt, "*** Update File:") ||
-							strings.HasPrefix(lt, "*** Create File:") ||
+							createsFile(lt) ||
 							strings.HasPrefix(lt, "*** Delete File:") {
 							break
 						}
-						if strings.HasPrefix(l, "+ ") {
-							hunk.NewLines = append(hunk.NewLines, l[2:])
-						} else if l == "+" {
-							hunk.NewLines = append(hunk.NewLines, "")
-						} else {
-							// Treat unrecognized line as content for new file
-							hunk.NewLines = append(hunk.NewLines, l)
-						}
 						i++
 					}
-					if len(hunk.NewLines) > 0 {
-						fp.Hunks = append(fp.Hunks, hunk)
+					if content := newFileLines(lines[start:i]); len(content) > 0 {
+						fp.Hunks = append(fp.Hunks, Hunk{NewLines: content})
 					}
 				} else {
 					return nil, fmt.Errorf("expected @@@ context marker at position %d, got: %q", i, lines[i])
@@ -169,124 +162,132 @@ func ParsePatch(input string) (*PatchParser, error) {
 	return parser, nil
 }
 
+// newFileLines returns the lines of a new file from its part of a patch. They
+// start with "+ ", with "+" alone as in the patches of other agents, or with
+// nothing.
+func newFileLines(part []string) []string {
+	for len(part) > 0 && part[len(part)-1] == "" {
+		part = part[:len(part)-1]
+	}
+	prefix := ""
+	for _, candidate := range []string{"+ ", "+"} {
+		if prefix == "" && !slices.ContainsFunc(part, func(line string) bool {
+			return line != "" && line != "+" && !strings.HasPrefix(line, candidate)
+		}) {
+			prefix = candidate
+		}
+	}
+	content := make([]string, len(part))
+	for i, line := range part {
+		if line != "+" || prefix == "" {
+			content[i] = strings.TrimPrefix(line, prefix)
+		}
+	}
+	return content
+}
+
+// createsFile reports whether a line starts a new file. Models also know the
+// patches of other agents, which say "Add".
+func createsFile(line string) bool {
+	return strings.HasPrefix(line, "*** Create File:") || strings.HasPrefix(line, "*** Add File:")
+}
+
 // Patches returns the parsed file patches.
 func (p *PatchParser) Patches() []FilePatch {
 	return p.patches
 }
 
-// Apply applies a single FilePatch to disk. It is kept for callers
-// without a ToolContext (tests/SDK): with a background context there are
-// no mutate hooks to fire and writes use the root-pinned helper, exactly
-// as before. Production goes through ApplyAll -> applyPatch with the
-// session context.
+// Apply applies a single FilePatch to disk. It is for callers without a tool
+// call, such as tests.
 func Apply(patch *FilePatch) error {
-	return applyPatch(context.Background(), patch)
-}
-
-// applyPatch applies a single FilePatch to disk. When ctx carries a
-// ToolContext, writes route through writeGuardedFile so the
-// Before/AfterFileMutate hooks (hunkreview baselines) fire per written
-// file; without one (only reachable via the exported Apply wrapper,
-// since ApplyAll fails closed under validatePathAllowed) writes fall
-// back to the root-pinned helper that skips the allowed-directory check.
-func applyPatch(ctx context.Context, patch *FilePatch) error {
 	if reason := IsSensitivePath(patch.Path); reason != "" {
 		return fmt.Errorf("blocked: %s", reason)
 	}
-	writePatchFile := func(path string, data []byte) error {
-		if GetToolContext(ctx) != nil {
-			return writeGuardedFile(ctx, path, data, 0o600)
-		}
-		return writePinnedFile(path, data, 0o600)
+	tx := NewTransaction()
+	if err := addPatch(tx, *patch); err != nil {
+		return err
 	}
-	if patch.IsDelete {
-		if _, err := os.Stat(patch.Path); os.IsNotExist(err) {
-			return fmt.Errorf("cannot delete non-existent file: %s", patch.Path)
+	return tx.Commit()
+}
+
+// addPatch adds what a patch does to its file to tx. Nothing is written yet, so
+// a patch that doesn't fit changes nothing.
+func addPatch(tx *Transaction, patch FilePatch) error {
+	switch {
+	case patch.IsDelete:
+		return tx.AddDelete(patch.Path)
+	case patch.IsNew:
+		var lines []string
+		for _, h := range patch.Hunks {
+			lines = append(lines, h.NewLines...)
 		}
-		notifyBeforeFileMutate(ctx, patch.Path)
-		if err := os.Remove(patch.Path); err != nil {
+		return tx.AddCreate(patch.Path, []byte(strings.Join(lines, "\n")+"\n"), 0)
+	}
+	// A second part for the same file continues where the first one ended.
+	for i := range tx.Operations {
+		if op := &tx.Operations[i]; op.Path == patch.Path && op.Type != "delete" {
+			content, err := patch.apply(string(op.Content))
+			op.Content = []byte(content)
 			return err
 		}
-		notifyAfterFileMutate(ctx, patch.Path)
-		// Best-effort accountability record; never fails the delete.
-		recordFileAudit(ctx, patch.Path, "delete", 0)
-		return nil
 	}
-
-	if patch.IsNew {
-		// Ensure parent directory exists
-		dir := filepath.Dir(patch.Path)
-		if err := os.MkdirAll(dir, 0o750); err != nil {
-			return fmt.Errorf("failed to create directory %s: %w", dir, err)
-		}
-		var content []string
-		for _, h := range patch.Hunks {
-			content = append(content, h.NewLines...)
-		}
-		return writePatchFile(patch.Path, []byte(strings.Join(content, "\n")+"\n"))
-	}
-
-	// Update existing file
 	data, err := os.ReadFile(patch.Path)
 	if err != nil {
 		return fmt.Errorf("cannot read file %s: %w", patch.Path, err)
 	}
-
-	lines := strings.Split(string(data), "\n")
-
-	// Apply hunks in reverse order to preserve line numbers
-	type resolvedHunk struct {
-		startLine int
-		endLine   int
-		hunk      Hunk
+	content, err := patch.apply(string(data))
+	if err != nil {
+		return err
 	}
-	var resolved []resolvedHunk
-
-	for _, h := range patch.Hunks {
-		start, end, err := findHunkLocation(lines, h)
-		if err != nil {
-			return fmt.Errorf("in file %s: %w", patch.Path, err)
-		}
-		resolved = append(resolved, resolvedHunk{startLine: start, endLine: end, hunk: h})
-	}
-
-	// Sort in reverse order by start line to avoid offset issues
-	for i := 0; i < len(resolved)-1; i++ {
-		for j := i + 1; j < len(resolved); j++ {
-			if resolved[j].startLine > resolved[i].startLine {
-				resolved[i], resolved[j] = resolved[j], resolved[i]
-			}
-		}
-	}
-
-	for _, rh := range resolved {
-		// Replace old lines with new lines
-		var newLines []string
-		newLines = append(newLines, lines[:rh.startLine]...)
-		newLines = append(newLines, rh.hunk.NewLines...)
-		newLines = append(newLines, lines[rh.endLine:]...)
-		lines = newLines
-	}
-
-	result := strings.Join(lines, "\n")
-	return writePatchFile(patch.Path, []byte(result))
+	return tx.AddModify(patch.Path, []byte(content))
 }
 
-// ApplyAll applies all patches and returns the list of modified file paths.
+// apply returns content with the hunks of the patch.
+func (p FilePatch) apply(content string) (string, error) {
+	type place struct {
+		start, end int
+		lines      []string
+	}
+	lines := strings.Split(content, "\n")
+	places := make([]place, 0, len(p.Hunks))
+	for _, h := range p.Hunks {
+		start, end, err := findHunkLocation(lines, h)
+		if err != nil {
+			return "", fmt.Errorf("in file %s: %w", p.Path, err)
+		}
+		places = append(places, place{start, end, h.NewLines})
+	}
+	// From the last one to the first, so the line numbers stay right.
+	slices.SortStableFunc(places, func(a, b place) int { return cmp.Compare(a.start, b.start) })
+	for i, at := range slices.Backward(places) {
+		if i > 0 && places[i-1].end > at.start {
+			return "", fmt.Errorf("in file %s: two hunks change the same lines", p.Path)
+		}
+		lines = slices.Concat(lines[:at.start], at.lines, lines[at.end:])
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+// ApplyAll applies all patches, or none if one of them fails, and returns the
+// paths of the files.
 func (p *PatchParser) ApplyAll(ctx context.Context) ([]string, error) {
+	tx := NewTransaction()
 	var modified []string
 	for i := range p.patches {
-		p.patches[i].Path = resolveToolPath(ctx, p.patches[i].Path)
-		if err := validatePathAllowed(ctx, p.patches[i].Path); err != nil {
-			return modified, err
+		patch := &p.patches[i]
+		var err error
+		if patch.Path, err = editPath(ctx, patch.Path); err != nil {
+			return nil, err
 		}
-		if reason := IsSensitivePath(p.patches[i].Path); reason != "" {
-			return modified, fmt.Errorf("blocked: %s", reason)
+		if err := addPatch(tx, *patch); err != nil {
+			return nil, fmt.Errorf("nothing was changed: %w", err)
 		}
-		if err := applyPatch(ctx, &p.patches[i]); err != nil {
-			return modified, fmt.Errorf("failed to apply patch for %s: %w", p.patches[i].Path, err)
+		if !slices.Contains(modified, patch.Path) {
+			modified = append(modified, patch.Path)
 		}
-		modified = append(modified, p.patches[i].Path)
+	}
+	if err := tx.commitFor(ctx); err != nil {
+		return nil, err
 	}
 	return modified, nil
 }
@@ -296,10 +297,14 @@ func (p *PatchParser) ApplyAll(ctx context.Context) ([]string, error) {
 func findHunkLocation(lines []string, hunk Hunk) (startLine, endLine int, err error) {
 	// If we have no context and no old lines, this is an append operation
 	if hunk.ContextBefore == "" && hunk.ContextAfter == "" && len(hunk.OldLines) == 0 {
-		return len(lines), len(lines), nil
+		end := len(lines)
+		if lines[end-1] == "" {
+			end-- // what follows the last line end is no line
+		}
+		return end, end, nil
 	}
 
-	const maxDistance = 3 // max Levenshtein distance for fuzzy match
+	const maxDistance = 3 // max Levenshtein distance for a context line
 
 	type candidate struct {
 		start int
@@ -334,15 +339,15 @@ func findHunkLocation(lines []string, hunk Hunk) (startLine, endLine int, err er
 			}
 			oldMatch := true
 			for j, oldLine := range hunk.OldLines {
-				dist := levenshteinDistance(
-					strings.TrimSpace(lines[i+j]),
-					strings.TrimSpace(oldLine),
-				)
-				if dist > maxDistance {
+				// Only the white space may differ. A line with other text is not
+				// the one to replace: someone may have changed it since.
+				if strings.Join(strings.Fields(lines[i+j]), " ") != strings.Join(strings.Fields(oldLine), " ") {
 					oldMatch = false
 					break
 				}
-				score += dist
+				if strings.TrimSpace(lines[i+j]) != strings.TrimSpace(oldLine) {
+					score++
+				}
 			}
 			if !oldMatch {
 				continue
@@ -452,7 +457,20 @@ type PatchInput struct {
 func (PatchTool) Name() string { return "Patch" }
 
 func (PatchTool) Description() string {
-	return "Apply a structured patch to one or more files. Supports context-anchored hunks for precise modifications."
+	return `Change several places or files with one patch. Either all of it is applied or nothing.
+
+*** Begin Patch
+*** Update File: path/to/file.go
+@@@ line before the change @@@
+- old line
++ new line
+@@@ line after the change @@@
+*** Create File: path/to/new.go
++ first line
+*** Delete File: path/to/old.go
+*** End Patch
+
+Each removed line starts with "- " and each added line with "+ ", followed by the line with its indentation.`
 }
 
 // Schema returns the typed input schema. Parameters() delegates to it so the
@@ -486,18 +504,6 @@ func (PatchTool) Execute(ctx context.Context, input json.RawMessage) (string, er
 	parser, err := ParsePatch(params.Patch)
 	if err != nil {
 		return "", fmt.Errorf("failed to parse patch: %w", err)
-	}
-
-	// Reject any patch whose target path escapes the workspace before
-	// applying — otherwise an LLM-authored patch could write/delete files
-	// outside the allowed project directory (validated below per-entry).
-	for _, fp := range parser.Patches() {
-		if vErr := validatePathAllowed(ctx, fp.Path); vErr != nil {
-			return "", vErr
-		}
-		if reason := IsSensitivePath(fp.Path); reason != "" {
-			return "", fmt.Errorf("blocked: %s", reason)
-		}
 	}
 
 	modified, err := parser.ApplyAll(ctx)

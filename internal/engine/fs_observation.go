@@ -310,8 +310,9 @@ func extractPatchFSTargets(patch string) []fsTargetSpec {
 	for _, line := range strings.Split(patch, "\n") {
 		line = strings.TrimSpace(line)
 		switch {
-		case strings.HasPrefix(line, "*** Add File: "):
-			p := strings.TrimSpace(strings.TrimPrefix(line, "*** Add File: "))
+		case strings.HasPrefix(line, "*** Create File: "), strings.HasPrefix(line, "*** Add File: "):
+			_, p, _ := strings.Cut(line, ": ")
+			p = strings.TrimSpace(p)
 			if p != "" {
 				out = append(out, fsTargetSpec{path: p, intent: intentCreate})
 			}

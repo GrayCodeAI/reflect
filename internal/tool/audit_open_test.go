@@ -340,8 +340,9 @@ func TestApplyPatchDeleteRecordsAudit(t *testing.T) {
 	if err := os.WriteFile(path, []byte("bye"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyPatch(ctx, &FilePatch{Path: path, IsDelete: true}); err != nil {
-		t.Fatalf("applyPatch delete: %v", err)
+	patch := PatchParser{patches: []FilePatch{{Path: path, IsDelete: true}}}
+	if _, err := patch.ApplyAll(ctx); err != nil {
+		t.Fatalf("patch delete: %v", err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("file should be deleted (stat err=%v)", err)

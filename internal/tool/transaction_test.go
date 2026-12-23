@@ -790,3 +790,61 @@ func TestTransaction_UnknownOperationType(t *testing.T) {
 		t.Errorf("unexpected error: %v", err)
 	}
 }
+
+// "All changes rolled back" has to be true for the operation that failed too.
+func TestTransactionLeavesNothingBehind(t *testing.T) {
+	dir := t.TempDir()
+	file, blocked := filepath.Join(dir, "file.txt"), filepath.Join(dir, "blocked")
+	for _, path := range []string{file, blocked} {
+		if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx := NewTransaction()
+	for _, err := range []error{
+		tx.AddCreate(filepath.Join(dir, "new", "deep", "a.txt"), []byte("a"), 0),
+		tx.AddModify(file, []byte("new")),
+		// Its folder is a file, so this one fails.
+		tx.AddCreate(filepath.Join(blocked, "b.txt"), []byte("b"), 0),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err == nil || !strings.Contains(err.Error(), "all changes rolled back") {
+		t.Fatalf("the transaction ended with %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 2 {
+		t.Errorf("the folder has %v (%v), want the two files from before", entries, err)
+	}
+	if text, err := os.ReadFile(file); err != nil || string(text) != "old" {
+		t.Errorf("the file is %q (%v)", text, err)
+	}
+}
+
+// Hosts show changes and count them from these.
+func TestTransactionToolReportsEachFile(t *testing.T) {
+	al, _ := openTempAuditLog(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "old.txt"), []byte("text"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := auditCtx(dir, al, "AtomicMultiEdit")
+	tc := GetToolContext(ctx)
+	tc.WorkingDir = dir
+	var before, after []string
+	tc.BeforeFileMutate = func(path string) { before = append(before, filepath.Base(path)) }
+	tc.AfterFileMutate = func(path string) { after = append(after, filepath.Base(path)) }
+	input := `{"operations": [{"type": "create", "path": "a.txt", "content": "a"}, {"type": "rename", "old_path": "old.txt", "path": "new.txt"}]}`
+	if _, err := (TransactionTool{}).Execute(ctx, json.RawMessage(input)); err != nil {
+		t.Fatal(err)
+	}
+	if want := "a.txt old.txt new.txt"; strings.Join(before, " ") != want || strings.Join(after, " ") != want {
+		t.Errorf("reported before %v and after %v, want %s", before, after, want)
+	}
+	entries, err := TodayEntries()
+	if err != nil || len(entries) != 2 || entries[0].Action != "create" || entries[1].Action != "rename" {
+		t.Errorf("the audit log has %+v (%v)", entries, err)
+	}
+}

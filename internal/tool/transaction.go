@@ -8,9 +8,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/installtxn"
 )
 
 // FileOperation represents a single file operation within a transaction.
@@ -187,10 +190,17 @@ func (tx *Transaction) Commit() error {
 	}
 
 	var applied []int
+	var newDirs []string
 	for i, op := range tx.Operations {
+		if op.Type == "create" || op.Type == "rename" {
+			newDirs = append(newDirs, missingDirs(filepath.Dir(op.Path))...)
+		}
 		if err := applyOperation(op); err != nil {
 			// Rollback all previously applied operations
 			rollbackErr := rollbackOperations(tx.Operations, applied)
+			for _, dir := range slices.Backward(newDirs) {
+				_ = os.Remove(dir)
+			}
 			tx.Status = "rolled_back"
 			if rollbackErr != nil {
 				return fmt.Errorf("operation %d (%s %s) failed: %w; rollback also encountered errors: %w",
@@ -205,6 +215,32 @@ func (tx *Transaction) Commit() error {
 	now := time.Now()
 	tx.CommittedAt = &now
 	tx.Status = "committed"
+	return nil
+}
+
+// commitFor is Commit for a tool call. The session learns about each file, as
+// from the tools that change one file.
+func (tx *Transaction) commitFor(ctx context.Context) error {
+	forEachFile := func(tell func(context.Context, string)) {
+		for _, op := range tx.Operations {
+			if op.OldPath != "" {
+				tell(ctx, op.OldPath)
+			}
+			tell(ctx, op.Path)
+		}
+	}
+	forEachFile(notifyBeforeFileMutate)
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	forEachFile(notifyAfterFileMutate)
+	for _, op := range tx.Operations {
+		action := op.Type
+		if action == "modify" {
+			action = "write"
+		}
+		recordFileAudit(ctx, op.Path, action, len(op.Content))
+	}
 	return nil
 }
 
@@ -465,19 +501,14 @@ func (TransactionTool) Execute(ctx context.Context, input json.RawMessage) (stri
 	// Validate paths
 	for i := range p.Operations {
 		op := &p.Operations[i]
-		op.Path = resolveToolPath(ctx, op.Path)
-		op.OldPath = resolveToolPath(ctx, op.OldPath)
-		if err := validatePathAllowed(ctx, op.Path); err != nil {
+		if op.Path == "" {
+			return "", fmt.Errorf("operation %d: path is required", i)
+		}
+		if op.Path, err = editPath(ctx, op.Path); err != nil {
 			return "", err
 		}
-		if reason := IsSensitivePath(op.Path); reason != "" {
-			return "", fmt.Errorf("blocked: %s (%s)", reason, op.Path)
-		}
-		if tc := GetToolContext(ctx); tc != nil && tc.Protected != nil && tc.Protected.IsProtected(op.Path) {
-			return "", fmt.Errorf("path %s is protected (read-only)", op.Path)
-		}
 		if op.OldPath != "" {
-			if err := validatePathAllowed(ctx, op.OldPath); err != nil {
+			if op.OldPath, err = editPath(ctx, op.OldPath); err != nil {
 				return "", err
 			}
 		}
@@ -541,7 +572,7 @@ func (TransactionTool) Execute(ctx context.Context, input json.RawMessage) (stri
 		return sb.String(), nil
 	}
 
-	if err := tx.Commit(); err != nil {
+	if err := tx.commitFor(ctx); err != nil {
 		return "", err
 	}
 
@@ -566,9 +597,9 @@ func applyOperation(op FileOperation) error {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return fmt.Errorf("create directory %s: %w", dir, err)
 		}
-		return os.WriteFile(op.Path, op.Content, op.Mode)
+		return replaceContent(op.Path, op.Content, op.Mode)
 	case "modify":
-		return os.WriteFile(op.Path, op.Content, op.Mode)
+		return replaceContent(op.Path, op.Content, op.Mode)
 	case "delete":
 		return os.Remove(op.Path)
 	case "rename":
@@ -579,6 +610,28 @@ func applyOperation(op FileOperation) error {
 		return os.Rename(op.OldPath, op.Path)
 	default:
 		return fmt.Errorf("unknown operation type: %s", op.Type)
+	}
+}
+
+// replaceContent writes a file completely or not at all, so a full disk leaves
+// the old content. A link stays one.
+func replaceContent(path string, content []byte, mode os.FileMode) error {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	return installtxn.WriteFileAtomically(path, content, mode)
+}
+
+// missingDirs returns the folders that have to be made for dir, outermost first.
+func missingDirs(dir string) []string {
+	var missing []string
+	for {
+		if _, err := os.Stat(dir); err == nil || dir == filepath.Dir(dir) {
+			slices.Reverse(missing)
+			return missing
+		}
+		missing = append(missing, dir)
+		dir = filepath.Dir(dir)
 	}
 }
 
@@ -605,7 +658,7 @@ func reverseOperation(op FileOperation) error {
 		return os.Remove(op.Path)
 	case "modify":
 		// Reverse of modify: restore old content
-		return os.WriteFile(op.Path, op.OldContent, op.Mode)
+		return replaceContent(op.Path, op.OldContent, op.Mode)
 	case "delete":
 		// Reverse of delete: re-create the file
 		dir := filepath.Dir(op.Path)

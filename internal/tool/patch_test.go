@@ -610,3 +610,61 @@ func TestPatchTool_Interface(t *testing.T) {
 		t.Error("parameters should have type object")
 	}
 }
+
+// A patch used to change the files up to the one that failed, without saying so.
+func TestPatchToolAppliesAllOrNothing(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{"a.txt": "one\ntwo\nthree\n", "b.txt": "limit := 20\nend\n"}
+	ctx := WithToolContext(context.Background(), &ToolContext{WorkingDir: dir})
+	apply := func(patch string) (string, error) {
+		t.Helper()
+		for name, text := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		input, _ := json.Marshal(map[string]string{"patch": "*** Begin Patch\n" + patch + "\n*** End Patch"})
+		return PatchTool{}.Execute(ctx, input)
+	}
+	read := func(name string) string {
+		text, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return "missing"
+		}
+		return string(text)
+	}
+	change := "*** Update File: a.txt\n@@@ one @@@\n- two\n+ 2\n@@@ three @@@\n"
+
+	for name, patch := range map[string]string{
+		"a line that someone changed": change + "*** Update File: b.txt\n@@@ @@@\n- limit := 10\n+ limit := 30\n@@@ end @@@",
+		"a file that exists":          change + "*** Create File: new/c.txt\n+ c\n*** Create File: b.txt\n+ mine",
+		"a file that is missing":      change + "*** Create File: new/c.txt\n+ c\n*** Delete File: d.txt",
+	} {
+		if out, err := apply(patch); err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+			t.Errorf("%s: %q, %v", name, out, err)
+		}
+		if read("a.txt") != files["a.txt"] || read("b.txt") != files["b.txt"] || read("new/c.txt") != "missing" {
+			t.Errorf("%s: the files are now %q, %q and %q", name, read("a.txt"), read("b.txt"), read("new/c.txt"))
+		}
+	}
+
+	if out, err := apply(change + "*** Update File: a.txt\n@@@ @@@\n+ four\n*** Create File: c.txt\n+ + plus\n+\n+ end"); err != nil {
+		t.Errorf("%q, %v", out, err)
+	}
+	if got := read("a.txt"); got != "one\n2\nthree\nfour\n" {
+		t.Errorf("two parts for one file: %q", got)
+	}
+	if got := read("c.txt"); got != "+ plus\n\nend\n" {
+		t.Errorf("the new file is %q", got)
+	}
+}
+
+func TestParsePatchKnowsTheFormatOfOtherAgents(t *testing.T) {
+	patch, err := ParsePatch("*** Begin Patch\n*** Add File: a.py\n+def f():\n+    return 1\n+\n\n*** End Patch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := patch.Patches()[0]; !got.IsNew || got.Path != "a.py" || strings.Join(got.Hunks[0].NewLines, "|") != "def f():|    return 1|" {
+		t.Errorf("parsed as %+v", got)
+	}
+}

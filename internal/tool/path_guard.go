@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -22,6 +23,53 @@ func resolveToolPath(ctx context.Context, path string) string {
 		return resolved
 	}
 	return path
+}
+
+// workspaceDir returns the folder that a session works in. A tool must not take
+// the folder of the process instead: one process can have several sessions, each
+// in its own folder, such as sub-agents in worktrees.
+func workspaceDir(ctx context.Context) (string, error) {
+	if tc := GetToolContext(ctx); tc != nil && tc.WorkingDir != "" {
+		return tc.WorkingDir, nil
+	}
+	return os.Getwd()
+}
+
+// workspacePath checks a path that a tool is to work in or on and returns it
+// absolute if the session has a folder. Without a path it is that folder.
+func workspacePath(ctx context.Context, path string) (string, error) {
+	path = resolveToolPath(ctx, cmp.Or(path, "."))
+	return path, validatePathAllowed(ctx, path)
+}
+
+// filePath is workspacePath for a file whose content a tool uses.
+func filePath(ctx context.Context, path string) (string, error) {
+	path, err := workspacePath(ctx, path)
+	if err != nil {
+		return "", err
+	}
+	if reason := IsSensitivePath(path); reason != "" {
+		return "", fmt.Errorf("blocked: %s", reason)
+	}
+	return path, nil
+}
+
+// editPath is filePath for a file that a tool changes.
+func editPath(ctx context.Context, path string) (string, error) {
+	path, err := filePath(ctx, path)
+	if err != nil {
+		return "", err
+	}
+	if tc := GetToolContext(ctx); tc != nil && tc.Protected != nil {
+		real, err := guardedAbs(path)
+		if err != nil {
+			return "", err
+		}
+		if tc.Protected.IsProtected(path) || tc.Protected.IsProtected(real) {
+			return "", fmt.Errorf("path %s is protected (read-only)", path)
+		}
+	}
+	return path, nil
 }
 
 // WorkspaceArguments returns a copy with built-in file-tool paths rooted in
