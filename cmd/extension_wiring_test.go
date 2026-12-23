@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/engine"
@@ -94,5 +95,17 @@ func TestExtensionsLoadDoesNotStackHooks(t *testing.T) {
 	}
 	if n := strings.Count(string(calls), "Read\n"); n != 1 {
 		t.Fatalf("one tool call ran the hook %d times after /extensions load was used 3 times", n)
+	}
+}
+
+// A session_start script often starts something that keeps running.
+func TestSessionStartsWhileExtensionScriptKeepsRunning(t *testing.T) {
+	installTestExtension(t, `{"name":"policy","lifecycle_hooks":["start.sh"]}`, map[string]string{"start.sh": "sleep 25 &\n"})
+	start := time.Now()
+	if _, err := newConfiguredSessionInWorkspace(t.TempDir(), reflectconfig.Settings{}, "test-provider", "test-model", "prompt", tool.NewRegistry(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > 15*time.Second {
+		t.Fatalf("the session started only after %s, when the script's background process ended", elapsed.Round(time.Second))
 	}
 }

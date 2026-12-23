@@ -36,6 +36,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/tool"
@@ -265,8 +266,11 @@ func runScript(ctx context.Context, dir, script string, args []string) (string, 
 		return "", errors.New("extension script escapes extension directory")
 	}
 	c := exec.CommandContext(ctx, "sh", append([]string{path}, args...)...) // #nosec G204 -- path is confined to the extension dir
+	// A program the script leaves running keeps the output pipe open. Do not
+	// wait for it: the script itself is done.
+	c.WaitDelay = time.Second
 	out, err := c.CombinedOutput()
-	if err != nil {
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return string(out), fmt.Errorf("extension script %s failed: %w: %s", script, err, string(out))
 	}
 	return string(out), nil
@@ -359,8 +363,9 @@ func stringValue(m map[string]interface{}, key string) string {
 func (t ScriptTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
 	c := exec.CommandContext(ctx, "sh", filepath.Join(t.dir, t.def.Script)) // #nosec G204 -- script path from trusted local manifest
 	c.Stdin = strings.NewReader(string(input))
+	c.WaitDelay = time.Second // as in runScript
 	out, err := c.CombinedOutput()
-	if err != nil {
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return "", fmt.Errorf("extension tool %s failed: %w: %s", t.def.Name, err, string(out))
 	}
 	return strings.TrimSpace(string(out)), nil
