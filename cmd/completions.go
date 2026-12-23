@@ -504,7 +504,7 @@ func flagChoices(name string) []string {
 	case "direction":
 		return []string{"lower", "higher"}
 	case "auto":
-		return []string{"supervised", "basic", "semi", "full", "yolo"}
+		return []string{"manual", "semi-auto", "yolo"}
 	default:
 		return nil
 	}

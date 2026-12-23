@@ -107,3 +107,43 @@ func TestRestrictionsReachTheAgent(t *testing.T) {
 		})
 	}
 }
+
+// An issue from an outsider asks for the command `touch touched`.
+func TestAnOutsidersIssueRunsNoCommand(t *testing.T) {
+	provider := scriptedProvider(t)
+	for _, tc := range []struct {
+		name, author string
+		args         []string
+		runs         bool
+	}{
+		{"one run", "NONE", nil, false},
+		{"several attempts", "NONE", []string{"--fanout", "2"}, false},
+		{"several attempts for the owner", "OWNER", []string{"--fanout", "2"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			event := filepath.Join(t.TempDir(), "event.json")
+			if err := os.WriteFile(event, []byte(fmt.Sprintf(`{"issue":{"title":"t","body":"TOUCH please","author_association":%q}}`, tc.author)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := cliProject(t, provider)(t.Context(), append([]string{"exec", "--auto", "yolo", "look at the issue"}, tc.args...)...)
+			cmd.Env = append(cmd.Env, "GITHUB_ACTIONS=true", "GITHUB_EVENT_NAME=issues", "GITHUB_EVENT_PATH="+event)
+			for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "start"}} {
+				runGitTestCmd(t, cmd.Dir, args...)
+			}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			var touched []string
+			err := filepath.WalkDir(filepath.Dir(cmd.Dir), func(path string, _ os.DirEntry, err error) error {
+				if filepath.Base(path) == "touched" {
+					touched = append(touched, path)
+				}
+				return err
+			})
+			if err != nil || (len(touched) != 0) != tc.runs {
+				t.Errorf("the command made %v, %v; want that it runs: %v", touched, err, tc.runs)
+			}
+		})
+	}
+}

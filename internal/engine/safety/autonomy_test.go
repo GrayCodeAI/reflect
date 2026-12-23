@@ -38,6 +38,10 @@ func TestParseAutonomyLevel(t *testing.T) {
 		if got := ParseAutonomyLevel(tt.input); got != tt.expected {
 			t.Errorf("ParseAutonomyLevel(%q) = %d, want %d", tt.input, got, tt.expected)
 		}
+		_, known := LookupAutonomyLevel(tt.input)
+		if want := tt.input != "unknown" && tt.input != ""; known != want {
+			t.Errorf("LookupAutonomyLevel(%q) knows the name: %v, want %v", tt.input, known, want)
+		}
 	}
 }
 

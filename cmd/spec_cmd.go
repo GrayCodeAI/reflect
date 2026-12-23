@@ -8,7 +8,6 @@ import (
 
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/engine"
-	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 	"github.com/GrayCodeAI/reflect/internal/observability/logger"
 	"github.com/GrayCodeAI/reflect/internal/spec"
 	"github.com/spf13/cobra"
@@ -19,7 +18,7 @@ type specRunOptions struct {
 	verifyCmd string
 	repoDir   string
 	model     string
-	autoLevel string
+	autoLevel autonomyFlag
 	sandbox   string
 	maxTasks  int
 	retries   int
@@ -48,7 +47,7 @@ func newSpecRunCmd() *cobra.Command {
 	cmd.Flags().StringVar(&o.verifyCmd, "verify", "", "Shell verification command run after every task slice (defaults to testrunner auto-detect)")
 	cmd.Flags().StringVar(&o.repoDir, "repo", ".", "Repository directory containing .reflect/specs")
 	cmd.Flags().StringVar(&o.model, "model", "", "Model override for slice execution")
-	cmd.Flags().StringVar(&o.autoLevel, "auto", "", "Autonomy level for slice sessions: supervised|basic|semi|full|yolo")
+	cmd.Flags().Var(&o.autoLevel, "auto", autonomyFlagUsage)
 	cmd.Flags().StringVar(&o.sandbox, "sandbox", "", "Sandbox mode for slice Bash commands: auto|os|docker|off")
 	cmd.Flags().IntVar(&o.maxTasks, "max", 0, "Maximum number of tasks to complete in this run (0 = all remaining)")
 	cmd.Flags().IntVar(&o.retries, "retries", 0, "Retries per task when verification fails (0 = default 2 retries; < 0 disables retries)")
@@ -98,8 +97,8 @@ func (o *specRunOptions) run(cmd *cobra.Command) error {
 			if err != nil {
 				return nil, err
 			}
-			if strings.TrimSpace(o.autoLevel) != "" {
-				sess.PermSvc().SetAutonomy(safety.ParseAutonomyLevel(o.autoLevel))
+			if o.autoLevel != "" {
+				sess.PermSvc().SetAutonomy(o.autoLevel.level())
 			}
 			return sess, nil
 		},

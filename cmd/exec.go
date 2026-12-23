@@ -17,6 +17,8 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 
+	"github.com/spf13/cobra"
+
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/engine/streaming"
@@ -27,12 +29,11 @@ import (
 	cloud "github.com/GrayCodeAI/reflect/internal/platform/cloud"
 	"github.com/GrayCodeAI/reflect/internal/plugin"
 	"github.com/GrayCodeAI/reflect/internal/session"
-	"github.com/spf13/cobra"
 )
 
 var (
 	execOutputFormat string
-	execAutoLevel    string
+	execAutoLevel    autonomyFlag
 	execModel        string
 	execMaxTurns     int
 	execAgent        string
@@ -110,16 +111,19 @@ session_start, message_delta/final, tool_start/end, usage, error, done).
 Use --steer-file to feed guidance into the live run between tool batches.
 Use --recipe file.yaml to run a versioned recipe (instructions, mcp_servers, skills, params).
 
-Autonomy Levels:
-  supervised (default)  Ask for permission on every tool call
-  basic                 Auto-allow read-only tools
-  semi                  Auto-allow reads and writes, ask for Bash
-  full                  Auto-allow everything except destructive commands
-  yolo                   Never ask for permission
+Nobody can approve a tool call in such a run. A call that needs approval is
+refused, and the model is told so. Autonomy levels (--auto):
+  semi-auto (default)  Run reads, edits in the workspace, and commands that are
+                       harmless or usual for a build, such as go test
+  yolo                 Run everything. Destructive commands stay blocked
+  manual               Run nothing that a permission rule doesn't allow
+Permission rules in the settings allow or refuse single tools and commands.
 
 Examples:
   reflect exec "analyze this codebase"
-  reflect exec --auto full "fix the tests and commit"
+  reflect exec "fix the failing test"
+  reflect exec --auto yolo "fix the tests and commit"
+  reflect exec --timeout 10m "update the dependencies"
   reflect exec --json "what files are in src/"
   reflect exec --ephemeral --json "run tests and report" > result.json
   echo "explain main.go" | reflect exec -
@@ -133,9 +137,10 @@ Examples:
 func init() {
 	execCmd.Flags().StringVarP(&execOutputFormat, "output-format", "o", "text", "Output format: text, json, stream-json, or ndjson")
 	execCmd.Flags().StringVar(&execOutputFormat, "output", "text", "Alias for --output-format (e.g. --output ndjson)")
-	execCmd.Flags().StringVar(&execAutoLevel, "auto", "", "Autonomy level: supervised|basic|semi|full|yolo")
+	execCmd.Flags().Var(&execAutoLevel, "auto", autonomyFlagUsage)
 	execCmd.Flags().StringVarP(&execModel, "model", "m", "", "Model ID to use")
 	execCmd.Flags().IntVar(&execMaxTurns, "max-turns", 0, "Maximum agentic turns (0 = unlimited)")
+	execCmd.Flags().DurationVar(&timeout, "timeout", 0, "Time budget for the run, such as 10m (0 = unlimited)")
 	execCmd.Flags().StringVar(&execAgent, "agent", "", "Agent persona to use (from Reflect user state)")
 	execCmd.Flags().StringVarP(&execSessionID, "session-id", "s", "", "Continue an existing session")
 	execCmd.Flags().StringVar(&resumeID, "resume", "", "Resume a session by ID (use --session-id to name a fork)")
@@ -226,7 +231,7 @@ func runExec(command *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
-		return runExecFanout(prompt, execFanout)
+		return runExecFanout(prompt, execFanout, ghaCtx)
 	}
 
 	// Worktree isolation: create a temporary worktree and chdir into it
@@ -335,34 +340,7 @@ func runExec(command *cobra.Command, args []string) error {
 		return cfgErr
 	}
 
-	// Apply autonomy level
-	if execAutoLevel != "" {
-		sess.PermSvc().SetAutonomy(safety.ParseAutonomyLevel(execAutoLevel))
-	}
-
-	// Prompt-injection guard: when the prompt originates from an untrusted
-	// GitHub Actions event (an outside contributor's issue/PR/comment body),
-	// clamp autonomy to Manual so attacker-controlled text cannot drive
-	// writes or Bash without approval. Maintainers can opt out with
-	// REFLECT_GHA_TRUST_EVENT=1.
-	if ghaCtx.Active && !ghaCtx.Trusted {
-		const ceiling = safety.AutonomyManual
-		if sess.PermSvc().RuntimeState().Autonomy > ceiling {
-			fmt.Fprintf(os.Stderr, "%s\n", auditTint(fmt.Sprintf("reflect: untrusted GitHub event (author_association=%q); capping autonomy at %s", ghaCtx.AuthorAssociation, ceiling), warnAmber))
-			sess.PermSvc().SetAutonomy(ceiling)
-		}
-	}
-
-	// Exec has no interactive approval UI. The central PermissionEngine already
-	// auto-allows calls permitted by the active profile; reaching this callback
-	// means a prompt is required, so fail closed instead of re-implementing
-	// autonomy with a second policy implementation.
-	sess.PermSvc().SetClassifierUnattended(true)
-	sess.PermSvc().SetPermissionFn(func(req safety.PermissionRequest) {
-		if req.Response != nil {
-			req.Response <- false
-		}
-	})
+	limitUnattended(sess, ghaCtx)
 
 	if err := restoreExecRecord(sess, record); err != nil {
 		return fmt.Errorf("resume session %s: %w", record.ID, err)
@@ -707,6 +685,25 @@ type GHAContext struct {
 	Trusted           bool    // author is a repo insider (or explicitly trusted)
 }
 
+// limitUnattended decides what a run without a user may do: what --auto or the
+// settings say. Text that an outsider wrote in a GitHub event must not make the
+// agent write files or run commands, so such a run gets the strictest level.
+// Maintainers can opt out of that with REFLECT_GHA_TRUST_EVENT=1.
+func limitUnattended(sess *engine.Session, gha GHAContext) {
+	perms := sess.PermSvc()
+	if execAutoLevel != "" {
+		perms.SetAutonomy(execAutoLevel.level())
+	}
+	const ceiling = safety.AutonomyManual
+	if gha.Active && !gha.Trusted && perms.RuntimeState().Autonomy > ceiling {
+		fmt.Fprintf(os.Stderr, "%s\n", auditTint(fmt.Sprintf("reflect: untrusted GitHub event (author_association=%q); capping autonomy at %s", gha.AuthorAssociation, ceiling), warnAmber))
+		perms.SetAutonomy(ceiling)
+	}
+	// Nobody can approve anything here: a call that needs it is refused.
+	perms.SetClassifierUnattended(true)
+	perms.SetPermissionFn(nil)
+}
+
 // detectGitHubActions inspects the GitHub Actions environment and the event
 // payload at GITHUB_EVENT_PATH to decide between interactive and automation
 // mode. It returns a context whose Active field is false when not running under
@@ -995,7 +992,7 @@ type fanoutAttempt struct {
 // worktrees and prints a comparison report. Worktrees are deliberately KEPT
 // (never cleaned up) so the user can diff branches and merge the winner —
 // quality judgment stays with the human.
-func runExecFanout(prompt string, n int) error {
+func runExecFanout(prompt string, n int, gha GHAContext) error {
 	if n > 5 {
 		n = 5 // bounded: each attempt is a full agent run
 	}
@@ -1034,7 +1031,7 @@ func runExecFanout(prompt string, n int) error {
 		}
 
 		attemptStart := time.Now()
-		res, runErr := execOnceInWorktree(prompt, i)
+		res, runErr := execOnceInWorktree(prompt, i, gha)
 		if chdirErr := os.Chdir(origWd); chdirErr != nil {
 			if att.Error == "" {
 				att.Error = "restore cwd: " + chdirErr.Error()
@@ -1128,7 +1125,7 @@ func fanoutSummaryLines(attempts []fanoutAttempt) string {
 // prompt → registry → session → stream) inside the current working directory
 // (expected to be the attempt's worktree) and returns the structured result.
 // Stream events are captured rather than printed so N attempts do not interleave.
-func execOnceInWorktree(prompt string, attemptIdx int) (*ExecResult, error) {
+func execOnceInWorktree(prompt string, attemptIdx int, gha GHAContext) (*ExecResult, error) {
 	settings := reflectconfig.LoadSettings()
 
 	systemPrompt, err := buildSystemPrompt()
@@ -1160,17 +1157,7 @@ func execOnceInWorktree(prompt string, attemptIdx int) (*ExecResult, error) {
 		return nil, fmt.Errorf("resolve project directory: %w", err)
 	}
 
-	if execAutoLevel != "" {
-		sess.PermSvc().SetAutonomy(safety.ParseAutonomyLevel(execAutoLevel))
-	} else {
-		sess.PermSvc().SetAutonomy(safety.AutonomyFull)
-	}
-	sess.PermSvc().SetClassifierUnattended(true)
-	sess.PermSvc().SetPermissionFn(func(req safety.PermissionRequest) {
-		if req.Response != nil {
-			req.Response <- false
-		}
-	})
+	limitUnattended(sess, gha)
 
 	sessionID := fmt.Sprintf("exec-fanout%d-%d-%s", attemptIdx, time.Now().UnixMilli(), randomHex(4))
 	sess.SetPersistID(sessionID)

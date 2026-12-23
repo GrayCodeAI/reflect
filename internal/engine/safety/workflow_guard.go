@@ -45,7 +45,7 @@ func (g SpecWorkflowGuard) Evaluate(ctx context.Context, tc ToolCallInfo, toolNa
 	// Implementing) and always prompts the user explicitly for confirmation.
 	if toolName == "SpecRestart" {
 		if g.Prompt == nil {
-			return Decision{Outcome: DecisionDeny, Reason: ReasonPromptUnavailable, Message: "Permission prompt unavailable."}, true
+			return Decision{Outcome: DecisionDeny, Reason: ReasonPromptUnavailable, Message: nobodyToAsk}, true
 		}
 		summary := fmt.Sprintf("Restart spec %q (archive current attempt and carry learnings into a fresh Proposal)", g.Slug)
 		if reason, ok := tc.Args["reason"].(string); ok && strings.TrimSpace(reason) != "" {
@@ -67,7 +67,7 @@ func (g SpecWorkflowGuard) Evaluate(ctx context.Context, tc ToolCallInfo, toolNa
 			return Decision{Outcome: DecisionDeny, Reason: ReasonSpecGate, Message: "Spec stage active: ApproveImplementation is available only after Tasks completes."}, true
 		}
 		if g.Prompt == nil {
-			return Decision{Outcome: DecisionDeny, Reason: ReasonPromptUnavailable, Message: "Permission prompt unavailable."}, true
+			return Decision{Outcome: DecisionDeny, Reason: ReasonPromptUnavailable, Message: nobodyToAsk}, true
 		}
 		return g.Prompt(ctx, tc, specApprovalSummary(g.Slug)), true
 	default:

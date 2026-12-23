@@ -152,9 +152,9 @@ With `--rivet-bin`, verification keeps a full raw log outside the worktree and
 shows a compact result. Use `--verify-block NAME` instead of `--verify` to
 verify and run a Rivet block already committed in the target repository.
 
-The default `--auto semi` allows file edits but denies unattended shell tool
-calls. Use `--auto full` when the agent needs shell tools and you trust the
-ticket and repository. See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full
+The default `--auto semi-auto` allows file edits and the usual build and test
+commands. Use `--auto yolo` when the agent needs other commands and you trust
+the ticket and repository. See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full
 local workflow and its current limits.
 
 Optional: install the current `main` with the Go toolchain. `@latest`
@@ -431,7 +431,7 @@ reflect --provider openai --model gpt-4o  # Override provider
 reflect -p "explain this repo"                    # Print response, exit
 reflect -p "fix tests" --allowed-tools "Bash(go test:*) Edit Read"
 reflect exec "refactor auth module"               # Full engine, non-interactive
-reflect exec --auto full "add error handling"     # Full autonomy
+reflect exec --auto yolo "add error handling"     # Every command except destructive ones
 reflect exec --worktree "add rate limiting"       # Isolated branch
 reflect exec --agent reviewer "review last commit" # Custom persona
 ```

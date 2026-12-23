@@ -139,6 +139,7 @@ func cliProject(t *testing.T, provider string) func(ctx context.Context, args ..
 			childEnv + "=1", "PATH=" + os.Getenv("PATH"), "HOME=" + home,
 			"REFLECT_CONFIG_DIR=" + dirs["config"], "REFLECT_STATE_DIR=" + dirs["state"], "REFLECT_CACHE_DIR=" + dirs["cache"],
 			"RELAY_STATE_DIR=" + dirs["state"], "REFLECT_AUTO_REFRESH_CATALOG=0", "DBUS_SESSION_BUS_ADDRESS=disabled:",
+			"TMPDIR=" + home,
 		}
 		return cmd
 	}
@@ -162,7 +163,10 @@ func TestHeadlessExitCodeTellsWhetherTheTaskFinished(t *testing.T) {
 		{"exec, turn limit", "turn_limit", false, []string{"exec", "--output-format", "json", "--max-turns", "2", "LOOP please"}},
 		{"exec, cut off", "max_tokens", false, []string{"exec", "--output-format", "json", "CUT please"}},
 		{"exec, provider failure", "invalid key", false, []string{"exec", "--output-format", "json", "FAIL please"}},
+		{"exec, time is up", "time budget", false, []string{"exec", "--output-format", "json", "--timeout", "8s", "SLOW please"}},
+		{"exec, nobody to approve", "nobody can give it in this run", true, []string{"exec", "--auto", "manual", "TOUCH a file"}},
 		{"print", "All done.", true, []string{"-p", "say done"}},
+		{"print, nobody to approve", "nobody can give it in this run", true, []string{"-p", "TOUCH a file"}},
 		{"print, turn limit", "turn limit", false, []string{"-p", "--output-format", "json", "--max-turns", "2", "LOOP please"}},
 		{"print, provider failure", "invalid key", false, []string{"-p", "--output-format", "json", "FAIL please"}},
 		{"print json, provider failure", `"is_error":true`, false, []string{"-p", "--output-format", "json", "FAIL please"}},

@@ -176,8 +176,8 @@ reflect exec --worktree "refactor module X"
 # Non-interactive (headless) mode
 reflect -p "Explain this codebase"
 
-# Full auto mode
-reflect exec --auto full "add error handling"
+# Run every command except destructive ones
+reflect exec --auto yolo "add error handling"
 
 # Dry-run mode (denies all tools)
 reflect --dry-run "What would this do?"

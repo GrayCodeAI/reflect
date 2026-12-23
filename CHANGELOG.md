@@ -21,6 +21,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 ### Added
 
 - `--env-keys`, or `REFLECT_ENV_KEYS=1`, uses provider keys from the environment, for CI and other places without a keychain. The documentation promised this, but such keys were ignored without a word. Now Reflect says so and how to use them.
+- `reflect exec --timeout 10m` limits the time of a run. Only `reflect -p` had it.
 - **ACP session recovery:** `session/load` replays tool calls with their results, without running anything again. New `session/resume` restores a session without replaying it. `session/list` returns ACP v1's fields and filters by folder. Sessions offer their work modes in the ACP v1 form.
 - **ACP client MCP servers:** servers in `mcpServers` join the session, and their tools ask for permission. Reflect tells the user about each server it can't use.
 - **ACP session options:** clients can change the mode, the model and the approval level of a session, also while Reflect is working. A chosen model stays with its session.
@@ -31,6 +32,9 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 ### Changed
 
 - `reflect exec` and `reflect -p` exit with an error when the turn ends before the request is finished: at a turn, usage or output limit, in a loop, or with checks still failing. They used to report success.
+- `--auto` refuses a level that doesn't exist. A typing mistake used to select `manual`, which refuses every call in `reflect exec`. The help now describes the three levels that exist.
+- `reflect work --auto yolo` lets the agent run every command except destructive ones. `full` promised that, but does the same as `semi-auto`.
+- `reflect mission --auto` is deprecated. It never had an effect: workers approve their own tool calls.
 - ACP prompts that fail return a JSON-RPC error instead of the stop reason `refusal`.
 - ACP `initialize` answers every client with version 1. It used to refuse clients that ask for another version.
 - ACP requests for an unknown session fail with `-32002`, as the protocol says, instead of `-32602`.
@@ -40,6 +44,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 - Reflect no longer sends a prompt to another provider when the selected one is Ollama or one of your `custom_providers` and can't be used, for example because its key is missing. It stops and says so. It used to switch to any configured provider, cloud ones included, without telling you.
 - Your permission rules hold for every tool that does the same thing. `never_allow: ["Bash(git push*)"]` also stops a push through Git, Jobs, Monitor or a terminal, and a rule for `Write` or `Edit` with a pattern also stops MultiEdit, Patch and the others, through a link and under a tool's second name. These used to get around the rule.
+- `reflect exec --fanout` in GitHub Actions no longer writes files or runs commands because of text that an outsider wrote in an issue or a comment. Without `--fanout` that rule already held.
 - Sandboxed commands on Linux (`bwrap`) no longer see your other programs, and can't end them.
 - In semi-auto mode, Reflect asks before it writes through a link that leads out of the session's folder.
 - The administrator policy (`security_policy.json`) covers all tools, tools of MCP servers included. A policy with an unknown action or scope is refused, and with it every tool call. `"action": "Deny"` used to count as allow.
@@ -59,6 +64,8 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - A crash of Reflect saves the session. It only said so.
 - A `Bash` call that leaves a program running in the background, such as `server &`, no longer counts as failed.
 - Clients see which checks run after an edit, and cancelling works during them. Checks that were cancelled no longer count as failed.
+- In a run without a user, a refused tool call says that nobody can approve it, instead of "denied by user".
+- `reflect exec --fanout` keeps to the autonomy level in your settings when `--auto` isn't given.
 - ACP `session/close` stops the running turn. It used to fail until the turn ended.
 - ACP replies no longer wait for the session's title.
 - ACP clients see every tool call as its own, also when the model uses an ID twice.

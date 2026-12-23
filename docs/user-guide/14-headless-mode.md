@@ -63,7 +63,7 @@ Each `reflect -p` creates a fresh session by default. To continue a session:
 
 ```bash
 # Get session ID
-reflect -p "Initial prompt" --output-format json | jq -r '.sessionId'
+reflect -p "Initial prompt" --output-format json | jq -r '.session_id'
 
 # Resume the session
 reflect -p "Follow-up" --resume <session-id>
@@ -105,16 +105,43 @@ reflect -p "Clean" --disallowed-tools "Bash(rm:*) Bash(sudo:*)"
 
 ---
 
-## Auto-Approve Mode
+## Autonomy
 
-Use `--auto` for fully automated runs:
+Nobody can approve a tool call in a headless run. A call that needs approval is
+refused, the model is told so, and the run goes on.
+
+| Level | What runs |
+|-------|-----------|
+| `semi-auto` (default) | Reads, edits in the workspace, and commands that are harmless or usual for a build, such as `go test` |
+| `yolo` | Everything. Destructive commands and `never_allow` rules still apply |
+| `manual` | Only what a permission rule allows |
+
+`reflect exec` takes the level as `--auto`:
+
+```bash
+reflect exec "Fix the failing test"
+reflect exec --auto yolo "Fix the failing test and commit"
+```
+
+`reflect -p` uses the level of the settings. To run everything, set
+`REFLECT_DANGEROUSLY_SKIP_PERMISSIONS=1` and add the flag:
 
 ```bash
 reflect -p "Format all files" --dangerously-skip-permissions
-reflect exec --auto full "Add error handling"
 ```
 
-**Warning:** This grants full autonomy. Use only in trusted environments.
+**Warning:** Use `yolo` only where the agent can do no harm.
+
+---
+
+## Limits and Interruptions
+
+`--max-turns 20` and `--timeout 10m` end a run that takes too long. A run that
+did not finish its task exits with a code other than 0 and says why.
+
+`Ctrl+C`, `SIGTERM` or a closed terminal end the run and every command that it
+started. The session is saved, and Reflect prints how to continue it. A second
+signal ends Reflect at once.
 
 ---
 
@@ -125,21 +152,21 @@ reflect exec --auto full "Add error handling"
 ```bash
 #!/bin/bash
 reflect -p "Review staged changes for bugs. Reply OK if fine." \
-  --dangerously-skip-permissions --output-format json | jq -r '.response' | grep -q "^OK" || exit 1
+  --output-format json | jq -r '.response' | grep -q "^OK" || exit 1
 ```
 
 ### Code Review
 
 ```bash
-reflect -p "Review PR for security issues" \
-  --output-format json --dangerously-skip-permissions | jq -r '.response' > review.md
+reflect -p "Review the last commit for security issues" \
+  --output-format json | jq -r '.response' > review.md
 ```
 
 ### Batch Processing
 
 ```bash
 for file in src/*.go; do
-  reflect -p "Format $file" --auto
+  reflect -p "Format $file"
 done
 ```
 

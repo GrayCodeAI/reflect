@@ -1020,6 +1020,9 @@ func (pe *PermissionEngine) checkPreToolHooks(tc ToolCallInfo) (bool, string) {
 	}
 }
 
+// nobodyToAsk refuses a call that needs approval in a run without a user.
+const nobodyToAsk = "Not run: this needs approval, and nobody can give it in this run. The user can allow it beforehand, with a permission rule or a higher autonomy level."
+
 // defaultPromptTimeout is PermissionEngine.PromptTimeout's default.
 const defaultPromptTimeout = 5 * time.Minute
 
@@ -1043,7 +1046,7 @@ func (pe *PermissionEngine) promptDecisionWithSummary(ctx context.Context, tc To
 		}
 	}
 	if pe.PromptFn == nil {
-		return Decision{Outcome: DecisionDeny, Reason: ReasonPromptUnavailable, Message: "Permission prompt unavailable."}
+		return Decision{Outcome: DecisionDeny, Reason: ReasonPromptUnavailable, Message: nobodyToAsk}
 	}
 	resp := make(chan bool, 1)
 	pe.PromptFn(PermissionRequest{

@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 	"github.com/GrayCodeAI/reflect/internal/textutil"
 )
 
@@ -41,7 +42,7 @@ type workMemory struct {
 var (
 	workRepo        string
 	workVerify      string
-	workAuto        string
+	workAuto        = autonomyFlag("semi-auto")
 	workModel       string
 	workResolveBin  string
 	workRecordBin   string
@@ -80,7 +81,7 @@ func init() {
 	workCmd.Flags().StringVar(&workVerifyBlock, "verify-block", "", "Rivet block to verify and run after the agent commits")
 	workCmd.Flags().IntVar(&workFixRounds, "fix-rounds", 0, "on failed --verify, retry with up to N fix sessions in the worktree before failing (0 disables; applies to --verify only)")
 	workCmd.Flags().StringVar(&workRivetBin, "rivet-bin", "", "path to the Rivet CLI; also routes --verify output through Rivet")
-	workCmd.Flags().StringVar(&workAuto, "auto", "semi", "Reflect exec autonomy level (semi or full)")
+	workCmd.Flags().Var(&workAuto, "auto", "Autonomy level of the agent: semi-auto or yolo (all commands but destructive ones)")
 	workCmd.Flags().StringVar(&workModel, "model", "", "model override for Reflect exec")
 	workCmd.Flags().StringVar(&workResolveBin, "resolve-bin", "", "path to the Resolve CLI")
 	workCmd.Flags().StringVar(&workRecordBin, "record-bin", "", "path to the Record CLI")
@@ -101,8 +102,8 @@ func runWork(cmd *cobra.Command, args []string) (runErr error) {
 	if (strings.TrimSpace(workVerify) == "") == (strings.TrimSpace(workVerifyBlock) == "") {
 		return errors.New("work requires exactly one of --verify or --verify-block")
 	}
-	if workAuto != "semi" && workAuto != "full" {
-		return errors.New("work --auto must be semi or full")
+	if workAuto.level() == safety.AutonomyManual {
+		return errors.New("work --auto must be semi-auto or yolo")
 	}
 	repo, err := filepath.Abs(workRepo)
 	if err != nil {
@@ -244,7 +245,7 @@ func runWork(cmd *cobra.Command, args []string) (runErr error) {
 		return err
 	}
 	prompt := workPrompt(ticket, verificationLabel, memories)
-	agentArgs := workAgentArgs(worktree, workAuto, workModel, prompt)
+	agentArgs := workAgentArgs(worktree, workAuto.String(), workModel, prompt)
 	var result ExecResult
 	if err := workAgentJSON(cmd.Context(), self, agentArgs, &result); err != nil {
 		return fmt.Errorf("agent run failed (Reflect, worktree retained at %s): %w", worktree, err)
@@ -294,7 +295,7 @@ func runWork(cmd *cobra.Command, args []string) (runErr error) {
 		spec := workFixSpec{
 			Self:      self,
 			Worktree:  worktree,
-			Auto:      workAuto,
+			Auto:      workAuto.String(),
 			Model:     workModel,
 			Command:   workVerify,
 			Ticket:    ticket,

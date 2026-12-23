@@ -28,7 +28,7 @@ import (
 var (
 	missionWorkers int
 	missionModel   string
-	missionAuto    string
+	missionAuto    = autonomyFlag("semi-auto")
 	missionTimeout time.Duration
 	missionDryRun  bool
 	missionGasp    bool
@@ -71,7 +71,8 @@ Examples:
 func init() {
 	missionCmd.Flags().IntVar(&missionWorkers, "workers", 4, "Max parallel workers")
 	missionCmd.Flags().StringVarP(&missionModel, "model", "m", "", "Model for workers")
-	missionCmd.Flags().StringVar(&missionAuto, "auto", "full", "Autonomy level for workers")
+	missionCmd.Flags().Var(&missionAuto, "auto", autonomyFlagUsage)
+	_ = missionCmd.Flags().MarkDeprecated("auto", "it has no effect: workers approve their own tool calls in their worktrees; permission rules and the block on destructive commands stay in force")
 	missionCmd.Flags().DurationVar(&missionTimeout, "timeout", 30*time.Minute, "Mission timeout")
 	missionCmd.Flags().BoolVar(&missionDryRun, "dry-run", false, "Plan only, don't execute workers")
 	missionCmd.Flags().BoolVar(&missionGasp, "experimental-gasp", false, "Write an experimental GASP-style portable artifact after the run")
@@ -103,7 +104,7 @@ func runMission(_ *cobra.Command, args []string) error {
 		effectiveModel = missionModel
 	}
 
-	autonomy := safety.ParseAutonomyLevel(missionAuto)
+	autonomy := missionAuto.level()
 
 	cfg := mission.Config{
 		SessionFactory:    missionSessionFactory(settings, harness),

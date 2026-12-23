@@ -99,6 +99,13 @@ func MigrateLegacyAutonomyValue(n int) AutonomyLevel {
 // an empty string — session/inspection entry points substitute
 // DefaultAutonomyLevel instead.
 func ParseAutonomyLevel(s string) AutonomyLevel {
+	level, _ := LookupAutonomyLevel(s)
+	return level
+}
+
+// LookupAutonomyLevel is ParseAutonomyLevel for input that somebody typed: it
+// also reports whether the name is known.
+func LookupAutonomyLevel(s string) (level AutonomyLevel, known bool) {
 	s = strings.TrimSpace(strings.ToLower(s))
 	// normalize separators
 	s = strings.ReplaceAll(s, "-", "")
@@ -106,13 +113,13 @@ func ParseAutonomyLevel(s string) AutonomyLevel {
 	s = strings.ReplaceAll(s, " ", "")
 	switch s {
 	case "0", "1", "manual", "supervised", "basic", "alwaysask", "ask", "scout", "read":
-		return AutonomyManual
+		return AutonomyManual, true
 	case "2", "3", "semiauto", "semi", "acceptedits", "builder", "edit", "full", "operator", "run":
-		return AutonomySemiAuto
+		return AutonomySemiAuto, true
 	case "4", "yolo", "dontask", "autonomous", "auto", "unattended":
-		return AutonomyYOLO
+		return AutonomyYOLO, true
 	default:
-		return AutonomyManual
+		return AutonomyManual, false
 	}
 }
 

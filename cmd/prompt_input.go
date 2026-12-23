@@ -131,6 +131,9 @@ func configureInteractivePrompts(sess *engine.Session, input promptInput) {
 		defer cancel()
 		answerPermissionPrompt(sess, input, req, promptCtx)
 	})
+	if input.reader == nil {
+		sess.PermSvc().SetPermissionFn(nil) // nobody to ask
+	}
 	sess.SetAskUserFn(func(question string) (string, error) {
 		return askUserLine(input, question)
 	})
