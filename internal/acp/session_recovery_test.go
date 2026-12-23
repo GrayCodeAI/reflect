@@ -162,13 +162,14 @@ func TestLoadReplaysToolActivityWithoutRunningIt(t *testing.T) {
 	}
 	save(t, &session.Session{ID: "saved", CWD: cwd, Messages: []session.Message{
 		{Role: "user", Content: "fix it"},
-		{Role: "assistant", Thinking: " ", ToolUse: []contracts.ToolCall{
+		{Role: "assistant", Content: " ", Thinking: " ", ToolUse: []contracts.ToolCall{
 			call("a", "Read", map[string]any{"file_path": "x.go"}),
 			call("b", "Bash", map[string]any{"command": "deploy " + secret}),
 		}},
-		{Role: "user", ToolResults: []contracts.ToolResult{{ToolUseID: "a", Content: "package x"}, {ToolUseID: "b", Content: "boom", IsError: true}}},
+		{Role: "user", Content: "package x", ToolResults: []contracts.ToolResult{{ToolUseID: "a", Content: "package x"}}},
+		{Role: "user", Content: "boom", ToolResults: []contracts.ToolResult{{ToolUseID: "b", Content: "boom", IsError: true}}},
 		{Role: "assistant", Content: "again", ToolUse: []contracts.ToolCall{call("a", "Read", map[string]any{"file_path": "/abs/y.go"})}},
-		{Role: "user", ToolResults: []contracts.ToolResult{{ToolUseID: "a", Content: "package y"}}},
+		{Role: "user", Content: "package y", Images: []string{"data:image/png;base64,AAAA"}, ToolResults: []contracts.ToolResult{{ToolUseID: "a", Content: "package y"}}},
 		{Role: "assistant", ToolUse: []contracts.ToolCall{call("c", "Bash", map[string]any{"command": "sleep"})}},
 	}})
 

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"slices"
 	"testing"
 
 	store "github.com/GrayCodeAI/reflect/internal/session"
@@ -50,6 +51,19 @@ func TestHydrateScopesReusedToolIDsToTheirTurn(t *testing.T) {
 	got := Hydrate(saved)
 	if got.Display[0].Result == nil || !got.Display[0].Result.IsError || got.Display[3].Result != nil {
 		t.Fatal("a reused ID turned an incomplete call into a previous turn's result")
+	}
+}
+
+// The engine stores a tool's output as the text of its message as well.
+func TestHydrateShowsToolOutputOnlyAsToolOutput(t *testing.T) {
+	got := Hydrate(&store.Session{Messages: store.FromRuntimeMessages(rewindFixture())})
+	var shown []string
+	for _, m := range got.Display {
+		shown = append(shown, m.Role+" "+m.Content)
+	}
+	want := []string{"user hello", "assistant hi there", "user read file.go", "tool_use ", "tool_result package main", "assistant here's the file", "user now edit it", "assistant done"}
+	if !slices.Equal(shown, want) {
+		t.Errorf("shown = %q, want %q", shown, want)
 	}
 }
 

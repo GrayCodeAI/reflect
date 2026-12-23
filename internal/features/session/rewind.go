@@ -170,7 +170,7 @@ func ValidateToolPairs(messages []types.RelayMessage) error {
 func DisplayCountForMessages(messages []types.RelayMessage) int {
 	count := 0
 	for _, msg := range messages {
-		if (msg.Role == "user" || msg.Role == "assistant") && (len(msg.ToolUse) == 0 && len(msg.ToolResults) == 0 || msg.Content != "") {
+		if shownAsText(msg.Role, msg.Content, len(msg.ToolUse), len(msg.ToolResults)) {
 			count++
 		}
 		count += len(msg.ToolUse)

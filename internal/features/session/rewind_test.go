@@ -14,8 +14,8 @@ func rewindFixture() []types.RelayMessage {
 		{Role: "user", Content: "hello"},
 		{Role: "assistant", Content: "hi there"},
 		{Role: "user", Content: "read file.go"},
-		{Role: "assistant", ToolUse: []types.ToolCall{{ID: "t1", Name: "Read"}}},
-		{Role: "user", ToolResults: []types.ToolResult{{ToolUseID: "t1", Content: "package main"}}},
+		{Role: "assistant", Content: " ", ToolUse: []types.ToolCall{{ID: "t1", Name: "Read"}}},
+		{Role: "user", Content: "package main", ToolResults: []types.ToolResult{{ToolUseID: "t1", Content: "package main"}}},
 		{Role: "assistant", Content: "here's the file"},
 		{Role: "user", Content: "now edit it"},
 		{Role: "assistant", Content: "done"},
@@ -164,7 +164,7 @@ func TestFormatCheckpointListAndDisplayCount(t *testing.T) {
 	}
 	// Fixture display entries: 3 plain user + 3 assistant texts after
 	// the pair... counted per Hydrate rules: user,assistant,user,
-	// (tool-use assistant: content empty + tooluse => only the use),
+	// (tool-use assistant: blank content + tooluse => only the use),
 	// tool-result user, assistant text, user, assistant text = 8.
 	if got := DisplayCountForMessages(rewindFixture()); got != 8 {
 		t.Fatalf("display count = %d, want 8", got)

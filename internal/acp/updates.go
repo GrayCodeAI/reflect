@@ -139,7 +139,10 @@ func (s *Server) replayHistory(sessionID string, sess *engine.Session, msgs []se
 		if len(m.Images) > 0 {
 			text = strings.TrimPrefix(text+"\n[image]", "\n")
 		}
-		if text != "" {
+		if len(m.ToolResults) > 0 {
+			text = "" // the output of the tool, shown with its call
+		}
+		if strings.TrimSpace(text) != "" {
 			switch m.Role {
 			case "user":
 				s.sessionUpdate(sessionID, textChunk("user_message_chunk", text))
