@@ -209,7 +209,7 @@ func TestRepeatedProviderIDsStayApart(t *testing.T) {
 	for _, u := range c.updates("tool_call") {
 		ids = append(ids, u["toolCallId"].(string))
 	}
-	if len(ids) != 4 || ids[0] != "call_0" || ids[1] != "call_0#2" || ids[3] != "call_0#3" || ids[2] == "" {
+	if len(ids) != 4 || ids[0] != "call_0" || slices.Contains(ids, "") {
 		t.Fatalf("calls have the IDs %q", ids)
 	}
 	finished := map[string]int{}
@@ -218,9 +218,10 @@ func TestRepeatedProviderIDsStayApart(t *testing.T) {
 			finished[u["toolCallId"].(string)]++
 		}
 	}
+	// Each of the four has its own ID if each finished once.
 	for _, id := range ids {
 		if finished[id] != 1 {
-			t.Errorf("call %s finished %d times", id, finished[id])
+			t.Errorf("call %s finished %d times, IDs are %q", id, finished[id], ids)
 		}
 	}
 }
