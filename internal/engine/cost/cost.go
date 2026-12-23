@@ -16,7 +16,8 @@ type Cost struct {
 	ThinkingTokens   int
 	TotalCostUSD     float64
 	// Unpriced means that some of the usage had no known price, so
-	// TotalCostUSD isn't what it cost.
+	// TotalCostUSD isn't what it cost. Cached input whose discount isn't
+	// known counts in full, so then it cost less.
 	Unpriced bool
 }
 
@@ -56,51 +57,44 @@ func (c *Cost) Snapshot() Snapshot {
 }
 
 func (c *Cost) Add(prompt, completion int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.addLocked(prompt, completion)
+	c.AddRequest("", prompt, completion, 0, 0)
 }
 
-// AddForModel records usage against the concrete model selected by the provider
+// AddForModel is AddRequest without a prompt cache.
+func (c *Cost) AddForModel(model string, prompt, completion int) {
+	c.AddRequest(model, prompt, completion, 0, 0)
+}
+
+// AddRequest records usage against the concrete model selected by the provider
 // engine. The model update and price lookup are atomic with the token/cost
 // update, so a routed fallback cannot be billed using the requested model.
-func (c *Cost) AddForModel(model string, prompt, completion int) {
+// prompt is the whole input, with what came from the prompt cache and what was
+// written to it.
+func (c *Cost) AddRequest(model string, prompt, completion, cacheRead, cacheWrite int) {
+	cacheRead, cacheWrite = max(0, cacheRead), max(0, cacheWrite)
+	if cached := cacheRead + cacheWrite; prompt < cached {
+		// Some providers count only the rest of the input.
+		prompt += cached
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if model = strings.TrimSpace(model); model != "" {
 		c.Model = model
 	}
-	c.addLocked(prompt, completion)
-}
-
-func (c *Cost) addLocked(prompt, completion int) {
 	c.PromptTokens += prompt
 	c.CompletionTokens += completion
+	c.CacheReadTokens += cacheRead
+	c.CacheWriteTokens += cacheWrite
 	inPrice, outPrice, known := pricing(c.Model)
 	c.Unpriced = c.Unpriced || !known
-	c.TotalCostUSD += float64(prompt)*inPrice/1_000_000 + float64(completion)*outPrice/1_000_000
-}
-
-// RecordCacheTokens increments the cache counters for reporting only. It
-// deliberately does not change TotalCostUSD: Relay's PromptTokens is the
-// total input count and already includes cache reads/writes, so charging
-// again here would double-charge. Split pricing for the cached share is a
-// separate decision; until then billed totals come solely from
-// Add/AddForModel. Negative provider values are ignored per-field.
-func (c *Cost) RecordCacheTokens(read, write int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if read > 0 {
-		c.CacheReadTokens += read
-	}
-	if write > 0 {
-		c.CacheWriteTokens += write
-	}
+	readRate, writeRate := cacheRates(c.Model)
+	input := float64(prompt-cacheRead-cacheWrite) + float64(cacheRead)*readRate + float64(cacheWrite)*writeRate
+	c.TotalCostUSD += (input*inPrice + float64(completion)*outPrice) / 1_000_000
 }
 
 // RecordThinkingTokens increments the thinking-token counter for reporting
 // only (no cost change; thinking tokens are already inside the completion
-// count AddForModel prices). Negative values are ignored.
+// count AddRequest prices). Negative values are ignored.
 func (c *Cost) RecordThinkingTokens(thinking int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -100,12 +100,8 @@ func (s *Session) recordUsage(ch chan<- StreamEvent, providerUsage *types.RelayU
 	provider = strings.TrimSpace(provider)
 	model = strings.TrimSpace(model)
 	costBefore := s.CostValue().Total()
-	s.CostValue().AddForModel(model, prompt, completion)
-	// Counters-only cache/thinking feeding: Relay PromptTokens already
-	// includes cache reads/writes and CompletionTokens includes thinking,
-	// so these splits update the reporting counters (cost snapshot, ATIF,
-	// ledger) without changing the billed total computed above.
-	s.CostValue().RecordCacheTokens(providerUsage.CacheReadTokens, providerUsage.CacheCreationTokens)
+	s.CostValue().AddRequest(model, prompt, completion, providerUsage.CacheReadTokens, providerUsage.CacheCreationTokens)
+	// CompletionTokens includes thinking, so this only counts them.
 	s.CostValue().RecordThinkingTokens(providerUsage.ThinkingTokens)
 	requestCost := s.CostValue().Total() - costBefore
 

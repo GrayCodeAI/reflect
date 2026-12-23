@@ -1,6 +1,7 @@
 package cost
 
 import (
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -71,26 +72,40 @@ func TestCost_AddForModel_WhitespaceModel(t *testing.T) {
 	}
 }
 
-func TestCost_RecordCacheTokensCountersOnly(t *testing.T) {
-	c := &Cost{Model: "gpt-4"}
-	c.Add(1000, 500)
-	before := c.Total()
-	c.RecordCacheTokens(800, 100)
-	if c.CacheReadTokens != 800 {
-		t.Errorf("CacheReadTokens = %d, want 800", c.CacheReadTokens)
+func TestCost_AddRequestPricesTheCache(t *testing.T) {
+	const million = 1_000_000
+	for _, tc := range []struct {
+		model                             string
+		prompt, completion, read, written int
+		tokens                            int
+		usd                               float64
+	}{
+		{"claude-opus-5-6", million, 0, 0, 0, million, 4},
+		{"claude-opus-5-6", million, 0, million, 0, million, 0.2},
+		{"anthropic/claude-sonnet-5.6", million, 0, million, 0, million, 0.2},
+		{"us.anthropic.claude-fable-5-2-v1:0", million, 0, million, 0, million, 0.1},
+		{"claude-haiku-4-5", million, 0, million, 0, million, 0.4},
+		{"claude-opus-5", million, million, 0, million, million, 5 + 20},
+		{"claude-opus-5", 4 * million, 0, 2 * million, million, 4 * million, 4 + 0.8 + 5},
+		// The provider counted only the input that was not cached.
+		{"claude-opus-5", million, 0, 2 * million, million, 4 * million, 4 + 0.8 + 5},
+		// The discount isn't known.
+		{"gpt-4", million, 0, million, 0, million, 4},
+		{"gpt-4", million, 0, -5, -5, million, 4},
+	} {
+		RegisterLivePricing(tc.model, 4, 20)
+		c := &Cost{}
+		c.AddRequest(tc.model, tc.prompt, tc.completion, tc.read, tc.written)
+		if got := c.Total(); math.Abs(got-tc.usd) > 1e-9 {
+			t.Errorf("%+v costs $%v", tc, got)
+		}
+		snap := c.Snapshot()
+		if snap.PromptTokens != tc.tokens || snap.CacheReadTokens != max(0, tc.read) || snap.CacheWriteTokens != max(0, tc.written) {
+			t.Errorf("%+v is counted as %+v", tc, snap)
+		}
 	}
-	if c.CacheWriteTokens != 100 {
-		t.Errorf("CacheWriteTokens = %d, want 100", c.CacheWriteTokens)
-	}
-	// Relay PromptTokens already includes cache tokens, so recording the
-	// cache split must not charge again.
-	if got := c.Total(); got != before {
-		t.Errorf("RecordCacheTokens changed total: before %v, after %v", before, got)
-	}
-	snap := c.Snapshot()
-	if snap.CacheReadTokens != 800 || snap.CacheWriteTokens != 100 {
-		t.Errorf("snapshot cache = %d/%d, want 800/100", snap.CacheReadTokens, snap.CacheWriteTokens)
-	}
+	c := &Cost{}
+	c.AddRequest("gpt-4", 1000, 0, 800, 100)
 	if !strings.Contains(c.Summary(), "Cache: 800 read / 100 write") {
 		t.Errorf("Summary should contain cache info, got %q", c.Summary())
 	}
@@ -113,15 +128,6 @@ func TestCost_RecordThinkingTokensCountersOnly(t *testing.T) {
 	}
 	if !strings.Contains(c.Summary(), "Thinking: 40") {
 		t.Errorf("Summary should contain thinking info, got %q", c.Summary())
-	}
-}
-
-func TestCost_RecordCacheTokensIgnoresNegatives(t *testing.T) {
-	c := &Cost{}
-	c.RecordCacheTokens(-10, 5)
-	c.RecordCacheTokens(7, -1)
-	if c.CacheReadTokens != 7 || c.CacheWriteTokens != 5 {
-		t.Errorf("cache = %d/%d, want 7/5 (negatives ignored)", c.CacheReadTokens, c.CacheWriteTokens)
 	}
 }
 

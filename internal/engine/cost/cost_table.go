@@ -59,3 +59,28 @@ func pricing(modelName string) (inputPricePerM, outputPricePerM float64, known b
 	}
 	return 3.0, 15.0, false
 }
+
+// cacheReadRates are the Claude models that read from the prompt cache for less
+// than a tenth of the input price.
+// See https://platform.claude.com/docs/en/about-claude/pricing#prompt-caching.
+var cacheReadRates = map[string]float64{
+	"fable-5-1": 0.025, "mythos-5-1": 0.025, "fable-5-2": 0.025, "mythos-5-2": 0.025,
+	"opus-5-5": 0.05, "sonnet-5-5": 0.05, "opus-5-6": 0.05, "sonnet-5-6": 0.05,
+}
+
+// cacheRates returns what a token costs that comes from the prompt cache, and
+// one that is stored there for five minutes, relative to other input. The
+// catalog has no such prices, so cached input of other models counts in full:
+// a limit on the cost must not be passed.
+func cacheRates(modelName string) (read, write float64) {
+	name := strings.ReplaceAll(strings.ToLower(modelName), ".", "-")
+	if !strings.Contains(name, "claude") {
+		return 1, 1
+	}
+	for model, rate := range cacheReadRates {
+		if strings.Contains(name, model) {
+			return rate, 1.25
+		}
+	}
+	return 0.1, 1.25
+}

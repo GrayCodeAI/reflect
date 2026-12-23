@@ -71,6 +71,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - Hook files in `.reflect/hooks/` and the other documented folders run. They were never loaded, even after `reflect trust add` had approved them. `/hooks` shows the hooks of the session instead of a fixed text, and a hook with a `pattern` runs only for matching files.
 - What a hook prints no longer ends up on the screen or in the output for clients such as Rove.
 - Tool servers (MCP) end together with Reflect.
+- The cost of Claude sessions counts cached input at its own price, 2.5 to 10 percent of the normal one. It was counted in full, so a cost limit ended sessions far too early.
 - Shortening a long conversation keeps a very long message if no summary of it could be made. Half of it used to disappear without a trace. Pictures from similar tool calls in a row are kept, too.
 - A message for another session is refused while that session is open elsewhere. It could overwrite what happened there.
 - `reflect review run` reviews a commit for the first time. It failed for every commit without a review.

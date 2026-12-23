@@ -29,6 +29,12 @@ Usage shows:
 - Total cost estimate
 - Session count
 
+The estimate uses the prices in the model catalog. Input that a Claude model
+reads from its prompt cache is priced at Anthropic's lower rate for that. The
+catalog doesn't have this rate for other providers, so Reflect counts their
+cached input at the full price and the real cost can be lower. A model without
+a known price is marked as such.
+
 ---
 
 ## Telemetry (Opt-In)
