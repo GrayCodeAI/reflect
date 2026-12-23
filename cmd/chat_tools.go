@@ -19,7 +19,9 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/tool"
 )
 
-const startupMCPToolLoadTimeout = 1500 * time.Millisecond
+// startupMCPToolLoadTimeout leaves an npx or uvx server time to download and
+// start. Sessions do not wait for it: servers load in the background.
+const startupMCPToolLoadTimeout = 30 * time.Second
 
 type (
 	mcpStdioLoader  func(ctx context.Context, name, command string, opts tool.MCPToolOptions, args ...string) ([]tool.Tool, error)
@@ -254,6 +256,7 @@ func loadStartupMCPToolSetsWith(loadMCP mcpStdioLoader, loadRemoteMCP mcpRemoteL
 				mcpTools, err = loadMCP(ctx, spec.name, spec.command, spec.options(), spec.args...)
 			}
 			if err != nil {
+				slog.Warn("MCP server did not load, its tools are missing", "server", spec.name, "error", err)
 				return
 			}
 			results[i] = mcpTools
@@ -390,12 +393,19 @@ func registryForWorkspace(plan profile.Plan, settings reflectconfig.Settings, cw
 	registry := tool.NewRegistry(selected...)
 	registry.EnableLazyModelSurface(visible)
 	if loadAsync && (!explicit || containsDefaultTools(allow)) {
-		go func() {
-			external, _ := filterAvailableTools(loadMCP(), false, nil, deny)
-			for _, t := range external {
-				_ = registry.Register(t)
-			}
-		}()
+		// Each server joins when it is ready, so a slow one holds back no other.
+		var mu sync.Mutex // guards reserved
+		for _, spec := range servers {
+			go func() {
+				set := loadStartupMCPToolSetsWith(loadStdio, loadRemote, []startupMCPServerSpec{spec})[0]
+				mu.Lock()
+				defer mu.Unlock()
+				external, _ := filterAvailableTools(appendExternalTools(nil, reserved, set), false, nil, deny)
+				for _, t := range external {
+					_ = registry.Register(t)
+				}
+			}()
+		}
 	}
 	return registry, nil
 }

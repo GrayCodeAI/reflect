@@ -255,3 +255,44 @@ func TestDefaultRegistry_SkipsFailedStartupMCPServers(t *testing.T) {
 		t.Fatal("expected essential tools to remain available when MCP startup load fails")
 	}
 }
+
+// An npx server needs seconds to start. It must arrive late instead of never,
+// and must not hold back the servers that are ready.
+func TestDefaultRegistry_SlowMCPServerArrivesLater(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	orig := defaultRegistryLoadMCPTools
+	t.Cleanup(func() { defaultRegistryLoadMCPTools = orig })
+	const startTime = 2500 * time.Millisecond
+	defaultRegistryLoadMCPTools = func(ctx context.Context, name, command string, _ tool.MCPToolOptions, args ...string) ([]tool.Tool, error) {
+		if name == "npx" {
+			select {
+			case <-time.After(startTime):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return []tool.Tool{registryTestTool{name: "mcp__" + name + "__tool"}}, nil
+	}
+
+	start := time.Now()
+	registry, err := defaultRegistry(reflectconfig.Settings{
+		MCPServers: []reflectconfig.MCPServerConfig{{Name: "ready", Command: "ready-mcp"}, {Name: "npx", Command: "npx"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	arrived := func(name string) time.Duration {
+		for time.Since(start) < 15*time.Second {
+			if _, ok := registry.Get("mcp__" + name + "__tool"); ok {
+				return time.Since(start)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("the tools of the %q server never arrived", name)
+		return 0
+	}
+	if at := arrived("ready"); at >= startTime {
+		t.Errorf("the ready server's tools arrived after %s, with the slow server's", at)
+	}
+	arrived("npx")
+}
