@@ -9,19 +9,6 @@ import (
 	"strings"
 )
 
-func prepareCmdSysProcAttr(cmd *exec.Cmd) {}
-
-func killProcessTreePlatform(cmd *exec.Cmd) error {
-	if cmd == nil || cmd.Process == nil {
-		return nil
-	}
-	pid := cmd.Process.Pid
-	// taskkill /T (tree) /F (force) /PID <pid>
-	_ = exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(pid)).Run()
-	_ = cmd.Process.Kill()
-	return nil
-}
-
 func isProcessAlive(pid int) bool {
 	process, err := os.FindProcess(pid)
 	if err != nil {

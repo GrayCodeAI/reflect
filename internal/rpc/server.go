@@ -20,10 +20,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"strings"
 	"sync"
-	"syscall"
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/prompttemplates"
@@ -257,11 +255,4 @@ func (s *Server) runPrompt(ctx context.Context, message, cwd string) {
 		}
 	}
 	s.write(record{Type: "agent_settled", Data: settled})
-}
-
-// ServeStdioWithSignals wires SIGINT/SIGTERM to orderly shutdown.
-func ServeStdioWithSignals(factory SessionFactory) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	return New(factory).ServeStdio(ctx)
 }

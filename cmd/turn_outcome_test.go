@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,17 +16,43 @@ import (
 
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/provider/gateway"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 )
 
 // childEnv makes the test binary run the command line it is given, so that
-// runs are separate processes with an exit code.
+// runs are separate processes with an exit code. It may also name one of
+// childPrograms.
 const childEnv = "REFLECT_TEST_RUN_AS_CLI"
 
+var childPrograms = map[string]func() error{
+	"panics": func() error {
+		panicSaveFn = func() { fmt.Println("saved") }
+		panic("on purpose")
+	},
+	"waits for a program": func() error {
+		program := exec.Command("sleep", "60")
+		if err := procgroup.Start(program); err != nil {
+			return err
+		}
+		fmt.Println(program.Process.Pid)
+		return program.Wait()
+	},
+}
+
+// runAsCLI does what main does.
 func runAsCLI() {
-	if err := Execute(); err != nil {
+	run := childPrograms[os.Getenv(childEnv)]
+	if run == nil {
+		run = Execute
+	}
+	if err := RunWithPanicRecovery(run); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		var exit *ExitCodeError
+		if errors.As(err, &exit) {
+			exit.Exit()
+		}
 		os.Exit(1)
 	}
 	os.Exit(0)
@@ -46,10 +73,11 @@ func scriptedProvider(t *testing.T) string {
 			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"fake-model","object":"model"}]}`))
 			return
 		}
-		ask := ""
+		ask, last := "", ""
 		for _, m := range req.Messages {
 			if m.Role == "user" {
-				ask += fmt.Sprint(m.Content)
+				last = fmt.Sprint(m.Content)
+				ask += last
 			}
 		}
 		if strings.Contains(ask, "FAIL") {
@@ -62,6 +90,9 @@ func scriptedProvider(t *testing.T) string {
 		case strings.Contains(ask, "LOOP"):
 			finish = "tool_calls"
 			delta = fmt.Sprintf(`{"tool_calls":[{"index":0,"id":"c%d","type":"function","function":{"name":"Read","arguments":"{\"file_path\":\"note.txt\"}"}}]}`, len(req.Messages))
+		case strings.Contains(last, "SLEEP") && req.Messages[len(req.Messages)-1].Role != "tool":
+			finish = "tool_calls"
+			delta = `{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"Bash","arguments":"{\"command\":\"echo $$ > pid; sleep 60; touch late\"}"}}]}`
 		case strings.Contains(ask, "TOUCH") && req.Messages[len(req.Messages)-1].Role != "tool":
 			finish = "tool_calls"
 			delta = `{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"Bash","arguments":"{\"command\":\"touch touched\"}"}}]}`
@@ -69,7 +100,7 @@ func scriptedProvider(t *testing.T) string {
 			finish = "length"
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		if strings.Contains(ask, "SLOW") {
+		if strings.Contains(last, "SLOW") {
 			_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":null}]}\n\n", delta)
 			_ = http.NewResponseController(w).Flush()
 			<-r.Context().Done()

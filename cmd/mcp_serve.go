@@ -3,8 +3,6 @@ package cmd
 import (
 	"encoding/json"
 	"os"
-	"os/signal"
-	"syscall"
 
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/mcp"
@@ -48,7 +46,7 @@ func runMCPServe(cmd *cobra.Command, _ []string) error {
 		mcp.RegisterDefaultTools(server, nil)
 	}
 
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptible(cmd.Context())
 	defer stop()
 	return server.ServeStdio(ctx)
 }

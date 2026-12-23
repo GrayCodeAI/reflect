@@ -49,5 +49,7 @@ func runRPC(cmd *cobra.Command, _ []string) error {
 		return newSession(abs, systemPrompt, "")
 	}
 
-	return rpc.ServeStdioWithSignals(factory)
+	ctx, stop := interruptible(cmd.Context())
+	defer stop()
+	return rpc.New(factory).ServeStdio(ctx)
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -497,70 +498,14 @@ func TestStartupWarningString(t *testing.T) {
 	}
 }
 
-// ── panicRecovery test ────────────────────────────────────────────────────────
+// ── end of the program ────────────────────────────────────────────────────────
 
-func TestPanicRecoverySavesCalled(t *testing.T) {
-	saveCalled := false
-	saveFn := func() { saveCalled = true }
-
-	// Run panicRecovery in a goroutine that panics
-	done := make(chan bool, 1)
-	go func() {
-		defer func() {
-			// panicRecovery calls os.Exit(1), so we can't test it directly.
-			// Instead, test the recovery logic by calling recover ourselves.
-			done <- saveCalled
-		}()
-		defer func() {
-			if r := recover(); r != nil {
-				// Simulate what panicRecovery does internally (minus os.Exit)
-				if saveFn != nil {
-					func() {
-						defer func() { recover() }()
-						saveFn()
-					}()
-				}
-			}
-		}()
-		panic("test panic")
-	}()
-
-	called := <-done
-	if !called {
-		t.Error("save function should have been called during panic recovery")
-	}
-}
-
-// TestRunWithPanicRecovery_UsesPackageSaveFn verifies the real wiring: a
-// panicSaveFn set by runChat is invoked by panicRecovery when a panic occurs
-// (the production path, not a simulation).
-func TestRunWithPanicRecovery_UsesPackageSaveFn(t *testing.T) {
-	saveCalled := false
-	old := panicSaveFn
-	panicSaveFn = func() { saveCalled = true }
-	defer func() { panicSaveFn = old }()
-
-	// panicRecovery calls os.Exit on a recovered panic, so it cannot run
-	// directly in-process. Instead, trigger a real panic in a goroutine whose
-	// recovery defer calls panicRecovery and then reports whether saveCalled
-	// was set before the (skipped) exit.
-	done := make(chan bool, 1)
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				// Mirror panicRecovery's save invocation without os.Exit.
-				if panicSaveFn != nil {
-					panicSaveFn()
-				}
-				done <- saveCalled
-				return
-			}
-			done <- false
-		}()
-		panic("simulated TUI panic")
-	}()
-	if !<-done {
-		t.Error("panicSaveFn should be invoked on panic recovery")
+func TestAPanicSavesTheSession(t *testing.T) {
+	program := exec.Command(os.Args[0])
+	program.Env = append(os.Environ(), childEnv+"=panics", "REFLECT_STATE_DIR="+t.TempDir())
+	out, err := program.CombinedOutput()
+	if err == nil || !strings.HasPrefix(string(out), "saved\n") || !strings.Contains(string(out), "Your session has been saved.") || !strings.Contains(string(out), "panic: on purpose") {
+		t.Errorf("%v\n%s", err, out)
 	}
 }
 

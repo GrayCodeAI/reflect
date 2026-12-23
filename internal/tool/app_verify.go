@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/appverify"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/safewrite"
 	"github.com/GrayCodeAI/reflect/internal/verifyloop"
 )
@@ -293,11 +294,10 @@ func runBootSmoke(ctx context.Context, root, serviceName string, readinessSecond
 
 	cmd := exec.CommandContext(runCtx, r.Start[0], r.Start[1:]...) // #nosec G204 -- fixed argv from normalized recipe/service config; no shell
 	cmd.Dir = root
-	setCmdProcessGroup(cmd)
 	capture := newLogCapture(r.ReadinessLog)
 	cmd.Stdout = capture
 	cmd.Stderr = capture
-	if err := cmd.Start(); err != nil {
+	if err := procgroup.Start(cmd); err != nil {
 		res.Status = "failed"
 		res.Error = fmt.Sprintf("start failed: %v", err)
 		return finish()
@@ -310,11 +310,11 @@ func runBootSmoke(ctx context.Context, root, serviceName string, readinessSecond
 	exited := false
 	var exitErr error
 	// Always tear the whole process group down before returning, on every
-	// path. killProcessGroup reaps grandchildren (e.g. a shell's server
+	// path. procgroup.Kill reaps grandchildren (e.g. a shell's server
 	// child) that Process.Kill would orphan holding the port.
 	defer func() {
 		if !exited {
-			_ = killProcessGroup(cmd.Process)
+			_ = procgroup.Kill(cmd.Process)
 			<-doneCh
 		}
 	}()
@@ -406,11 +406,10 @@ func runBootSmoke(ctx context.Context, root, serviceName string, readinessSecond
 func runSmokeBuild(ctx context.Context, root string, argv []string) error {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- fixed argv from service config; no shell
 	cmd.Dir = root
-	setCmdProcessGroup(cmd)
 	capture := newLogCapture("")
 	cmd.Stdout = capture
 	cmd.Stderr = capture
-	if err := cmd.Run(); err != nil {
+	if err := procgroup.Run(cmd); err != nil {
 		return fmt.Errorf("%w: %s", err, verifyloop.Snippet(capture.Tail(), 1000))
 	}
 	return nil

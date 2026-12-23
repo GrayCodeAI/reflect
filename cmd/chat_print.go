@@ -83,7 +83,8 @@ func runPrintWithMode(text string, mode engine.WorkMode) error {
 	sess.AddUser(text)
 
 	// Wire timeout if --timeout flag is set
-	ctx := context.Background()
+	ctx, endInterruptible := interruptible(context.Background())
+	defer endInterruptible()
 	var countdown bool
 	if timeout > 0 {
 		cfg := lifecycle.TimeoutConfig{Total: timeout, Countdown: true}
@@ -103,6 +104,10 @@ func runPrintWithMode(text string, mode engine.WorkMode) error {
 	// The partial answer is printed and saved like a whole one, but the run
 	// fails: scripts must not take it for a finished task.
 	finish := func(failure error) error {
+		signalled := interruptedBy(ctx)
+		if failure != nil && signalled != nil {
+			failure = signalled
+		}
 		switch outputFormat {
 		case "text":
 			if printed.Len() > 0 || failure == nil {
@@ -116,6 +121,9 @@ func runPrintWithMode(text string, mode engine.WorkMode) error {
 		}
 		if !noSessionPersistence {
 			saveRelaySession(sessionID, sess, lock)
+			if signalled != nil && outputFormat == "text" {
+				_, _ = fmt.Fprintf(os.Stderr, "The session is saved. Go on with: reflect --resume %s\n", sessionID)
+			}
 		}
 		return failure
 	}
@@ -654,7 +662,7 @@ var watchIgnoreDirs = []string{".git", "node_modules", "vendor", "__pycache__", 
 func runWatch(initialPrompt string) error {
 	// Optional initial run to seed context, matching the prior behaviour.
 	if strings.TrimSpace(initialPrompt) != "" {
-		if err := runPrint(initialPrompt); err != nil {
+		if err := runWatched(initialPrompt, ""); err != nil {
 			fmt.Fprintf(os.Stderr, "%s\n", auditTint("Initial run failed: "+err.Error(), errorCoral))
 		}
 	}
@@ -685,6 +693,17 @@ func runWatch(initialPrompt string) error {
 		return runWatchPolling(root)
 	}
 	return nil
+}
+
+// runWatched is runPrintWithMode for a run that watching started. A signal ends
+// watching too, and not only the run.
+func runWatched(text string, mode engine.WorkMode) error {
+	err := runPrintWithMode(text, mode)
+	var signalled *ExitCodeError
+	if errors.As(err, &signalled) {
+		signalled.Exit()
+	}
+	return err
 }
 
 // runWatchPolling is the polling backstop used when the fsnotify backend is not

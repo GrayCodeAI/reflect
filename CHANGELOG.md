@@ -40,6 +40,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 - Reflect no longer sends a prompt to another provider when the selected one is Ollama or one of your `custom_providers` and can't be used, for example because its key is missing. It stops and says so. It used to switch to any configured provider, cloud ones included, without telling you.
 - Your permission rules hold for every tool that does the same thing. `never_allow: ["Bash(git push*)"]` also stops a push through Git, Jobs, Monitor or a terminal, and a rule for `Write` or `Edit` with a pattern also stops MultiEdit, Patch and the others, through a link and under a tool's second name. These used to get around the rule.
+- Sandboxed commands on Linux (`bwrap`) no longer see your other programs, and can't end them.
 - In semi-auto mode, Reflect asks before it writes through a link that leads out of the session's folder.
 - The administrator policy (`security_policy.json`) covers all tools, tools of MCP servers included. A policy with an unknown action or scope is refused, and with it every tool call. `"action": "Deny"` used to count as allow.
 - Permission prompts in the terminal show the whole command. They used to end after 120 characters. The optional classifier also sees all of it.
@@ -53,6 +54,10 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - `reflect -p` starts without the model catalog when the selected provider is one of your `custom_providers`.
 - ACP `session/load` works in the folder the client names. It used to stay in the folder the session was saved with.
 - ACP sessions are saved during a turn. A crash used to lose the whole turn.
+- Cancelling a turn, a timeout and the end of Reflect also end what a command, hook, check, plugin or language server has started. A test run or a server could go on in the background, and a cancelled turn could wait for it.
+- `Ctrl+C`, `kill` or a closed terminal during `reflect exec` or `reflect -p` ends the running command and saves the session, and Reflect prints how to continue it. The command used to go on, and the session was lost.
+- A crash of Reflect saves the session. It only said so.
+- A `Bash` call that leaves a program running in the background, such as `server &`, no longer counts as failed.
 - ACP `session/close` stops the running turn. It used to fail until the turn ended.
 - ACP replies no longer wait for the session's title.
 - ACP clients see every tool call as its own, also when the model uses an ID twice.

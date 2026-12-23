@@ -16,6 +16,7 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/codegraph"
 	"github.com/GrayCodeAI/reflect/internal/lsp"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
@@ -977,7 +978,7 @@ func lspDiagnostics(ctx context.Context, path string) (string, error) {
 		return "", err
 	}
 	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
+	out, err := procgroup.CombinedOutput(cmd)
 	result := strings.TrimSpace(string(out))
 	if err != nil && result == "" {
 		result = err.Error()

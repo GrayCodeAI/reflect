@@ -17,6 +17,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/env"
 	homepkg "github.com/GrayCodeAI/reflect/internal/home"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/sandbox"
 )
 
@@ -460,9 +461,6 @@ func (b BashTool) Execute(ctx context.Context, input json.RawMessage) (string, e
 	// obvious dumps, but any process the agent runs can otherwise read
 	// ANTHROPIC_API_KEY etc. from the inherited environment.
 	cmd.Env = env.SubprocessEnv()
-	// Put the child in its own process group so we can kill the whole tree
-	// (including grandchildren spawned by the shell) via kill(-pgid).
-	setCmdProcessGroup(cmd)
 	if tc := GetToolContext(ctx); tc != nil && tc.WorkingDir != "" {
 		cmd.Dir = tc.WorkingDir
 	}
@@ -478,7 +476,7 @@ func (b BashTool) Execute(ctx context.Context, input json.RawMessage) (string, e
 	lw.maxBytes = MaxOutputBytes + 1
 	cmd.Stdout = &lw
 	cmd.Stderr = &lw
-	err = cmd.Run()
+	err = procgroup.Run(cmd)
 	result := lw.String()
 
 	// Apply safety output truncation (50KB) — the limitedWriter may have

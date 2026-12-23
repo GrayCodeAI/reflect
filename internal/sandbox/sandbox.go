@@ -20,6 +20,8 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 )
 
 // ErrSandboxUnavailable is the sentinel for "the requested sandbox cannot be
@@ -195,21 +197,21 @@ func Run(ctx context.Context, cfg Config, workdir, command string) (string, erro
 		if err != nil {
 			return "", err
 		}
-		out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput() // #nosec G204 -- args are controlled (image + bind mount + sh -c)
+		out, err := procgroup.CombinedOutput(exec.CommandContext(ctx, "docker", args...)) // #nosec G204 -- args are controlled (image + bind mount + sh -c)
 		return string(out), err
 	case ModeMicrosandbox:
 		args, err := microsandboxArgs(resolved, command)
 		if err != nil {
 			return "", err
 		}
-		out, err := exec.CommandContext(ctx, "msb", args...).CombinedOutput() // #nosec G204 -- args are controlled
+		out, err := procgroup.CombinedOutput(exec.CommandContext(ctx, "msb", args...)) // #nosec G204 -- args are controlled
 		return string(out), err
 	case ModeBwrap:
 		args, err := bwrapArgs(resolved, workdir, command)
 		if err != nil {
 			return "", err
 		}
-		out, err := exec.CommandContext(ctx, "bwrap", args...).CombinedOutput() // #nosec G204
+		out, err := procgroup.CombinedOutput(exec.CommandContext(ctx, "bwrap", args...)) // #nosec G204
 		return string(out), err
 	case ModeSeatbelt:
 		profile, err := seatbeltProfile(resolved, workdir)
@@ -219,7 +221,7 @@ func Run(ctx context.Context, cfg Config, workdir, command string) (string, erro
 		args := []string{"-p", profile, "sh", "-c", command}
 		cmd := exec.CommandContext(ctx, "sandbox-exec", args...) // #nosec G204 -- fixed system utility
 		cmd.Dir = workdir
-		out, err := cmd.CombinedOutput()
+		out, err := procgroup.CombinedOutput(cmd)
 		return string(out), err
 	}
 	return "", unavailable("unknown sandbox mode %q", resolved.Mode)

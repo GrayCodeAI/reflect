@@ -12,6 +12,7 @@ import (
 
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/textutil"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
@@ -465,7 +466,7 @@ func getChangedFiles(ctx context.Context, dir, baseBranch string) []string {
 func runTests(ctx context.Context, dir string) bool {
 	cmd := exec.CommandContext(ctx, "go", "test", "./...", "-timeout", "60s")
 	cmd.Dir = dir
-	return cmd.Run() == nil
+	return procgroup.Run(cmd) == nil
 }
 
 func truncate(s string, max int) string {

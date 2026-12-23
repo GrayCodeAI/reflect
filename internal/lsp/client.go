@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 )
 
 // DiagnosticSeverity represents LSP diagnostic severity levels.
@@ -160,7 +162,6 @@ func NewLSPClient(ctx context.Context, lang string, cfg ServerConfig) (*LSPClien
 	args := cfg.Args
 	cmd := exec.CommandContext(ctx, cfg.Command, args...) // #nosec G204 -- cfg comes from trusted LSP server config (built-in defaults or user/project lsp.json), not external input
 	cmd.Env = ScrubEnvironment(nil, cfg.Env)
-	prepareCmdSysProcAttr(cmd)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -170,7 +171,7 @@ func NewLSPClient(ctx context.Context, lang string, cfg ServerConfig) (*LSPClien
 	if err != nil {
 		return nil, fmt.Errorf("lsp: stdout pipe: %w", err)
 	}
-	if startErr := cmd.Start(); startErr != nil {
+	if startErr := procgroup.Start(cmd); startErr != nil {
 		return nil, fmt.Errorf("lsp: start %s: %w", cfg.Command, startErr)
 	}
 

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/harness/services"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 )
 
 const (
@@ -122,8 +123,7 @@ func run(parent context.Context, executable string, args []string, req request, 
 	cmd.Stdin = bytes.NewReader(data)
 	out, diagnostic := cappedOutput{limit: maxOutput}, cappedOutput{limit: maxDiagnostic}
 	cmd.Stdout, cmd.Stderr = &out, &diagnostic
-	cmd.WaitDelay = time.Second
-	if err := cmd.Start(); err != nil {
+	if err := procgroup.Start(cmd); err != nil {
 		return nil, false, fmt.Errorf("service %s: %w", req.Phase, err)
 	}
 	err = cmd.Wait()

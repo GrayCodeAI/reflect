@@ -18,6 +18,7 @@ import (
 
 	reflectmod "github.com/GrayCodeAI/reflect"
 	reflectenv "github.com/GrayCodeAI/reflect/internal/env"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 )
 
 // clientVersion is the reflect version reported in MCP `initialize` clientInfo.
@@ -150,7 +151,6 @@ func ConnectWithOptions(ctx context.Context, name, command string, opts ConnectO
 	// context as soon as tools are loaded; Close owns the child after that.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), command, args...) // #nosec G204 -- configured MCP executable; Close owns its lifetime after the handshake
 	cmd.Env = reflectenv.ExtensionEnvMap(opts.Env)
-	setCmdProcessGroup(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("mcp: stdin pipe: %w", err)
@@ -159,7 +159,7 @@ func ConnectWithOptions(ctx context.Context, name, command string, opts ConnectO
 	if err != nil {
 		return nil, fmt.Errorf("mcp: stdout pipe: %w", err)
 	}
-	if startErr := cmd.Start(); startErr != nil {
+	if startErr := procgroup.Start(cmd); startErr != nil {
 		return nil, fmt.Errorf("mcp: start %s: %w", command, startErr)
 	}
 
@@ -257,7 +257,7 @@ func (s *Server) readLoop() {
 	s.deadOnce.Do(func() {
 		s.dead.Store(true)
 		if s.cmd != nil && s.cmd.Process != nil {
-			killProcessGroup(s.cmd.Process)
+			_ = procgroup.Kill(s.cmd.Process)
 			_ = s.cmd.Process.Kill()
 		}
 	})
@@ -433,18 +433,18 @@ func (s *Server) Close() error {
 		done := make(chan error, 1)
 		go func() { done <- s.cmd.Wait() }()
 		s.closeErr = s.waitOrStop(done)
-		killProcessGroup(s.cmd.Process) // what a launcher left behind
+		_ = procgroup.Kill(s.cmd.Process) // what a launcher left behind
 	})
 	return s.closeErr
 }
 
 func (s *Server) waitOrStop(done <-chan error) error {
-	for _, stop := range []func(*os.Process){terminateProcessGroup, killProcessGroup} {
+	for _, stop := range []func(*os.Process) error{procgroup.Terminate, procgroup.Kill} {
 		select {
 		case err := <-done:
 			return err
 		case <-time.After(closeGrace):
-			stop(s.cmd.Process)
+			_ = stop(s.cmd.Process)
 		}
 	}
 	_ = s.cmd.Process.Kill()

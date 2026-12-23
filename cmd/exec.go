@@ -56,6 +56,16 @@ var (
 type ExitCodeError struct {
 	Code int
 	Err  error
+
+	signal os.Signal // what ended the command, if a signal did
+}
+
+// Exit ends Reflect the way the command ended.
+func (e *ExitCodeError) Exit() {
+	if e.signal != nil {
+		endBy(e.signal)
+	}
+	os.Exit(e.Code)
 }
 
 func (e *ExitCodeError) Error() string {
@@ -241,10 +251,8 @@ func runExec(command *cobra.Command, args []string) error {
 		defer func() { _ = os.Chdir(cwd) }()
 	}
 
-	ctx := command.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx, endInterruptible := interruptible(command.Context())
+	defer endInterruptible()
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
@@ -482,6 +490,10 @@ func runExec(command *cobra.Command, args []string) error {
 	if execErr != "" {
 		exitCode = 1
 	}
+	signalled := interruptedBy(ctx)
+	if signalled != nil {
+		execErr, exitCode = signalled.Error(), signalled.Code
+	}
 	sessionID := record.ID
 
 	if ndEmitter != nil {
@@ -546,6 +558,12 @@ func runExec(command *cobra.Command, args []string) error {
 			}
 			fmt.Fprintf(os.Stderr, "%s\n", auditTint(summary, textMuted))
 		}
+		if signalled != nil {
+			if !execEphemeral {
+				_, _ = fmt.Fprintf(os.Stderr, "The session is saved. Go on with: reflect exec --resume %s \"...\"\n", sessionID)
+			}
+			return signalled
+		}
 		if exitCode != 0 {
 			return fmt.Errorf("exec failed: %s", execErr)
 		}
@@ -582,6 +600,9 @@ func runExec(command *cobra.Command, args []string) error {
 		}
 	}
 
+	if signalled != nil {
+		return signalled
+	}
 	if exitCode != 0 {
 		return &ExitCodeError{Code: exitCode, Err: fmt.Errorf("exec failed: %s", execErr)}
 	}

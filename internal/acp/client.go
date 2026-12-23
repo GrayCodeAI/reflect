@@ -14,6 +14,7 @@ import (
 	"time"
 
 	reflectenv "github.com/GrayCodeAI/reflect/internal/env"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 )
 
 // ErrClientClosed is returned when an operation is attempted on a closed ACP client.
@@ -125,7 +126,6 @@ func Start(ctx context.Context, command string, args []string, opts ...ClientOpt
 	}
 
 	cmd := exec.CommandContext(context.Background(), command, args...) // #nosec G204 -- host-configured ACP executable and argv; process lifetime is managed by Client.Close
-	setCmdProcessGroup(cmd)
 	// The ACP peer is a host-launched subprocess: allowlisted parent env
 	// inheritance (provider keys and parent REFLECT_* control vars never
 	// leak), plus the host's explicit WithEnv entries after hijack
@@ -144,7 +144,7 @@ func Start(ctx context.Context, command string, args []string, opts ...ClientOpt
 		return nil, fmt.Errorf("acp: stdout pipe: %w", err)
 	}
 
-	if err := cmd.Start(); err != nil {
+	if err := procgroup.Start(cmd); err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
 		return nil, fmt.Errorf("acp: start command: %w", err)
@@ -722,7 +722,7 @@ func (c *Client) Close() error {
 			select {
 			case <-reaped:
 			case <-time.After(time.Second):
-				_ = killProcessGroup(c.cmd.Process)
+				_ = procgroup.Kill(c.cmd.Process)
 				<-reaped
 			}
 		}

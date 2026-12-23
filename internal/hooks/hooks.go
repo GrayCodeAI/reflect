@@ -3,7 +3,6 @@ package hooks
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -19,6 +18,7 @@ import (
 
 	reflectenv "github.com/GrayCodeAI/reflect/internal/env"
 	"github.com/GrayCodeAI/reflect/internal/extensionconsent"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/trust"
 )
 
@@ -466,11 +466,7 @@ func runCommand(ctx context.Context, dir, name string, args []string) error {
 	// A program that the hook leaves running may hold on to it.
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
-	cmd.WaitDelay = time.Second
-	err := cmd.Run()
-	if errors.Is(err, exec.ErrWaitDelay) {
-		err = nil
-	}
+	err := procgroup.Run(cmd)
 	text := strings.TrimSpace(output.String())
 	slog.Debug("hook ran", "command", name, "output", text, "error", err)
 	if err != nil && text != "" {

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/trust"
 )
@@ -528,7 +529,7 @@ func runBridgeCommand(ctx context.Context, hook BridgeCommandHook, eventName str
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf
 
-	err := cmd.Run()
+	err := procgroup.Run(cmd)
 	exitCode := 0
 	hasCode := true
 	if err != nil {

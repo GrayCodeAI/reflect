@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 )
 
 // ProjectVerifyTool runs bounded, project-aware verification commands without
@@ -285,7 +287,7 @@ func runVerificationCommand(parent context.Context, root string, spec verificati
 	var output boundedCommandOutput
 	cmd.Stdout = &output
 	cmd.Stderr = &output
-	err := cmd.Run()
+	err := procgroup.Run(cmd)
 	text := strings.TrimSpace(output.String())
 	if output.Truncated() {
 		text += "\n[output truncated]"

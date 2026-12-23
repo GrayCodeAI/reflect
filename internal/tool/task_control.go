@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/env"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/taskruntime"
 )
 
@@ -288,7 +289,6 @@ func (MonitorTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 
 	cmd := exec.CommandContext(mctx, "bash", "-c", p.Command) // #nosec G204 -- agent-supplied monitor command, same trust model as Bash
 	cmd.Env = env.SubprocessEnv()
-	setCmdProcessGroup(cmd)
 	if tc := GetToolContext(ctx); tc != nil && tc.WorkingDir != "" {
 		cmd.Dir = tc.WorkingDir
 	}
@@ -298,7 +298,7 @@ func (MonitorTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 		return "", err
 	}
 	cmd.Stderr = cmd.Stdout
-	if err := cmd.Start(); err != nil {
+	if err := procgroup.Start(cmd); err != nil {
 		cancel()
 		taskruntime.Default.FinishExternal(id, taskruntime.StatusFailed, "", err.Error())
 		return "", err
@@ -360,20 +360,4 @@ func truncateLabel(s string, n int) string {
 		return string(runes[:n]) + "..."
 	}
 	return s
-}
-
-// StopBackgroundCommands ends the background tasks, monitors and jobs that
-// still run. They have process groups of their own, so they would go on after
-// Reflect has ended.
-func StopBackgroundCommands() {
-	var ids []string
-	for _, task := range taskruntime.Default.List() {
-		if task.Kind != taskruntime.KindAgent && taskruntime.Default.Kill(task.ID) == nil {
-			ids = append(ids, task.ID)
-		}
-	}
-	if len(ids) > 0 {
-		taskruntime.Default.WaitIDs(ids, 3*time.Second)
-	}
-	_ = jobsRegistry.Close()
 }

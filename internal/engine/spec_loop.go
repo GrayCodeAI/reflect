@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/spec"
 	"github.com/GrayCodeAI/reflect/internal/testrunner"
 	"github.com/GrayCodeAI/reflect/internal/tool"
@@ -472,7 +473,7 @@ func runSpecSliceVerify(ctx context.Context, cfg SpecLoopConfig, task spec.Task,
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
-		runErr := cmd.Run()
+		runErr := procgroup.Run(cmd)
 		summary := testrunner.ParseSummary(check, stdout.String(), stderr.String())
 		if runErr != nil {
 			combined := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
@@ -500,7 +501,7 @@ func runVerifyShellCommand(ctx context.Context, repoDir, command string) (bool, 
 	var combined bytes.Buffer
 	cmd.Stdout = &combined
 	cmd.Stderr = &combined
-	err := cmd.Run()
+	err := procgroup.Run(cmd)
 	out := strings.TrimSpace(combined.String())
 	if err != nil {
 		msg := fmt.Sprintf("verify command `%s` failed: %v", command, err)

@@ -28,6 +28,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/testrunner"
 )
 
@@ -179,7 +180,7 @@ func DefaultExec(ctx context.Context, dir string, argv []string) (string, int, e
 	var buf boundedBuffer
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
-	err := cmd.Run()
+	err := procgroup.Run(cmd)
 	if err == nil {
 		return buf.String(), 0, nil
 	}

@@ -3,10 +3,7 @@ package cmd
 import (
 	"context"
 	"io"
-	"os"
-	"os/signal"
 	"path/filepath"
-	"syscall"
 
 	"github.com/GrayCodeAI/reflect/internal/acp"
 	"github.com/GrayCodeAI/reflect/internal/attachment"
@@ -48,7 +45,7 @@ func runACP(cmd *cobra.Command, _ []string) error {
 		return newSession(cwd, systemPrompt, "")
 	}
 
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptible(cmd.Context())
 	defer stop()
 
 	// Serve installs the extension-consent prompter for its lifetime, so a

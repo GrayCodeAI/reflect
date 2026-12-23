@@ -10,11 +10,9 @@ import (
 	"log/slog"
 	"math/rand"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
@@ -782,26 +780,16 @@ func runChat() error {
 	// Must be set BEFORE tea.NewProgram so no initialization logs leak through.
 	log.SetOutput(io.Discard)
 
-	p := tea.NewProgram(m)
+	// A signal, also the one of a terminal that closes, quits like the user
+	// does, so the session is saved.
+	told, endInterruptible := interruptible(context.Background())
+	defer endInterruptible()
+	defer context.AfterFunc(told, func() { ref.Send(tea.QuitMsg{}) })()
+	p := tea.NewProgram(m, tea.WithoutSignalHandler())
 
 	// Enable terminal tab progress bar (OSC 9;4) for long-running operations.
 	EnableTabProgress()
 	ref.Set(p)
-
-	// Forward SIGHUP (terminal close, ssh drop, window manager exit) into the
-	// TUI as a tea.QuitMsg so the session is saved and cleaned up instead of
-	// dying silently mid-run. Bubble Tea only handles SIGINT and SIGTERM.
-	// The forwarder deregisters itself after the first SIGHUP so repeated
-	// runChat() invocations do not leak signal handlers or goroutines.
-	{
-		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, syscall.SIGHUP)
-		go func() {
-			<-sigCh
-			signal.Stop(sigCh)
-			ref.Send(tea.QuitMsg{})
-		}()
-	}
 
 	go func() {
 		if extra := strings.TrimSpace(buildDeferredWorkspacePromptContext()); extra != "" {

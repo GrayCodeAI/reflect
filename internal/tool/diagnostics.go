@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 )
 
 // DiagnosticsTool runs lint/type/compile diagnostics for a file or project.
@@ -95,7 +97,7 @@ func runGoDiagnostics(ctx context.Context, path, scope string) (string, error) {
 		cmd = exec.CommandContext(ctx, "go", "vet", goDiagnosticsTarget(path, dir)) // #nosec G204 -- target is "." or a base file name, never a shell string
 		cmd.Dir = dir
 	}
-	output, err := cmd.CombinedOutput()
+	output, err := procgroup.CombinedOutput(cmd)
 	result := strings.TrimSpace(string(output))
 
 	// Also try go build for compile errors
@@ -110,7 +112,7 @@ func runGoDiagnostics(ctx context.Context, path, scope string) (string, error) {
 		buildCmd = exec.CommandContext(ctx, "go", "build", "-o", os.DevNull, goDiagnosticsTarget(path, dir)) // #nosec G204 -- target is "." or a base file name
 		buildCmd.Dir = dir
 	}
-	buildOutput, buildErr := buildCmd.CombinedOutput()
+	buildOutput, buildErr := procgroup.CombinedOutput(buildCmd)
 	buildResult := strings.TrimSpace(string(buildOutput))
 
 	var parts []string
@@ -132,7 +134,7 @@ func runGoDiagnostics(ctx context.Context, path, scope string) (string, error) {
 
 func runPythonDiagnostics(ctx context.Context, path string) (string, error) {
 	cmd := exec.CommandContext(ctx, "python3", "-m", "py_compile", path) // #nosec G204 -- fixed interpreter and separate path argument
-	output, err := cmd.CombinedOutput()
+	output, err := procgroup.CombinedOutput(cmd)
 	result := strings.TrimSpace(string(output))
 	if err != nil && result == "" {
 		result = err.Error()
@@ -146,13 +148,13 @@ func runPythonDiagnostics(ctx context.Context, path string) (string, error) {
 func runJSTSDiagnostics(ctx context.Context, path, ext string) (string, error) {
 	// Try eslint first
 	cmd := exec.CommandContext(ctx, "npx", "eslint", path, "--format", "compact") // #nosec G204 -- fixed executable and separate path argument
-	output, _ := cmd.CombinedOutput()
+	output, _ := procgroup.CombinedOutput(cmd)
 	result := strings.TrimSpace(string(output))
 
 	// For TypeScript, also try tsc
 	if ext == ".ts" || ext == ".tsx" {
 		tscCmd := exec.CommandContext(ctx, "npx", "tsc", "--noEmit", path) // #nosec G204 -- fixed executable and separate path argument
-		tscOutput, _ := tscCmd.CombinedOutput()
+		tscOutput, _ := procgroup.CombinedOutput(tscCmd)
 		tscResult := strings.TrimSpace(string(tscOutput))
 		if tscResult != "" {
 			if result != "" {

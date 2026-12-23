@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/fsutil"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
@@ -168,7 +169,7 @@ func (tl *TestLoop) RunTests(ctx context.Context, projectDir string) (*TestResul
 	cmd.Stderr = &stderr
 
 	start := time.Now()
-	err := cmd.Run()
+	err := procgroup.Run(cmd)
 	duration := time.Since(start)
 
 	combined := stdout.String() + stderr.String()

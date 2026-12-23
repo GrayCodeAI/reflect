@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 )
 
 // NilAwayTool provides nil panic detection using Uber's NilAway static analyzer.
@@ -67,7 +69,7 @@ func runNilAway(ctx context.Context, path string, showFix bool) (string, error) 
 	cmd := exec.CommandContext(ctx, "nilaway", args...)
 	cmd.Dir = path
 
-	out, err := cmd.CombinedOutput()
+	out, err := procgroup.CombinedOutput(cmd)
 	result := strings.TrimSpace(string(out))
 
 	if err != nil {
@@ -177,7 +179,7 @@ func runRevive(ctx context.Context, path, config string) (string, error) {
 	cmd := exec.CommandContext(ctx, "revive", args...)
 	cmd.Dir = path
 
-	out, err := cmd.CombinedOutput()
+	out, err := procgroup.CombinedOutput(cmd)
 	result := strings.TrimSpace(string(out))
 
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/env"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/taskruntime"
 )
 
@@ -84,11 +85,6 @@ func startBackgroundBash(ctx context.Context, command string, execName string, e
 	if tc := GetToolContext(ctx); tc != nil {
 		cmd.Dir = tc.WorkingDir
 	}
-	// Put the child in its own process group so we can kill the whole tree
-	// (including grandchildren spawned by the shell) via kill(-pgid). Without
-	// this, e.g. `bash -c 'sleep 60 &'` leaves an orphan when the parent is
-	// killed.
-	setCmdProcessGroup(cmd)
 
 	task := &backgroundTask{id: id, command: command, cmd: cmd, started: time.Now(), done: make(chan struct{})}
 	// Not StdoutPipe: Wait would close it with the last lines still unread.
@@ -101,7 +97,7 @@ func startBackgroundBash(ctx context.Context, command string, execName string, e
 	shellCtx, shellCancel := context.WithCancel(bgCtx)
 	taskruntime.Default.RegisterExternal(id, taskruntime.KindShell, command, shellCancel)
 
-	if err := cmd.Start(); err != nil {
+	if err := procgroup.Start(cmd); err != nil {
 		shellCancel()
 		removeBackgroundTask(id)
 		taskruntime.Default.FinishExternal(id, taskruntime.StatusFailed, "", err.Error())
@@ -213,9 +209,7 @@ func (t *backgroundTask) stop() error {
 	if t.cmd.Process == nil {
 		return nil
 	}
-	// Kill the whole process group (grandchildren spawned by the shell too),
-	// since the child was started with Setpgid: true.
-	return killProcessGroup(t.cmd.Process)
+	return procgroup.Kill(t.cmd.Process)
 }
 
 type TaskOutputTool struct{}

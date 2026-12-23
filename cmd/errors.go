@@ -12,8 +12,8 @@ import (
 	"time"
 
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/storage"
-	"github.com/GrayCodeAI/reflect/internal/tool"
 )
 
 // friendlyError translates a raw error into a user-friendly message with an
@@ -24,79 +24,78 @@ func friendlyError(err error) string {
 	return friendlyErrorMessage(err)
 }
 
-// ─── panicRecovery ────────────────────────────────────────────────────────────
+// ─── panic recovery ───────────────────────────────────────────────────────────
 // Catches panics, saves the current session state, logs the stack trace to
 // Reflect's user state crash log, and exits with a user-friendly message.
 
-// panicSaveFn is set by runChat to a closure that persists the active session.
-// panicRecovery invokes it on an unexpected panic so a crash saves as much work
-// as possible. It is nil outside the chat/TUI path (print mode persists via its
-// own defer).
+// panicSaveFn is set by runChat to save the active session if Reflect crashes.
+// Print mode saves its session itself.
 var panicSaveFn func()
 
-// RunWithPanicRecovery executes fn with the process-level panic recovery
-// installed. An unexpected panic in the main execution path is caught, the
-// panicSaveFn (when set by runChat) is invoked to persist session state, the
-// stack is written to the crash log, and the process exits with a user-friendly
-// message instead of a raw stack trace. Outside the TUI, sessions are persisted
-// incrementally, so no saveFn loses at most the in-flight message.
-func RunWithPanicRecovery(fn func() error) (err error) {
-	defer panicRecovery(panicSaveFn)
-	err = fn()
-	tool.StopBackgroundCommands()
-	return err
+// RunWithPanicRecovery runs the command line. After a panic it saves the
+// session of the chat, writes the stack to the crash log and exits with a
+// readable message. Programs that Reflect started end with it, also when a
+// signal ends it.
+func RunWithPanicRecovery(fn func() error) error {
+	defer procgroup.KillAll()
+	defer endOnSignals()()
+	defer func() {
+		if r := recover(); r != nil {
+			reportPanic(r)
+			procgroup.KillAll()
+			os.Exit(1)
+		}
+	}()
+	return fn()
 }
 
-func panicRecovery(saveFn func()) {
-	if r := recover(); r != nil {
-		stack := string(debug.Stack())
+func reportPanic(r any) {
+	stack := string(debug.Stack())
 
-		// Generate a short, unique error ID for support reference.
-		// Format: reflect-YYMMDD-<6 hex chars from stack hash>
-		errorID := generateErrorID(stack)
+	// Generate a short, unique error ID for support reference.
+	// Format: reflect-YYMMDD-<6 hex chars from stack hash>
+	errorID := generateErrorID(stack)
 
-		// Attempt to save session
-		if saveFn != nil {
-			func() {
-				defer func() { _ = recover() }() // don't let save panic again
-				saveFn()
-			}()
-		}
-
-		// Log to crash file
-		crashDir := storage.StateDir()
-		if crashDir != "" {
-			_ = os.MkdirAll(crashDir, 0o750)
-			crashLog := filepath.Join(crashDir, "crash.log")
-
-			entry := fmt.Sprintf(
-				"─── CRASH %s [%s] ───\npanic: %v\n\n%s\n\n",
-				time.Now().Format(time.RFC3339),
-				errorID,
-				r,
-				stack,
-			)
-
-			f, err := os.OpenFile(crashLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) // #nosec G304 -- crashLog is an internal, statically-derived log path
-			if err == nil {
-				_, _ = f.WriteString(entry)
-				_ = f.Close()
-			}
-		}
-
-		// Print user-friendly message
-		_, _ = fmt.Fprintf(os.Stderr, "\nreflect encountered an unexpected error and needs to exit.\n")
-		if saveFn != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "Your session has been saved.\n")
-		} else {
-			_, _ = fmt.Fprintf(os.Stderr, "Session messages are persisted incrementally; the in-flight message may be lost.\n")
-		}
-		_, _ = fmt.Fprintf(os.Stderr, "Details logged to %s\n", filepath.Join(storage.StateDir(), "crash.log"))
-		_, _ = fmt.Fprintf(os.Stderr, "Please report this at: https://github.com/GrayCodeAI/reflect/issues\n")
-		_, _ = fmt.Fprintf(os.Stderr, "Include this error ID: %s\n\n", errorID)
-		_, _ = fmt.Fprintf(os.Stderr, "panic: %v\n", r)
-		os.Exit(1) // os.Exit intentional: panic recovery, defer already unwound
+	// Attempt to save session
+	if panicSaveFn != nil {
+		func() {
+			defer func() { _ = recover() }() // don't let save panic again
+			panicSaveFn()
+		}()
 	}
+
+	// Log to crash file
+	crashDir := storage.StateDir()
+	if crashDir != "" {
+		_ = os.MkdirAll(crashDir, 0o750)
+		crashLog := filepath.Join(crashDir, "crash.log")
+
+		entry := fmt.Sprintf(
+			"─── CRASH %s [%s] ───\npanic: %v\n\n%s\n\n",
+			time.Now().Format(time.RFC3339),
+			errorID,
+			r,
+			stack,
+		)
+
+		f, err := os.OpenFile(crashLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) // #nosec G304 -- crashLog is an internal, statically-derived log path
+		if err == nil {
+			_, _ = f.WriteString(entry)
+			_ = f.Close()
+		}
+	}
+
+	// Print user-friendly message
+	_, _ = fmt.Fprintf(os.Stderr, "\nreflect encountered an unexpected error and needs to exit.\n")
+	if panicSaveFn != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "Your session has been saved.\n")
+	} else {
+		_, _ = fmt.Fprintf(os.Stderr, "Session messages are persisted incrementally; the in-flight message may be lost.\n")
+	}
+	_, _ = fmt.Fprintf(os.Stderr, "Details logged to %s\n", filepath.Join(storage.StateDir(), "crash.log"))
+	_, _ = fmt.Fprintf(os.Stderr, "Please report this at: https://github.com/GrayCodeAI/reflect/issues\n")
+	_, _ = fmt.Fprintf(os.Stderr, "Include this error ID: %s\n\n", errorID)
+	_, _ = fmt.Fprintf(os.Stderr, "panic: %v\n", r)
 }
 
 // generateErrorID creates a short, unique error ID from the stack trace.

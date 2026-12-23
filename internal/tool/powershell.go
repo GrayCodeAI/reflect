@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/env"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
@@ -113,7 +114,6 @@ func (PowerShellTool) Execute(ctx context.Context, input json.RawMessage) (strin
 	// As in Bash: no provider keys, stop the whole process tree, and start in
 	// the session's workspace.
 	cmd.Env = env.SubprocessEnv()
-	setCmdProcessGroup(cmd)
 	if tc := GetToolContext(ctx); tc != nil {
 		cmd.Dir = tc.WorkingDir
 	}
@@ -121,7 +121,7 @@ func (PowerShellTool) Execute(ctx context.Context, input json.RawMessage) (strin
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	err = cmd.Run()
+	err = procgroup.Run(cmd)
 	result := stdout.String()
 	if stderr.Len() > 0 {
 		if result != "" {

@@ -1,8 +1,12 @@
 package lsp
 
 import (
+	"errors"
+	"os"
 	"os/exec"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 )
 
 // KillProcessTree terminates the command process and all its descendants.
@@ -10,7 +14,10 @@ func KillProcessTree(cmd *exec.Cmd) error {
 	if cmd == nil || cmd.Process == nil {
 		return nil
 	}
-	err := killProcessTreePlatform(cmd)
+	err := procgroup.Kill(cmd.Process)
+	if errors.Is(err, os.ErrProcessDone) {
+		err = nil
+	}
 	go func() {
 		_ = cmd.Wait()
 	}()

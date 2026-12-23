@@ -36,9 +36,9 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/env"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/trust"
@@ -270,9 +270,8 @@ func runScript(ctx context.Context, dir, script string, args []string) (string, 
 	c.Env = env.ExtensionEnv()
 	// A program the script leaves running keeps the output pipe open. Do not
 	// wait for it: the script itself is done.
-	c.WaitDelay = time.Second
-	out, err := c.CombinedOutput()
-	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+	out, err := procgroup.CombinedOutput(c)
+	if err != nil {
 		return string(out), fmt.Errorf("extension script %s failed: %w: %s", script, err, string(out))
 	}
 	return string(out), nil
@@ -366,9 +365,8 @@ func (t ScriptTool) Execute(ctx context.Context, input json.RawMessage) (string,
 	c := exec.CommandContext(ctx, "sh", filepath.Join(t.dir, t.def.Script)) // #nosec G204 -- script path from trusted local manifest
 	c.Env = env.ExtensionEnv()
 	c.Stdin = strings.NewReader(string(input))
-	c.WaitDelay = time.Second // as in runScript
-	out, err := c.CombinedOutput()
-	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+	out, err := procgroup.CombinedOutput(c)
+	if err != nil {
 		return "", fmt.Errorf("extension tool %s failed: %w: %s", t.def.Name, err, string(out))
 	}
 	return strings.TrimSpace(string(out)), nil

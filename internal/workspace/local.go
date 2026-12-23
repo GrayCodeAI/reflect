@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 
 	"github.com/GrayCodeAI/reflect/internal/env"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 )
 
 const (
@@ -268,7 +269,6 @@ func shellCommand(ctx context.Context, dir, command string, opts ExecOptions, st
 	if stdin != nil {
 		cmd.Stdin = stdin
 	}
-	setCmdProcessGroup(cmd)
 	outBuf := &cappedBuffer{}
 	errBuf := &cappedBuffer{}
 	cmd.Stdout = outBuf
@@ -310,7 +310,7 @@ func (w *LocalWorkspace) Exec(ctx context.Context, command string, opts ExecOpti
 		defer cancel()
 	}
 	cmd, outBuf, errBuf, _ := shellCommand(runCtx, dir, command, opts, opts.Stdin)
-	runErr := cmd.Run()
+	runErr := procgroup.Run(cmd)
 	res := ExecResult{
 		ExitCode:  exitCodeOf(runErr),
 		Stdout:    outBuf.String(),
@@ -368,7 +368,7 @@ func (w *LocalWorkspace) Start(ctx context.Context, name, command string, opts E
 	w.mu.Lock()
 	w.procs[id] = p
 	w.mu.Unlock()
-	if err := cmd.Start(); err != nil {
+	if err := procgroup.Start(cmd); err != nil {
 		w.mu.Lock()
 		delete(w.procs, id)
 		w.mu.Unlock()
@@ -438,7 +438,7 @@ func (w *LocalWorkspace) Stop(_ context.Context, id string) error {
 	if p.cmd.Process == nil {
 		return nil
 	}
-	return killProcessGroup(p.cmd.Process)
+	return procgroup.Kill(p.cmd.Process)
 }
 
 // Close stops every still-running process.

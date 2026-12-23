@@ -103,7 +103,7 @@ var aiDispatchFn = runAIDirectivePrint
 // restriction (write/exec tools denied, read-only Bash), not just the
 // answer-only prompt text. AI! keeps the default (Act) behaviour.
 func runAIDirectivePrint(d AIDirective) error {
-	return runPrintWithMode(formatDirectivePrompt(d), directiveWorkMode(d))
+	return runWatched(formatDirectivePrompt(d), directiveWorkMode(d))
 }
 
 // directiveWorkMode maps a directive to the work mode its print run
