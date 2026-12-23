@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 	"github.com/GrayCodeAI/reflect/internal/usage"
@@ -49,6 +50,7 @@ func runUsage(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	sum := usage.Summarize(records, sinceMS)
+	sum.SinceMS, sum.UntilMS = sinceMS, time.Now().UnixMilli()
 
 	if usageJSON {
 		raw, err := json.MarshalIndent(sum, "", "  ")
@@ -71,15 +73,28 @@ func runUsage(cmd *cobra.Command, _ []string) error {
 	for _, m := range sum.ByModel {
 		// Pad the cost to its column width first, then colorize, so the
 		// zero-width ANSI escapes don't break the fixed-width alignment.
-		cost := auditTint(fmt.Sprintf("%10.4f$", m.TotalCostUSD), costViolet)
+		cost := auditTint(fmt.Sprintf("%12s", costLabel(m.TotalCostUSD, m.Unpriced)), costViolet)
 		cmd.Println(fmt.Sprintf("%-28s %10d %10d %8d %s",
 			truncateModel(m.Model), m.InputTokens, m.OutputTokens, m.Generations, cost))
 	}
 	cmd.Println(auditTint("------------------------------------------------------------", textMuted))
 	cmd.Println(fmt.Sprintf("%-28s %10d %10s %8d %s",
 		auditTint("total", textPrimary), sum.TotalTokens, "", sum.Generations,
-		auditTint(fmt.Sprintf("%10.4f$", sum.TotalCostUSD), costViolet)))
+		auditTint(fmt.Sprintf("%12s", costLabel(sum.TotalCostUSD, sum.Unpriced)), costViolet)))
 	return nil
+}
+
+// costLabel is a cost for people. Part of it, or all, can be unknown because
+// no price is listed for a model.
+func costLabel(usd float64, unpriced bool) string {
+	switch {
+	case !unpriced:
+		return fmt.Sprintf("$%.4f", usd)
+	case usd > 0:
+		return fmt.Sprintf("$%.4f + unknown", usd)
+	default:
+		return "unknown"
+	}
 }
 
 func truncateModel(m string) string {

@@ -193,3 +193,25 @@ func TestCost_AddMultiple(t *testing.T) {
 		t.Errorf("CompletionTokens = %d, want 150", c.CompletionTokens)
 	}
 }
+
+func TestCost_SummaryHidesAGuess(t *testing.T) {
+	c := &Cost{}
+	RegisterLivePricing("priced-model", 1, 1)
+	if usd, known := c.AddRequest("priced-model", 1_000_000, 0, 0, 0); usd != 1 || !known {
+		t.Errorf("known price: $%v, %v", usd, known)
+	}
+	if !strings.Contains(c.Summary(), "Cost: $1.0000 |") {
+		t.Errorf("summary with a known price: %q", c.Summary())
+	}
+	if usd, known := c.AddRequest("some-local-model", 1000, 0, 0, 0); usd <= 0 || known {
+		t.Errorf("unknown price: $%v, %v; limits need an estimate", usd, known)
+	}
+	if !strings.Contains(c.Summary(), "Cost: unknown") {
+		t.Errorf("summary after a model without a price: %q", c.Summary())
+	}
+	resumed := &Cost{Model: c.Model}
+	resumed.Restore(c.Snapshot())
+	if resumed.Snapshot() != c.Snapshot() {
+		t.Errorf("resumed: %+v, want %+v", resumed.Snapshot(), c.Snapshot())
+	}
+}

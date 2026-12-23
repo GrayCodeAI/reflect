@@ -31,13 +31,18 @@ reflect -p "Summarize this codebase"
 Single JSON object after completion:
 
 ```bash
-reflect -p "Summarize this codebase" --output-format json | jq -r '.response'
+reflect -p "Summarize this codebase" --output-format json | jq -r '.result'
 ```
 
 Output includes:
-- `response` — Response content
-- `exit_code` — 0 for success, non-zero for a failed run
+- `result` — The answer
+- `is_error`, `errors` — Whether the run failed, and why
 - `session_id` — Session ID for resuming
+- `total_cost_usd` — What the session has cost, or `null` if a model has no listed price
+
+`reflect exec --output-format json` has other names: `response`, `exit_code`,
+`error`, `stop_reason`, `session_id`, `model`, `tokens_in`, `tokens_out`,
+`cost_usd`, `turns_taken` and `duration`.
 
 ### stream-json
 
@@ -50,8 +55,8 @@ reflect -p "Summarize" --output-format stream-json | jq -r 'select(.type=="conte
 Event types:
 - `content` — Response chunk
 - `tool_use` / `tool_result` — Tool lifecycle events
-- `done` — Final event with metadata
-- `error` — Error occurred
+- `usage` — Tokens of a model request
+- `result` — Always the last event, with the same fields as `json`
 
 ---
 
@@ -152,14 +157,14 @@ signal ends Reflect at once.
 ```bash
 #!/bin/bash
 reflect -p "Review staged changes for bugs. Reply OK if fine." \
-  --output-format json | jq -r '.response' | grep -q "^OK" || exit 1
+  --output-format json | jq -r '.result' | grep -q "^OK" || exit 1
 ```
 
 ### Code Review
 
 ```bash
 reflect -p "Review the last commit for security issues" \
-  --output-format json | jq -r '.response' > review.md
+  --output-format json | jq -r '.result' > review.md
 ```
 
 ### Batch Processing

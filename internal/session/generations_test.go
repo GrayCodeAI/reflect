@@ -14,7 +14,7 @@ func TestGenerationReadAndExplicitMigration(t *testing.T) {
 	state := t.TempDir()
 	t.Setenv("REFLECT_STATE_DIR", state)
 	t.Setenv("REFLECT_SESSION_BACKEND", "jsonl")
-	source := &Session{ID: "legacy", Model: "old", WorkMode: "review", SpentUSD: 1.25, Messages: []Message{{Role: "user", Content: "original"}}}
+	source := &Session{ID: "legacy", Model: "old", WorkMode: "review", Spend: Spend{SpentUSD: 1.25}, Messages: []Message{{Role: "user", Content: "original"}}}
 	if err := SaveWithZstd(source); err != nil {
 		t.Fatal(err)
 	}

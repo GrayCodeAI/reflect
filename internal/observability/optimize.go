@@ -15,6 +15,7 @@ type CostEntry struct {
 	InputTokens  int           `json:"input_tokens"`
 	OutputTokens int           `json:"output_tokens"`
 	CostUSD      float64       `json:"cost_usd"`
+	Unpriced     bool          `json:"unpriced,omitempty"` // no price is listed for the model
 	Duration     time.Duration `json:"duration"`
 	Kept         bool          `json:"kept"` // was the output used/kept?
 	Timestamp    time.Time     `json:"timestamp"`
@@ -23,10 +24,11 @@ type CostEntry struct {
 // OptimizationReport contains spend analysis and recommendations.
 type OptimizationReport struct {
 	TotalSpend      float64                `json:"total_spend"`
-	WastedSpend     float64                `json:"wasted_spend"`     // spend on simple tasks with expensive models
-	AbandonedSpend  float64                `json:"abandoned_spend"`  // spend on outputs that were discarded
-	ProductiveSpend float64                `json:"productive_spend"` // spend on outputs that were kept
-	YieldRate       float64                `json:"yield_rate"`       // productive / total
+	UnpricedCalls   int                    `json:"unpriced_calls,omitempty"` // calls that TotalSpend lacks: no price is listed for the model
+	WastedSpend     float64                `json:"wasted_spend"`             // spend on simple tasks with expensive models
+	AbandonedSpend  float64                `json:"abandoned_spend"`          // spend on outputs that were discarded
+	ProductiveSpend float64                `json:"productive_spend"`         // spend on outputs that were kept
+	YieldRate       float64                `json:"yield_rate"`               // productive / total
 	Recommendations []Recommendation       `json:"recommendations"`
 	ByModel         map[string]*ModelSpend `json:"by_model"`
 	ByTaskType      map[string]*TaskSpend  `json:"by_task_type"`
@@ -140,6 +142,9 @@ func Analyze(entries []CostEntry) *OptimizationReport {
 
 	for _, e := range entries {
 		report.TotalSpend += e.CostUSD
+		if e.Unpriced {
+			report.UnpricedCalls++
+		}
 
 		if e.Kept {
 			report.ProductiveSpend += e.CostUSD
@@ -379,6 +384,9 @@ func FormatOptimizationReport(r *OptimizationReport) string {
 
 	b.WriteString("=== Cost Optimization Report ===\n\n")
 	b.WriteString(fmt.Sprintf("  Total spend:      $%.4f\n", r.TotalSpend))
+	if r.UnpricedCalls > 0 {
+		b.WriteString(fmt.Sprintf("  Not included:     %d calls to models without a listed price\n", r.UnpricedCalls))
+	}
 	b.WriteString(fmt.Sprintf("  Productive spend: $%.4f\n", r.ProductiveSpend))
 	b.WriteString(fmt.Sprintf("  Abandoned spend:  $%.4f\n", r.AbandonedSpend))
 	b.WriteString(fmt.Sprintf("  Wasted spend:     $%.4f\n", r.WastedSpend))

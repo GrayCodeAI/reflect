@@ -30,7 +30,7 @@ func TestSQLiteDurableSessionJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := &Session{
-		ID: "sqlite-one", WorkMode: "review", SpentUSD: 1.25, ParentSessionID: "parent", DelegationDepth: 2, Fence: "42", CWD: cwd, Model: "model",
+		ID: "sqlite-one", WorkMode: "review", Spend: Spend{SpentUSD: 1.25}, ParentSessionID: "parent", DelegationDepth: 2, Fence: "42", CWD: cwd, Model: "model",
 		Messages: []Message{{Role: "user", Content: "persisted message"}},
 		Events:   []eventlog.WireEvent{{Type: eventlog.UserMessage, Seq: 1, Data: data}},
 	}

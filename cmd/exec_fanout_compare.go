@@ -42,7 +42,7 @@ func fanoutCandidates(attempts []fanoutAttempt) []workspace.Candidate {
 	for _, a := range attempts {
 		out = append(out, workspace.Candidate{
 			Attempt: a.Attempt, Branch: a.Branch, Worktree: a.Worktree, OK: a.OK,
-			Error: a.Error, TokensIn: a.TokensIn, TokensOut: a.TokensOut,
+			Error: a.Error, TokensIn: a.TokensIn, TokensOut: a.TokensOut, CostUSD: a.CostUSD,
 			Turns: a.TurnsTaken, Duration: a.Duration, Model: a.Model, Setup: a.Setup,
 		})
 	}

@@ -48,6 +48,32 @@ type ToolCall = contracts.ToolCall
 // ToolResult is an alias to the shared ToolResult type for persistence.
 type ToolResult = contracts.ToolResult
 
+// Spend is what a session has used so far, together with its helpers. Sessions
+// from before a field existed have a zero there, which means unknown.
+type Spend struct {
+	SpentUSD float64 `json:"spent_usd,omitempty"`
+	// Unpriced means that a model without a known price was used. SpentUSD
+	// is an estimate then.
+	Unpriced         bool `json:"unpriced,omitempty"`
+	PromptTokens     int  `json:"prompt_tokens,omitempty"`
+	CompletionTokens int  `json:"completion_tokens,omitempty"`
+	CacheReadTokens  int  `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens int  `json:"cache_write_tokens,omitempty"`
+}
+
+// Max returns the larger value of each field: what a session has used never
+// becomes less.
+func (s Spend) Max(o Spend) Spend {
+	return Spend{
+		SpentUSD:         max(s.SpentUSD, o.SpentUSD),
+		Unpriced:         s.Unpriced || o.Unpriced,
+		PromptTokens:     max(s.PromptTokens, o.PromptTokens),
+		CompletionTokens: max(s.CompletionTokens, o.CompletionTokens),
+		CacheReadTokens:  max(s.CacheReadTokens, o.CacheReadTokens),
+		CacheWriteTokens: max(s.CacheWriteTokens, o.CacheWriteTokens),
+	}
+}
+
 // Session is a persisted conversation.
 type Session struct {
 	dbRevision          string
@@ -60,21 +86,13 @@ type Session struct {
 	Provider            string `json:"provider"`
 	// ModelChosen means the user chose Provider and Model for this session.
 	// Otherwise it follows the configured model when it is opened again.
-	ModelChosen bool    `json:"model_chosen,omitempty"`
-	Agent       string  `json:"agent,omitempty"`
-	WorkMode    string  `json:"work_mode,omitempty"`
-	SpentUSD    float64 `json:"spent_usd,omitempty"`
-	// Token splits persisted beside SpentUSD (additive, omitempty) so
-	// `reflect eval export --session` can emit ATIF prompt/completion/
-	// cache splits. Sessions written before these fields existed load
-	// with zeros, which export renders as unknown (null) splits.
-	PromptTokens     int                `json:"prompt_tokens,omitempty"`
-	CompletionTokens int                `json:"completion_tokens,omitempty"`
-	CacheReadTokens  int                `json:"cache_read_tokens,omitempty"`
-	CacheWriteTokens int                `json:"cache_write_tokens,omitempty"`
-	RemoteWorkspace  *WorkspaceIdentity `json:"remote_workspace,omitempty"`
-	CWD              string             `json:"cwd,omitempty"`
-	Name             string             `json:"name,omitempty"`
+	ModelChosen bool   `json:"model_chosen,omitempty"`
+	Agent       string `json:"agent,omitempty"`
+	WorkMode    string `json:"work_mode,omitempty"`
+	Spend
+	RemoteWorkspace *WorkspaceIdentity `json:"remote_workspace,omitempty"`
+	CWD             string             `json:"cwd,omitempty"`
+	Name            string             `json:"name,omitempty"`
 	// BranchSummary is a deterministic one-line summary recorded when this
 	// session was forked/cloned from a parent (G10). Additive and
 	// omitempty: sessions written before it existed load with it empty.
@@ -217,6 +235,9 @@ func writeJSONLSession(s *Session, dir string, compress bool) error {
 	}
 	if s.SpentUSD > 0 {
 		meta["spent_usd"] = s.SpentUSD
+	}
+	if s.Unpriced {
+		meta["unpriced"] = true
 	}
 	if s.PromptTokens > 0 {
 		meta["prompt_tokens"] = s.PromptTokens
@@ -848,6 +869,7 @@ func readJSONL(r io.Reader, id string, validate bool) (*Session, error) {
 		s.WorkMode = asString(meta["work_mode"])
 		s.ModelChosen, _ = meta["model_chosen"].(bool)
 		s.SpentUSD, _ = meta["spent_usd"].(float64)
+		s.Unpriced, _ = meta["unpriced"].(bool)
 		s.PromptTokens, s.CompletionTokens, s.CacheReadTokens, s.CacheWriteTokens = readTokenSplits(meta)
 		s.Name = asString(meta["name"])
 		if p := asString(meta["parent_session_id"]); p != "" {

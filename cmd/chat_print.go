@@ -309,15 +309,25 @@ func renderPrintResponse(s string, markdown, color bool) string {
 	return renderMarkdown(s, w)
 }
 
+// knownCost is what the session has cost, or nil if a model has no listed
+// price.
+func knownCost(sess *engine.Session) *float64 {
+	spend := sess.Spend()
+	if spend.Unpriced {
+		return nil
+	}
+	return &spend.SpentUSD
+}
+
 func writePrintResult(result, sessionID string, sess *engine.Session, failure error) {
-	event := map[string]interface{}{
+	event := map[string]any{
 		"type":           "result",
 		"subtype":        "success",
 		"is_error":       failure != nil,
 		"result":         result,
 		"session_id":     sessionID,
 		"uuid":           genID(),
-		"total_cost_usd": sess.CostValue().Total(),
+		"total_cost_usd": knownCost(sess),
 	}
 	if failure != nil {
 		event["subtype"] = "error_during_execution"
@@ -382,23 +392,18 @@ func saveRelaySession(id string, sess *engine.Session, lock *session.LockFile) {
 	if len(raw) == 0 {
 		return
 	}
-	usage := sess.CostValue().Snapshot()
 	_ = sessionfeature.Save(sessionfeature.Snapshot{
-		ID:               id,
-		Model:            sess.Model(),
-		Provider:         sess.Provider(),
-		WorkMode:         string(sess.WorkMode()),
-		SpentUSD:         sess.SpentUSD(),
-		PromptTokens:     usage.PromptTokens,
-		CompletionTokens: usage.CompletionTokens,
-		CacheReadTokens:  usage.CacheReadTokens,
-		CacheWriteTokens: usage.CacheWriteTokens,
-		Messages:         raw,
-		Events:           sess.JournalWire(),
-		Created:          time.Now(),
-		Lock:             lock,
-		WAL:              wal,
-		Mark:             mark,
+		ID:       id,
+		Model:    sess.Model(),
+		Provider: sess.Provider(),
+		WorkMode: string(sess.WorkMode()),
+		Spend:    sess.Spend(),
+		Messages: raw,
+		Events:   sess.JournalWire(),
+		Created:  time.Now(),
+		Lock:     lock,
+		WAL:      wal,
+		Mark:     mark,
 	})
 }
 

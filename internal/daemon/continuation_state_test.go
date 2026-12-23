@@ -28,7 +28,7 @@ func TestChatRestoresDurableAuthorityAndRevision(t *testing.T) {
 				record := &session.Session{
 					ID: "acp-child", ParentSessionID: "acp-parent", DelegationDepth: 2,
 					Model: "test-model", Agent: "reviewer", Name: "Existing title",
-					WorkMode: "act", SpentUSD: 1.25, Fence: "abc", CreatedAt: time.Unix(120, 0), CWD: t.TempDir(),
+					WorkMode: "act", Spend: session.Spend{SpentUSD: 1.25}, Fence: "abc", CreatedAt: time.Unix(120, 0), CWD: t.TempDir(),
 					Messages: []session.Message{{Role: "user", Content: "prior ACP turn"}},
 				}
 				if err := session.Save(record); err != nil {
@@ -77,8 +77,8 @@ func TestChatRestoresDurableAuthorityAndRevision(t *testing.T) {
 						t.Fatalf("turn %d HTTP %d %s", i, resp.Code, resp.Body)
 					}
 					if live.Persistence().PersistID() != record.ID || live.WorkMode() != engine.WorkMode(mode) ||
-						!live.Tools().ReadOnlyBash() || live.SpentUSD() < 1.25 {
-						t.Fatalf("engine state: id %q, mode %q, read-only %v, spent %v", live.Persistence().PersistID(), live.WorkMode(), live.Tools().ReadOnlyBash(), live.SpentUSD())
+						!live.Tools().ReadOnlyBash() || live.Spend().SpentUSD < 1.25 {
+						t.Fatalf("engine state: id %q, mode %q, read-only %v, spent %v", live.Persistence().PersistID(), live.WorkMode(), live.Tools().ReadOnlyBash(), live.Spend().SpentUSD)
 					}
 					got, err := session.Load(record.ID)
 					if err != nil {

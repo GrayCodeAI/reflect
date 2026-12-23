@@ -139,10 +139,7 @@ func (as *acpSession) persist() error {
 	}
 	wal := as.sess.Persistence().WAL()
 	mark := wal.Mark()
-	as.record.SpentUSD = as.sess.SpentUSD()
-	usage := as.sess.CostValue().Snapshot()
-	as.record.PromptTokens, as.record.CompletionTokens = usage.PromptTokens, usage.CompletionTokens
-	as.record.CacheReadTokens, as.record.CacheWriteTokens = usage.CacheReadTokens, usage.CacheWriteTokens
+	as.record.Spend = as.sess.Spend()
 	as.record.WorkMode = string(as.sess.WorkMode())
 	as.record.Model = as.sess.Model()
 	as.record.Provider = as.sess.Provider()
@@ -212,9 +209,7 @@ func (s *Server) moveSession(id, cwd string) (*acpSession, int, error) {
 	if err := next.RestoreConversation(as.sess.RawMessages(), as.sess.JournalWire()); err != nil {
 		return nil, errCodeInternal, err
 	}
-	next.RestoreSpendUSD(as.sess.SpentUSD())
-	prevUsage := as.sess.CostValue().Snapshot()
-	next.RestoreTokenCounts(prevUsage.PromptTokens, prevUsage.CompletionTokens, prevUsage.CacheReadTokens, prevUsage.CacheWriteTokens)
+	next.RestoreSpend(as.sess.Spend())
 	problems := s.addClientMCP(next, as.mcp)
 	as.mu.Lock()
 	record := *as.record

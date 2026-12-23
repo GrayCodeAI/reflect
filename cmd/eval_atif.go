@@ -119,7 +119,7 @@ func runEvalExport(cmd *cobra.Command, _ []string) error {
 				ToolUse: m.ToolUse, ToolResults: m.ToolResults,
 			})
 		}
-		if sess.SpentUSD > 0 {
+		if sess.SpentUSD > 0 && !sess.Unpriced {
 			costUSD = &sess.SpentUSD
 		}
 		if sess.PromptTokens > 0 {

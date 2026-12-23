@@ -45,7 +45,7 @@ func helperSpendSummary() string {
 	}
 	parts := make([]string, 0, len(sum.ByHelper))
 	for _, h := range sum.ByHelper {
-		parts = append(parts, fmt.Sprintf("%s %d gens $%.4f", h.Helper, h.Generations, h.TotalCostUSD))
+		parts = append(parts, fmt.Sprintf("%s %d gens %s", h.Helper, h.Generations, costLabel(h.TotalCostUSD, h.Unpriced)))
 	}
 	return "Helpers (ledger, last 24h): " + strings.Join(parts, " | ")
 }

@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
+	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 
 	"github.com/spf13/cobra"
 
@@ -80,16 +81,19 @@ func (e *ExitCodeError) Unwrap() error { return e.Err }
 
 // ExecResult is the structured output for --output-format json.
 type ExecResult struct {
-	SessionID  string `json:"session_id"`
-	Response   string `json:"response"`
-	ExitCode   int    `json:"exit_code"`
-	TokensIn   int    `json:"tokens_in,omitempty"`
-	TokensOut  int    `json:"tokens_out,omitempty"`
-	TurnsTaken int    `json:"turns_taken"`
-	Duration   string `json:"duration"`
-	Model      string `json:"model,omitempty"`
-	Worktree   string `json:"worktree,omitempty"`
-	Branch     string `json:"branch,omitempty"`
+	SessionID string `json:"session_id"`
+	Response  string `json:"response"`
+	ExitCode  int    `json:"exit_code"`
+	TokensIn  int    `json:"tokens_in,omitempty"`
+	TokensOut int    `json:"tokens_out,omitempty"`
+	// CostUSD is what the session has cost so far. It is null if a model has
+	// no listed price.
+	CostUSD    *float64 `json:"cost_usd"`
+	TurnsTaken int      `json:"turns_taken"`
+	Duration   string   `json:"duration"`
+	Model      string   `json:"model,omitempty"`
+	Worktree   string   `json:"worktree,omitempty"`
+	Branch     string   `json:"branch,omitempty"`
 	// Error says why ExitCode isn't 0; StopReason is set when the run ended
 	// before the task was finished (engine.StopReason).
 	Error      string `json:"error,omitempty"`
@@ -481,6 +485,7 @@ func runExec(command *cobra.Command, args []string) error {
 			ExitCode:   exitCode,
 			TokensIn:   totalIn,
 			TokensOut:  totalOut,
+			CostUSD:    knownCost(sess),
 			TurnsTaken: turns,
 			Duration:   time.Since(start).Round(time.Millisecond).String(),
 			Model:      effectiveModel,
@@ -555,6 +560,7 @@ func runExec(command *cobra.Command, args []string) error {
 			ExitCode:   exitCode,
 			TokensIn:   totalIn,
 			TokensOut:  totalOut,
+			CostUSD:    knownCost(sess),
 			TurnsTaken: turns,
 			Duration:   time.Since(start).Round(time.Millisecond).String(),
 			Model:      effectiveModel,
@@ -971,19 +977,20 @@ func randomHex(n int) string {
 
 // fanoutAttempt is one best-of-N run's outcome.
 type fanoutAttempt struct {
-	Attempt    int    `json:"attempt"`
-	Branch     string `json:"branch"`
-	Worktree   string `json:"worktree"`
-	OK         bool   `json:"ok"`
-	SessionID  string `json:"session_id,omitempty"`
-	Response   string `json:"response_tail,omitempty"`
-	TokensIn   int    `json:"tokens_in,omitempty"`
-	TokensOut  int    `json:"tokens_out,omitempty"`
-	TurnsTaken int    `json:"turns_taken"`
-	Duration   string `json:"duration"`
-	Model      string `json:"model,omitempty"`
-	Error      string `json:"error,omitempty"`
-	Setup      string `json:"setup,omitempty"` // worktree setup-hook outcome
+	Attempt    int      `json:"attempt"`
+	Branch     string   `json:"branch"`
+	Worktree   string   `json:"worktree"`
+	OK         bool     `json:"ok"`
+	SessionID  string   `json:"session_id,omitempty"`
+	Response   string   `json:"response_tail,omitempty"`
+	TokensIn   int      `json:"tokens_in,omitempty"`
+	TokensOut  int      `json:"tokens_out,omitempty"`
+	CostUSD    *float64 `json:"cost_usd"`
+	TurnsTaken int      `json:"turns_taken"`
+	Duration   string   `json:"duration"`
+	Model      string   `json:"model,omitempty"`
+	Error      string   `json:"error,omitempty"`
+	Setup      string   `json:"setup,omitempty"` // worktree setup-hook outcome
 }
 
 // runExecFanout runs the same prompt in N sequentially-executed, isolated
@@ -1040,12 +1047,13 @@ func runExecFanout(prompt string, n int, gha GHAContext) error {
 			att.SessionID = res.SessionID
 			att.TokensIn = res.TokensIn
 			att.TokensOut = res.TokensOut
+			att.CostUSD = res.CostUSD
 			att.TurnsTaken = res.TurnsTaken
 			att.Duration = time.Since(attemptStart).Round(time.Millisecond).String()
 			att.Model = res.Model
 			tail := res.Response
 			if len(tail) > 400 {
-				tail = tail[:400] + "…"
+				tail = toolsafety.TruncateToUTF8Boundary(tail, 400) + "…"
 			}
 			att.Response = tail
 		}
@@ -1217,6 +1225,7 @@ func execOnceInWorktree(prompt string, attemptIdx int, gha GHAContext) (*ExecRes
 		ExitCode:   exitCode,
 		TokensIn:   totalIn,
 		TokensOut:  totalOut,
+		CostUSD:    knownCost(sess),
 		TurnsTaken: turns,
 		Model:      effectiveModel,
 		Error:      execErr,

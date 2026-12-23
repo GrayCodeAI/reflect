@@ -24,6 +24,7 @@ type LimitTracker struct {
 	limits       SafetyLimits
 	parent       *LimitTracker
 	childCostUSD float64
+	unpriced     bool // the cost rests partly on guessed prices
 	toolCalls    int
 	fileWrites   int
 	bashCmds     int
@@ -121,7 +122,11 @@ func (lt *LimitTracker) IsExceeded() (bool, string) {
 		return true, fmt.Sprintf("bash command limit reached (%d/%d)", lt.bashCmds, lt.limits.MaxBashCommands)
 	}
 	if limit := lt.costLimitLocked(); limit > 0 && lt.costUSD+lt.childCostUSD >= limit {
-		return true, fmt.Sprintf("cost limit reached ($%.2f/$%.2f)", lt.costUSD+lt.childCostUSD, limit)
+		reason := fmt.Sprintf("cost limit reached ($%.2f/$%.2f)", lt.costUSD+lt.childCostUSD, limit)
+		if lt.unpriced {
+			reason += ", estimated because a model has no listed price"
+		}
+		return true, reason
 	}
 	if lt.limits.MaxTurns > 0 && lt.turns >= lt.limits.MaxTurns {
 		return true, fmt.Sprintf("turn limit reached (%d/%d)", lt.turns, lt.limits.MaxTurns)
@@ -251,6 +256,24 @@ func ResearchLimits() SafetyLimits {
 		MaxTurns:        20,
 		MaxOutputTokens: 100_000,
 	}
+}
+
+// MarkUnpriced notes, also for every ancestor, that the cost includes usage
+// without a known price.
+func (lt *LimitTracker) MarkUnpriced() {
+	for p := lt; p != nil; p = p.parent {
+		p.mu.Lock()
+		p.unpriced = true
+		p.mu.Unlock()
+	}
+}
+
+// Unpriced reports whether the cost, with that of descendant agents, rests
+// partly on guessed prices.
+func (lt *LimitTracker) Unpriced() bool {
+	lt.mu.Lock()
+	defer lt.mu.Unlock()
+	return lt.unpriced
 }
 
 // Keep delegated spend separate from the parent's own absolute model spend.

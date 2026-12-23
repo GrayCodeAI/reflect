@@ -33,6 +33,9 @@ type Record struct {
 	ReasoningTokens        int     `json:"reasoning_tokens,omitempty"`
 	BillableWebSearchCalls int     `json:"billable_web_search_calls,omitempty"`
 	TotalCost              float64 `json:"total_cost"`
+	// Unpriced means that no price is known for the model. TotalCost is 0
+	// then.
+	Unpriced bool `json:"unpriced,omitempty"`
 
 	// Helper attribution (additive; schema version 1 stays, since these
 	// fields are optional, omitted for main-session records, and ignored by
@@ -157,6 +160,7 @@ type ModelUsage struct {
 	ReasoningTokens  int     `json:"reasoning_tokens"`
 	TotalTokens      int     `json:"total_tokens"`
 	TotalCostUSD     float64 `json:"total_cost_usd"`
+	Unpriced         bool    `json:"unpriced,omitempty"`
 }
 
 // HelperUsage aggregates one helper identity (spawned subagent or mission
@@ -169,6 +173,7 @@ type HelperUsage struct {
 	OutputTokens int     `json:"output_tokens"`
 	TotalTokens  int     `json:"total_tokens"`
 	TotalCostUSD float64 `json:"total_cost_usd"`
+	Unpriced     bool    `json:"unpriced,omitempty"`
 }
 
 // Summary is the full report for a window.
@@ -180,6 +185,8 @@ type Summary struct {
 	ByHelper     []HelperUsage `json:"by_helper,omitempty"`
 	TotalTokens  int           `json:"total_tokens"`
 	TotalCostUSD float64       `json:"total_cost_usd"`
+	// Unpriced means that TotalCostUSD lacks usage without a known price.
+	Unpriced bool `json:"unpriced,omitempty"`
 }
 
 // HelperKey returns the display identity of a record's attributed helper:
@@ -206,7 +213,7 @@ func Summarize(records []Record, since int64) Summary {
 	byModel := map[string]*ModelUsage{}
 	byHelper := map[string]*HelperUsage{}
 	order := []string{}
-	totalTokens, totalCost := 0, 0.0
+	totalTokens, totalCost, unpriced := 0, 0.0, false
 	generations := 0
 
 	for _, r := range records {
@@ -232,8 +239,10 @@ func Summarize(records []Record, since int64) Summary {
 		// subset fields again would double-count.
 		m.TotalTokens += r.InputTokens + r.OutputTokens
 		m.TotalCostUSD += r.TotalCost
+		m.Unpriced = m.Unpriced || r.Unpriced
 		totalTokens += r.InputTokens + r.OutputTokens
 		totalCost += r.TotalCost
+		unpriced = unpriced || r.Unpriced
 
 		if key := HelperKey(r); key != "" {
 			h, ok := byHelper[key]
@@ -246,10 +255,11 @@ func Summarize(records []Record, since int64) Summary {
 			h.OutputTokens += r.OutputTokens
 			h.TotalTokens += r.InputTokens + r.OutputTokens
 			h.TotalCostUSD += r.TotalCost
+			h.Unpriced = h.Unpriced || r.Unpriced
 		}
 	}
 
-	sum := Summary{Generations: generations, ByModel: make([]ModelUsage, 0, len(order)), TotalTokens: totalTokens, TotalCostUSD: totalCost}
+	sum := Summary{Generations: generations, ByModel: make([]ModelUsage, 0, len(order)), TotalTokens: totalTokens, TotalCostUSD: totalCost, Unpriced: unpriced}
 	sort.Slice(order, func(i, j int) bool { return order[i] < order[j] })
 	for _, name := range order {
 		sum.ByModel = append(sum.ByModel, *byModel[name])

@@ -15,9 +15,11 @@ func TestSaveLoadTokenSplitsRoundTrip(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
 	s := &Session{
-		ID: "token-splits", Model: "m", Provider: "p", SpentUSD: 1.5,
-		PromptTokens: 1000, CompletionTokens: 200,
-		CacheReadTokens: 800, CacheWriteTokens: 100,
+		ID: "token-splits", Model: "m", Provider: "p",
+		Spend: Spend{
+			SpentUSD: 1.5, Unpriced: true, PromptTokens: 1000, CompletionTokens: 200,
+			CacheReadTokens: 800, CacheWriteTokens: 100,
+		},
 		Messages: []Message{{Role: "user", Content: "hi"}},
 	}
 	if err := Save(s); err != nil {
@@ -71,9 +73,11 @@ func TestTokenSplitsAcrossBackends(t *testing.T) {
 			t.Setenv("REFLECT_SESSION_BACKEND", backend)
 
 			s := &Session{
-				ID: "splits-" + backend, Model: "m", SpentUSD: 2.5,
-				PromptTokens: 3000, CompletionTokens: 400,
-				CacheReadTokens: 2500, CacheWriteTokens: 50,
+				ID: "splits-" + backend, Model: "m",
+				Spend: Spend{
+					SpentUSD: 2.5, Unpriced: true, PromptTokens: 3000, CompletionTokens: 400,
+					CacheReadTokens: 2500, CacheWriteTokens: 50,
+				},
 				Messages: []Message{{Role: "user", Content: "hi"}},
 			}
 			if err := Save(s); err != nil {
@@ -83,10 +87,8 @@ func TestTokenSplitsAcrossBackends(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.PromptTokens != 3000 || got.CompletionTokens != 400 ||
-				got.CacheReadTokens != 2500 || got.CacheWriteTokens != 50 || got.SpentUSD != 2.5 {
-				t.Fatalf("%s backend splits = %d/%d/%d/%d spent=%v, want 3000/400/2500/50 spent=2.5",
-					backend, got.PromptTokens, got.CompletionTokens, got.CacheReadTokens, got.CacheWriteTokens, got.SpentUSD)
+			if got.Spend != s.Spend {
+				t.Fatalf("%s backend: %+v, want %+v", backend, got.Spend, s.Spend)
 			}
 		})
 	}
@@ -98,7 +100,7 @@ func TestLoadLegacySessionWithoutTokenSplits(t *testing.T) {
 	// A session saved with zero splits writes no split keys — exactly
 	// the shape of a pre-existing session file.
 	s := &Session{
-		ID: "token-legacy", Model: "m", SpentUSD: 0.5,
+		ID: "token-legacy", Model: "m", Spend: Spend{SpentUSD: 0.5},
 		Messages: []Message{{Role: "user", Content: "hi"}},
 	}
 	if err := Save(s); err != nil {

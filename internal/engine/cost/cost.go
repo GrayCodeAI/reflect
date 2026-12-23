@@ -16,8 +16,8 @@ type Cost struct {
 	ThinkingTokens   int
 	TotalCostUSD     float64
 	// Unpriced means that some of the usage had no known price, so
-	// TotalCostUSD isn't what it cost. Cached input whose discount isn't
-	// known counts in full, so then it cost less.
+	// TotalCostUSD is an estimate, which only limits may use. Cached input
+	// whose discount isn't known counts in full, so then it cost less.
 	Unpriced bool
 }
 
@@ -69,8 +69,8 @@ func (c *Cost) AddForModel(model string, prompt, completion int) {
 // engine. The model update and price lookup are atomic with the token/cost
 // update, so a routed fallback cannot be billed using the requested model.
 // prompt is the whole input, with what came from the prompt cache and what was
-// written to it.
-func (c *Cost) AddRequest(model string, prompt, completion, cacheRead, cacheWrite int) {
+// written to it. It returns what the request cost, and whether that is known.
+func (c *Cost) AddRequest(model string, prompt, completion, cacheRead, cacheWrite int) (usd float64, known bool) {
 	cacheRead, cacheWrite = max(0, cacheRead), max(0, cacheWrite)
 	if cached := cacheRead + cacheWrite; prompt < cached {
 		// Some providers count only the rest of the input.
@@ -89,7 +89,9 @@ func (c *Cost) AddRequest(model string, prompt, completion, cacheRead, cacheWrit
 	c.Unpriced = c.Unpriced || !known
 	readRate, writeRate := cacheRates(c.Model)
 	input := float64(prompt-cacheRead-cacheWrite) + float64(cacheRead)*readRate + float64(cacheWrite)*writeRate
-	c.TotalCostUSD += (input*inPrice + float64(completion)*outPrice) / 1_000_000
+	usd = (input*inPrice + float64(completion)*outPrice) / 1_000_000
+	c.TotalCostUSD += usd
+	return usd, known
 }
 
 // RecordThinkingTokens increments the thinking-token counter for reporting
@@ -115,6 +117,13 @@ func (c *Cost) TotalUSD() float64 {
 	return c.TotalCostUSD
 }
 
+// MarkUnpriced notes that the cost includes usage without a known price.
+func (c *Cost) MarkUnpriced() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Unpriced = true
+}
+
 func (c *Cost) Summary() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -125,27 +134,20 @@ func (c *Cost) Summary() string {
 	if c.ThinkingTokens > 0 {
 		s += fmt.Sprintf(" | Thinking: %d", c.ThinkingTokens)
 	}
-	s += fmt.Sprintf(" | Cost: $%.4f | Model: %s", c.TotalCostUSD, c.Model)
-	return s
+	if c.Unpriced {
+		s += fmt.Sprintf(" | Cost: unknown, a model has no listed price (limits assume $%.4f)", c.TotalCostUSD)
+	} else {
+		s += fmt.Sprintf(" | Cost: $%.4f", c.TotalCostUSD)
+	}
+	return s + " | Model: " + c.Model
 }
 
-// RestoreTokenCounts restores previously accumulated token counters on a
-// newly mounted session (mirrors RestoreTotal for spend), so a resumed
-// session keeps accumulating on top of its persisted totals instead of
-// restarting from zero. Counters only: no charge is recomputed.
-func (c *Cost) RestoreTokenCounts(prompt, completion, cacheRead, cacheWrite int) {
+// Restore continues from what the session has used before. No charge is
+// computed again; later requests count at the price of their own model.
+func (c *Cost) Restore(prior Snapshot) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.PromptTokens = prompt
-	c.CompletionTokens = completion
-	c.CacheReadTokens = cacheRead
-	c.CacheWriteTokens = cacheWrite
-}
-
-// RestoreTotal restores previously charged spend on a newly mounted session.
-// Subsequent token charges use the currently selected model and prices.
-func (c *Cost) RestoreTotal(usd float64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.TotalCostUSD = usd
+	c.TotalCostUSD, c.Unpriced = prior.TotalCostUSD, prior.Unpriced
+	c.PromptTokens, c.CompletionTokens = prior.PromptTokens, prior.CompletionTokens
+	c.CacheReadTokens, c.CacheWriteTokens = prior.CacheReadTokens, prior.CacheWriteTokens
 }

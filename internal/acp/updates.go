@@ -96,8 +96,8 @@ func sessionModes(sess *engine.Session) map[string]any {
 // has cost so far. A cost that rests on a guessed price is left out.
 func (s *Server) usageChanged(sessionID string, sess *engine.Session, used int) {
 	update := map[string]any{"sessionUpdate": "usage_update", "used": used, "size": sess.ContextWindowSize()}
-	if !sess.CostValue().Snapshot().Unpriced && cost.PriceKnown(sess.Model()) {
-		update["cost"] = map[string]any{"amount": sess.SpentUSD(), "currency": "USD"}
+	if spend := sess.Spend(); !spend.Unpriced && cost.PriceKnown(sess.Model()) {
+		update["cost"] = map[string]any{"amount": spend.SpentUSD, "currency": "USD"}
 	}
 	s.sessionUpdate(sessionID, update)
 }

@@ -216,11 +216,13 @@ func renderStatusBarUsage(m *chatModel) []string {
 	return parts
 }
 
+// formatStatusCost shows no estimate: for a local model it would be wrong.
 func formatStatusCost(c *cost.Cost) string {
-	if c == nil {
-		return "$0.000"
+	usage := c.Snapshot()
+	if usage.Unpriced {
+		return "cost unknown"
 	}
-	return fmt.Sprintf("$%.3f", c.TotalUSD())
+	return fmt.Sprintf("$%.3f", usage.TotalCostUSD)
 }
 
 // renderStatusBarSecondaryRight — errors, dry-run, vim, focus/pause, spend.
@@ -485,13 +487,12 @@ func statusLineSummary(m *chatModel) string {
 	gw, model, _ := m.connectionStatusParts()
 	tokens := m.session.CostValue().PromptTokens + m.session.CostValue().CompletionTokens
 	return fmt.Sprintf(
-		"Status line (footer)\n  cwd: %s\n  branch: %s\n  gateway: %s\n  model: %s\n  tokens: %s\n  cost: $%.2f\n  duration: %s\n  %s",
+		"Status line (footer)\n  cwd: %s\n  branch: %s\n  gateway: %s\n  model: %s\n  tokens: %s\n  duration: %s\n  %s",
 		shortenHomePath(cwd),
 		strings.TrimSpace(branch),
 		gw,
 		model,
 		formatTokenCountWithCommas(tokens),
-		m.session.CostValue().Total(),
 		formatSessionDuration(sessionDuration(m)),
 		m.session.CostValue().Summary(),
 	)

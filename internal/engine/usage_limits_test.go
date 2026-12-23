@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
+	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
@@ -353,7 +354,7 @@ func TestStreamUsageLimitsRestartWithEachRequest(t *testing.T) {
 	if err := s.SetUsageLimits(UsageLimits{MaxCostUSD: 1}); err != nil {
 		t.Fatal(err)
 	}
-	s.RestoreSpendUSD(2)
+	s.RestoreSpend(session.Spend{SpentUSD: 2})
 	for range 2 {
 		if out := requestLimitReply(t, s, "Migrate the users table"); !strings.Contains(out, "usage limit exceeded: cost_usd") {
 			t.Fatalf("a new request cleared the session's spending limit: %q", out)

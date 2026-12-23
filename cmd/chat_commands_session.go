@@ -147,12 +147,9 @@ type sessionSaveResultMsg struct{ err error }
 func (m *chatModel) sessionSnapshot() sessionfeature.Snapshot {
 	wal := m.session.Persistence().WAL()
 	mark := wal.Mark()
-	usage := m.session.CostValue().Snapshot()
 	return sessionfeature.Snapshot{
 		ID: m.sessionID, Model: m.session.Model(), Provider: m.session.Provider(),
-		WorkMode: string(m.session.WorkMode()), SpentUSD: m.session.SpentUSD(),
-		PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens,
-		CacheReadTokens: usage.CacheReadTokens, CacheWriteTokens: usage.CacheWriteTokens,
+		WorkMode: string(m.session.WorkMode()), Spend: m.session.Spend(),
 		Messages: m.session.RawMessages(), Events: m.session.JournalWire(), Created: time.Now(), Arc: m.session.Arc(),
 		Lock: m.sessionLock, WAL: wal, Mark: mark,
 	}

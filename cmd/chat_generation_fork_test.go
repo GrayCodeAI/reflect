@@ -27,7 +27,7 @@ func TestChatGenerationForkEntrypoints(t *testing.T) {
 	if err := m.session.SetWorkMode(engine.WorkModeReview); err != nil {
 		t.Fatal(err)
 	}
-	m.session.RestoreSpendUSD(.5)
+	m.session.RestoreSpend(session.Spend{SpentUSD: .5})
 	m.session.AddUser("included prefix")
 	m.session.AddAssistant("excluded tail")
 	// Dispatch through the normal chat command with a graph mounted and
@@ -55,7 +55,7 @@ func TestChatGenerationForkEntrypoints(t *testing.T) {
 	live := engine.NewSession("test", "model", "system", nil)
 	id, durable, lock, err := prepareSession(live)
 	if err != nil || id != sessionIDFlag || durable.ID != id || len(live.RawMessages()) != 2 ||
-		live.WorkMode() != engine.WorkModeReview || live.SpentUSD() != .5 {
+		live.WorkMode() != engine.WorkModeReview || live.Spend().SpentUSD != .5 {
 		t.Fatalf("named resume fork: id %s, record %+v, error %v", id, durable, err)
 	}
 	live.AddUser("child-only turn")

@@ -94,6 +94,7 @@ func loadCostEntries() ([]analytics.CostEntry, error) {
 			InputTokens:  r.InputTokens,
 			OutputTokens: r.OutputTokens,
 			CostUSD:      r.TotalCost,
+			Unpriced:     r.Unpriced,
 			Kept:         true,
 			Timestamp:    time.UnixMilli(r.CreatedAtMS),
 		})
@@ -149,7 +150,7 @@ var costAnalyzeCmd = &cobra.Command{
 			return nil
 		}
 
-		if report.TotalSpend == 0 {
+		if len(entries) == 0 {
 			printCostEmptyState(cmd)
 			return nil
 		}
@@ -180,7 +181,7 @@ var costSummaryCmd = &cobra.Command{
 			return nil
 		}
 
-		if report.TotalSpend == 0 {
+		if len(entries) == 0 {
 			printCostEmptyState(cmd)
 			return nil
 		}
@@ -188,6 +189,9 @@ var costSummaryCmd = &cobra.Command{
 		cmd.Println(auditTint("Cost summary ("+costScopeLabel()+")", reflectColor))
 		cmd.Println()
 		cmd.Println(auditTint("Total spend:      ", textMuted) + auditTint(fmt.Sprintf("$%.4f", report.TotalSpend), textPrimary))
+		if report.UnpricedCalls > 0 {
+			cmd.Println(auditTint("Not included:     ", textMuted) + auditTint(fmt.Sprintf("%d calls to models without a listed price", report.UnpricedCalls), textPrimary))
+		}
 		cmd.Println(auditTint("Productive spend: ", textMuted) + auditTint(fmt.Sprintf("$%.4f", report.ProductiveSpend), textPrimary))
 		cmd.Println(auditTint("Wasted spend:     ", textMuted) + auditTint(fmt.Sprintf("$%.4f", report.WastedSpend), errorCoral))
 		cmd.Println(auditTint("Yield rate:       ", textMuted) + auditTint(fmt.Sprintf("%.1f%%", report.YieldRate*100), textPrimary))

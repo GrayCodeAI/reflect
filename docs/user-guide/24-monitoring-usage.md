@@ -19,21 +19,23 @@ Token usage is tracked per session and aggregated.
 From the shell:
 
 ```bash
-reflect stats
-reflect doctor    # full health report
+reflect usage --period 7d     # tokens and cost per model
+reflect stats --days 30       # sessions, messages, tools, models, cost
+reflect cost summary          # where the money went, and what could be saved
+reflect doctor                # full health report
 ```
 
-Usage shows:
-
-- Input/output tokens per model
-- Total cost estimate
-- Session count
+`usage` and `stats` also write JSON, with `--json` and `--format json`.
 
 The estimate uses the prices in the model catalog. Input that a Claude model
 reads from its prompt cache is priced at Anthropic's lower rate for that. The
 catalog doesn't have this rate for other providers, so Reflect counts their
-cached input at the full price and the real cost can be lower. A model without
-a known price is marked as such.
+cached input at the full price and the real cost can be lower.
+
+For a model without a listed price, such as one on your own server, Reflect says
+that the cost is unknown. JSON output has `"unpriced": true` where a sum lacks
+such usage, and `null` for the cost of a single run. A budget (`max_budget_usd`)
+still counts these models, at a price typical for their size.
 
 ---
 

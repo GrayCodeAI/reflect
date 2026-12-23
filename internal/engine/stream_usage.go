@@ -99,17 +99,22 @@ func (s *Session) recordUsage(ch chan<- StreamEvent, providerUsage *types.RelayU
 	prompt, completion := providerUsage.PromptTokens, providerUsage.CompletionTokens
 	provider = strings.TrimSpace(provider)
 	model = strings.TrimSpace(model)
-	costBefore := s.CostValue().Total()
-	s.CostValue().AddRequest(model, prompt, completion, providerUsage.CacheReadTokens, providerUsage.CacheCreationTokens)
+	requestCost, priced := s.CostValue().AddRequest(model, prompt, completion, providerUsage.CacheReadTokens, providerUsage.CacheCreationTokens)
+	if limits := s.LifecycleSvc().Limits(); limits != nil && !priced {
+		limits.MarkUnpriced()
+	}
 	// CompletionTokens includes thinking, so this only counts them.
 	s.CostValue().RecordThinkingTokens(providerUsage.ThinkingTokens)
-	requestCost := s.CostValue().Total() - costBefore
 
 	// Record this generation in the persistent usage ledger (fx `usage`
 	// parity). TaskType/subagent/mission attribution enable per-helper
 	// spend reports.
 	if s.evalStateDir == "" {
 		attrib := s.usageAttribution()
+		knownCost := requestCost
+		if !priced {
+			knownCost = 0 // the ledger keeps no guesses
+		}
 		_ = usage.Append(usage.Record{
 			CreatedAtMS:      apiStart.UnixMilli(),
 			Model:            model,
@@ -119,7 +124,8 @@ func (s *Session) recordUsage(ch chan<- StreamEvent, providerUsage *types.RelayU
 			CacheReadTokens:  providerUsage.CacheReadTokens,
 			CacheWriteTokens: providerUsage.CacheCreationTokens,
 			ReasoningTokens:  providerUsage.ThinkingTokens,
-			TotalCost:        requestCost,
+			TotalCost:        knownCost,
+			Unpriced:         !priced,
 			TaskType:         taskType,
 			SubagentID:       attrib.SubagentID,
 			MissionID:        attrib.MissionID,

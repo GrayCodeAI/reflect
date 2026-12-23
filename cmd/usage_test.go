@@ -81,6 +81,22 @@ func TestRunUsageJSON(t *testing.T) {
 	if !strings.Contains(out, "\"total_tokens\": 3") {
 		t.Errorf("json output missing expected tokens:\n%s", out)
 	}
+	if strings.Contains(out, "_ms\": 0") {
+		t.Errorf("json output lacks the time window:\n%s", out)
+	}
+}
+
+func TestCostLabel(t *testing.T) {
+	for want, got := range map[string]string{
+		"$0.0000":           costLabel(0, false), // free
+		"$0.2500":           costLabel(0.25, false),
+		"unknown":           costLabel(0, true),
+		"$0.2500 + unknown": costLabel(0.25, true),
+	} {
+		if got != want {
+			t.Errorf("costLabel = %q, want %q", got, want)
+		}
+	}
 }
 
 func TestRunUsageEmpty(t *testing.T) {

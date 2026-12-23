@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/engine/cost"
 	"github.com/GrayCodeAI/reflect/internal/session"
 )
 
@@ -45,7 +46,7 @@ func TestColdResumeAndWorkspaceRebindKeepSpendAndUseConfiguredModel(t *testing.T
 	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
 	t.Setenv("REFLECT_SESSION_BACKEND", "jsonl")
 	id := "saved-coding-session"
-	old := &session.Session{ID: id, Model: "previous-model", CWD: t.TempDir(), SpentUSD: 2.5, WorkMode: "review"}
+	old := &session.Session{ID: id, Model: "previous-model", CWD: t.TempDir(), Spend: session.Spend{SpentUSD: 2.5}, WorkMode: "review"}
 	if err := session.Save(old); err != nil {
 		t.Fatal(err)
 	}
@@ -72,17 +73,17 @@ func TestColdResumeAndWorkspaceRebindKeepSpendAndUseConfiguredModel(t *testing.T
 	}
 	as := s.lookupSession(id)
 	limits := as.sess.LifecycleSvc().Limits()
-	if as.sess.SpentUSD() != 2.5 || as.sess.WorkMode() != engine.WorkMode("review") || limits.MaxBudgetUSD() != 2 {
-		t.Fatalf("load: spend %v mode %v budget %v", as.sess.SpentUSD(), as.sess.WorkMode(), limits.MaxBudgetUSD())
+	if as.sess.Spend().SpentUSD != 2.5 || as.sess.WorkMode() != engine.WorkMode("review") || limits.MaxBudgetUSD() != 2 {
+		t.Fatalf("load: spend %v mode %v budget %v", as.sess.Spend().SpentUSD, as.sess.WorkMode(), limits.MaxBudgetUSD())
 	}
-	as.sess.CostValue().RestoreTotal(3)
+	as.sess.CostValue().Restore(cost.Snapshot{TotalCostUSD: 3})
 	limits.Child(1).RecordCost(.75)
 	out.Reset()
 	nextDir := t.TempDir()
 	s.handleSetWorkspace(rpcMessage{ID: mustRaw(2), Params: mustRaw(workspaceParams{SessionID: id, CWD: nextDir})})
 	next := s.lookupSession(id)
-	if next == as || next.sess.SpentUSD() != 3.75 || next.sess.WorkingDir() != nextDir || next.sess.WorkMode() != engine.WorkMode("review") {
-		t.Fatalf("move: %s, spend %v", out.String(), next.sess.SpentUSD())
+	if next == as || next.sess.Spend().SpentUSD != 3.75 || next.sess.WorkingDir() != nextDir || next.sess.WorkMode() != engine.WorkMode("review") {
+		t.Fatalf("move: %s, spend %v", out.String(), next.sess.Spend().SpentUSD)
 	}
 	select {
 	case <-as.retired:

@@ -1649,34 +1649,39 @@ func (s *Session) CostValue() *cost.Cost {
 	return &s.Cost
 }
 
-// SpentUSD includes both model calls and work charged by delegated agents.
-func (s *Session) SpentUSD() float64 {
-	usd := s.CostValue().TotalUSD()
-	if limits := s.LifecycleSvc().Limits(); limits != nil {
-		usd += limits.DelegatedCostUSD()
+// Spend is what the session has used so far. The cost includes the work of
+// delegated agents.
+func (s *Session) Spend() session.Spend {
+	usage := s.CostValue().Snapshot()
+	spend := session.Spend{
+		SpentUSD: usage.TotalCostUSD, Unpriced: usage.Unpriced,
+		PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens,
+		CacheReadTokens: usage.CacheReadTokens, CacheWriteTokens: usage.CacheWriteTokens,
 	}
-	return usd
+	if limits := s.LifecycleSvc().Limits(); limits != nil {
+		spend.SpentUSD += limits.DelegatedCostUSD()
+		spend.Unpriced = spend.Unpriced || limits.Unpriced()
+	}
+	return spend
 }
 
-// RestoreSpendUSD carries prior charges into a freshly mounted session's budget.
-func (s *Session) RestoreSpendUSD(usd float64) {
-	if usd <= 0 {
+// RestoreSpend lets a freshly mounted session, and its budget, continue from
+// what was used before.
+func (s *Session) RestoreSpend(saved session.Spend) {
+	if saved == (session.Spend{}) {
 		return
 	}
-	s.CostValue().RestoreTotal(usd)
+	s.CostValue().Restore(cost.Snapshot{
+		TotalCostUSD: saved.SpentUSD, Unpriced: saved.Unpriced,
+		PromptTokens: saved.PromptTokens, CompletionTokens: saved.CompletionTokens,
+		CacheReadTokens: saved.CacheReadTokens, CacheWriteTokens: saved.CacheWriteTokens,
+	})
 	if limits := s.LifecycleSvc().Limits(); limits != nil {
-		limits.SetCostUSD(usd)
+		limits.SetCostUSD(saved.SpentUSD)
+		if saved.Unpriced {
+			limits.MarkUnpriced()
+		}
 	}
-}
-
-// RestoreTokenCounts carries prior token counters into a freshly mounted
-// session (mirrors RestoreSpendUSD for spend), so persisted splits keep
-// accumulating across resumes instead of resetting to the new turn only.
-func (s *Session) RestoreTokenCounts(prompt, completion, cacheRead, cacheWrite int) {
-	if prompt <= 0 && completion <= 0 && cacheRead <= 0 && cacheWrite <= 0 {
-		return
-	}
-	s.CostValue().RestoreTokenCounts(prompt, completion, cacheRead, cacheWrite)
 }
 
 // LoadMessages replaces the transcript without journaling. Callers that

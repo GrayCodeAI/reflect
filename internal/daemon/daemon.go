@@ -1027,8 +1027,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		sess.Tools().SetTerminalStore(s.browserTerminals)
 	}
 	if saved != nil {
-		sess.RestoreSpendUSD(saved.SpentUSD)
-		sess.RestoreTokenCounts(saved.PromptTokens, saved.CompletionTokens, saved.CacheReadTokens, saved.CacheWriteTokens)
+		sess.RestoreSpend(saved.Spend)
 		if saved.WorkMode != "" {
 			if err := sess.SetWorkMode(engine.WorkMode(saved.WorkMode)); err != nil {
 				slog.Error("restore saved work mode failed", "err", err, "session_id", sessionID)
@@ -1787,10 +1786,7 @@ func persistDaemonSession(req ChatRequest, sess *engine.Session, saved *reflects
 	saved.Agent = req.Agent
 	saved.CWD = req.CWD
 	saved.WorkMode = string(sess.WorkMode())
-	saved.SpentUSD = sess.SpentUSD()
-	usage := sess.CostValue().Snapshot()
-	saved.PromptTokens, saved.CompletionTokens = usage.PromptTokens, usage.CompletionTokens
-	saved.CacheReadTokens, saved.CacheWriteTokens = usage.CacheReadTokens, usage.CacheWriteTokens
+	saved.Spend = sess.Spend()
 	saved.Messages = reflectsession.FromRuntimeMessages(sess.RawMessages())
 	saved.Events = sess.JournalWire()
 	if err := reflectsession.Save(saved); err != nil {

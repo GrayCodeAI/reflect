@@ -22,6 +22,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 - `--env-keys`, or `REFLECT_ENV_KEYS=1`, uses provider keys from the environment, for CI and other places without a keychain. The documentation promised this, but such keys were ignored without a word. Now Reflect says so and how to use them.
 - `reflect exec --timeout 10m` limits the time of a run. Only `reflect -p` had it.
+- `cost_usd` in the JSON output of `reflect exec`: what the session has cost, or `null` if a price isn't known.
 - **ACP session recovery:** `session/load` replays tool calls with their results, without running anything again. New `session/resume` restores a session without replaying it. `session/list` returns ACP v1's fields and filters by folder. Sessions offer their work modes in the ACP v1 form.
 - **ACP client MCP servers:** servers in `mcpServers` join the session, and their tools ask for permission. Reflect tells the user about each server it can't use.
 - **ACP session options:** clients can change the mode, the model and the approval level of a session, also while Reflect is working. A chosen model stays with its session.
@@ -107,6 +108,8 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - `/autonomy` works again, as another name for `/permission`.
 - `/parallel` runs its agents as regular sub-agents, each in its own worktree. They used to refuse every tool call.
 - The terminal UI uses the model of a `custom_providers` entry when you haven't chosen one, and the one given with `--provider` and `--model`. It answered every message with "finish setup", or took the saved model instead of the one given. It also no longer warns about a key for Anthropic if you never chose Anthropic. A model saved in another window doesn't switch this one.
+- The cost of a model without a listed price, such as one on your own server, is shown as unknown everywhere, also after resuming the session. The footer, `/cost`, `reflect usage`, `reflect cost` and JSON output showed a guess as if it were the price. A budget still counts such models by an estimate, and says so when it ends a run.
+- The examples for scripts in the headless guide work: the answer of `reflect -p --output-format json` is in `result`.
 
 ## [1.3.1] — 2026-12-15
 

@@ -983,7 +983,11 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		limits.SetCostUSD(s.CostValue().TotalUSD())
 		if limits.MaxBudgetUSD() > 0 && s.CostValue().TotalUSD() >= limits.MaxBudgetUSD() {
 			keepText()
-			emit(StreamEvent{Type: "content", Content: fmt.Sprintf("\n\nBudget limit reached ($%.2f spent of $%.2f).", s.CostValue().TotalUSD(), limits.MaxBudgetUSD())})
+			notice := fmt.Sprintf("\n\nBudget limit reached ($%.2f spent of $%.2f).", s.CostValue().TotalUSD(), limits.MaxBudgetUSD())
+			if limits.Unpriced() {
+				notice += " The amount is an estimate, because a model has no listed price."
+			}
+			emit(StreamEvent{Type: "content", Content: notice})
 			emit(StreamEvent{Type: "done", StopReason: StopUsageLimit})
 			return
 		}

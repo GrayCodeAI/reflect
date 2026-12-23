@@ -71,7 +71,9 @@ func runRender(cmd *cobra.Command, args []string) error {
 	if s.Provider != "" || s.Model != "" {
 		_, _ = fmt.Fprintf(&b, "provider: %s\nmodel: %s\n", s.Provider, s.Model)
 	}
-	if s.SpentUSD > 0 {
+	if s.Unpriced {
+		_, _ = fmt.Fprintln(&b, "spent: unknown")
+	} else if s.SpentUSD > 0 {
 		_, _ = fmt.Fprintf(&b, "spent: $%.4f\n", s.SpentUSD)
 	}
 	_, _ = fmt.Fprintf(&b, "messages: %d\n\n", len(s.Messages))

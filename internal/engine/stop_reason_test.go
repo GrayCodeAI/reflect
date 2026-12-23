@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
@@ -99,7 +100,7 @@ func TestStreamReportsWhyTheTurnEnded(t *testing.T) {
 		{"turn limit", [][]types.RelayStreamEvent{call}, func(s *Session) { setMaxTurns(s, 1) }, StopTurnLimit},
 		{"spend", [][]types.RelayStreamEvent{call}, func(s *Session) {
 			s.LifecycleSvc().Limits().SetMaxBudgetUSD(1)
-			s.RestoreSpendUSD(2)
+			s.RestoreSpend(session.Spend{SpentUSD: 2})
 		}, StopUsageLimit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -182,7 +183,7 @@ func TestAnUnfinishedAnswerStaysInTheConversation(t *testing.T) {
 		{"broke off in a tool call", stream(text, types.RelayStreamEvent{Type: "content", Content: "<tool_call>{"}, types.RelayStreamEvent{Type: "error", Error: "invalid request"}), nil},
 		{"the budget is spent", costly, func(s *Session) {
 			s.LifecycleSvc().Limits().SetMaxBudgetUSD(1)
-			costly.before = func() { s.RestoreSpendUSD(2) }
+			costly.before = func() { s.RestoreSpend(session.Spend{SpentUSD: 2}) }
 		}},
 		{"the token limit is reached", stream(text, done), func(s *Session) {
 			if err := s.SetUsageLimits(UsageLimits{TokenBudget: 150}); err != nil {
