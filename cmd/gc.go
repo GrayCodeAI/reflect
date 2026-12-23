@@ -10,6 +10,7 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
 )
 
@@ -32,8 +33,9 @@ var gcCmd = &cobra.Command{
 	Short: "Run storage garbage collection (compress old sessions, remove stale artifacts)",
 	Long: `Collect garbage in reflect's local state directory:
 
-  * gzip-compress session files older than --older-than (default 30d)
-  * remove stale *.lock and *.tmp artifacts in the sessions directory
+  * compress session files older than --older-than (default 30d); they stay
+    listed and can be resumed
+  * remove unused *.lock and *.tmp artifacts older than --older-than
   * with --prune, delete sessions older than --older-than
 
 Live (recently updated) sessions are never touched. Use --dry-run to
@@ -86,35 +88,28 @@ func runGC(cmd *cobra.Command, _ []string) error {
 		if err != nil {
 			continue
 		}
+		if !info.ModTime().Before(cutoff) {
+			continue
+		}
 		switch {
-		case strings.HasSuffix(name, ".lock") || strings.HasSuffix(name, ".tmp") || strings.HasSuffix(name, ".tmp.lock"):
-			if gcDryRun {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "would remove stale artifact %s\n", name)
-			} else if err := os.Remove(filepath.Join(dir, name)); err == nil {
+		case strings.HasSuffix(name, ".lock") || strings.HasSuffix(name, ".tmp"):
+			if collect(cmd, "remove stale artifact", filepath.Join(dir, name)) {
 				result.Artifacts++
 			}
-		case gcPrune && !info.IsDir() && info.ModTime().Before(cutoff) && sessionIDFromName(name) != "":
-			if gcDryRun {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "would prune %s\n", name)
-			} else if err := os.Remove(filepath.Join(dir, name)); err == nil {
+		case gcPrune && !info.IsDir() && sessionIDFromName(name) != "":
+			if collect(cmd, "prune", filepath.Join(dir, name)) {
 				result.Pruned++
+			}
+		case gcDryRun && !gcPrune && !gcNoCompress && filepath.Ext(name) == ".jsonl":
+			if collect(cmd, "compress", filepath.Join(dir, name)) {
+				result.Compressed++
 			}
 		}
 	}
 	// CompressOldSessions handles the whole directory in one pass.
-	if !gcPrune && !gcNoCompress {
-		if gcDryRun {
-			for _, e := range entries {
-				info, err := e.Info()
-				if err != nil || info.IsDir() || !info.ModTime().Before(cutoff) {
-					continue
-				}
-				if !strings.HasSuffix(e.Name(), ".gz") && sessionIDFromName(e.Name()) != "" {
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "would compress %s\n", e.Name())
-				}
-			}
-		} else if n, err := session.CompressOldSessions(duration); err == nil {
-			result.Compressed = n
+	if !gcPrune && !gcNoCompress && !gcDryRun {
+		if result.Compressed, err = session.CompressOldSessions(duration); err != nil {
+			return err
 		}
 	}
 	if gcJSON {
@@ -124,6 +119,26 @@ func runGC(cmd *cobra.Command, _ []string) error {
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "gc: compressed=%d pruned=%d artifacts=%d dry_run=%v\n",
 		result.Compressed, result.Pruned, result.Artifacts, gcDryRun)
 	return nil
+}
+
+// collect removes one file, or only names it in a dry run. It reports whether
+// the file counts. A lock that a running session holds is left alone: without
+// the file a second process could open the same session.
+func collect(cmd *cobra.Command, action, path string) bool {
+	if strings.HasSuffix(path, ".lock") {
+		lock := flock.New(path)
+		if free, err := lock.TryLock(); err != nil || !free {
+			return false
+		}
+		defer func() { _ = lock.Unlock() }()
+	}
+	if gcDryRun {
+		if !gcJSON {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "would %s %s\n", action, filepath.Base(path))
+		}
+		return true
+	}
+	return os.Remove(path) == nil
 }
 
 func sessionIDFromName(name string) string {
