@@ -949,6 +949,10 @@ func (s *Server) runPrompt(turnCtx context.Context, as *acpSession, p promptPara
 		}
 	}
 	flushText()
+	if as.untitled() {
+		// Tells the session apart while it works; titleSession may do better.
+		s.titleChanged(p.SessionID, as.sess.JournalTitle())
+	}
 
 	events, err := as.sess.Stream(turnCtx)
 	if err != nil {

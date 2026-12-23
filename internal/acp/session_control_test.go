@@ -36,6 +36,7 @@ func TestCloseEndsTheRunningTurn(t *testing.T) {
 	id := c.newSession(t.TempDir())
 	turn := c.begin("session/prompt", promptOf(id, "think hard"))
 	<-reached
+	c.updated("a title while the turn runs", func(u map[string]any) bool { return u["title"] == "think hard" })
 	c.ok("session/close", map[string]any{"sessionId": id}, nil)
 	var got struct{ StopReason string }
 	if err := json.Unmarshal(c.reply(turn).Result, &got); err != nil || got.StopReason != "cancelled" {
@@ -187,13 +188,14 @@ func TestGeneratedTitleYieldsToTheUsers(t *testing.T) {
 	c.prompt(id, "hello")
 	<-reached
 	as := srv.lookupSession(id)
+	before := len(c.updates("session_info_update"))
 	c.ok("session/set_title", map[string]any{"sessionId": id, "title": "Mine"}, nil)
 	close(release)
 	as.work.Wait()
 	if got := listed(c)[id]; got != "Mine" {
 		t.Fatalf("listed as %q", got)
 	}
-	for _, u := range c.updates("session_info_update") {
+	for _, u := range c.updates("session_info_update")[before:] {
 		t.Errorf("sent %v after the user named the session", u)
 	}
 }

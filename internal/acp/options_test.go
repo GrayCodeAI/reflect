@@ -268,7 +268,7 @@ func TestApprovalsOptionDecidesWhenToAsk(t *testing.T) {
 	if n := len(permissionCalls(t, c.messages())); n != 1 || runs.Load() != 0 {
 		t.Fatalf("asked %d times, ran %d times", n, runs.Load())
 	}
-	c.updated("title", func(u map[string]any) bool { return u["sessionUpdate"] == "session_info_update" })
+	c.updated("title", func(u map[string]any) bool { return u["title"] == "Title" })
 	c.ok("session/set_config_option", setOption(id, "approvals", "yolo"), nil)
 	if level := srv.lookupSession(id).sess.PermSvc().RuntimeState().Autonomy; level != safety.AutonomyYOLO {
 		t.Fatalf("level = %s", level)

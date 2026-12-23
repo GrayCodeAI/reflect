@@ -202,7 +202,7 @@ func TestRepeatedProviderIDsStayApart(t *testing.T) {
 	c := connect(t, srv, allow)
 	id := c.newSession(t.TempDir())
 	c.prompt(id, "read")
-	c.updated("title", func(u map[string]any) bool { return u["sessionUpdate"] == "session_info_update" })
+	c.updated("title", func(u map[string]any) bool { return u["title"] == "Title" })
 	c.ok("session/close", map[string]any{"sessionId": id}, nil)
 	c.ok("session/resume", map[string]any{"sessionId": id}, nil)
 	c.prompt(id, "read again")
