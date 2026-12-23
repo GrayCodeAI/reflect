@@ -12,11 +12,15 @@ type configSubcommand struct{}
 func (c *configSubcommand) Name() string      { return "config" }
 func (c *configSubcommand) Aliases() []string { return []string{"con", "conf"} }
 func (c *configSubcommand) Description() string {
-	return "show or edit settings (delegates to handleConfigCommand)"
+	return "open the settings, or show and change one"
 }
-func (c *configSubcommand) Usage() string { return "/config [args...]" }
+
+func (c *configSubcommand) Usage() string {
+	return "/config [provider NAME | model NAME | keys | key remove | get KEY | set KEY VALUE]"
+}
+
 func (c *configSubcommand) Handle(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
-	return m.handleConfigCommand(args, text)
+	return m.handleConfigCommand(append([]string{"/config"}, args...), text)
 }
 
 func init() {

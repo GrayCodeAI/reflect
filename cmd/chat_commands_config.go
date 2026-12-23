@@ -21,44 +21,21 @@ func (m *chatModel) handleConfigCommand(parts []string, text string) (tea.Model,
 
 	switch command.Action {
 	case configfeature.ActionProvider:
-		if err := reflectconfig.SetGlobalSetting("provider", command.Value); err != nil {
+		scope, err := m.chooseProvider(command.Value)
+		if err != nil {
 			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 			return m, nil
 		}
-		m.adoptSavedSelection()
-		modelCacheMu.RLock()
-		cached, cacheHit := modelCache[m.session.Provider()]
-		modelCacheMu.RUnlock()
-		if cacheHit && len(cached) > 0 {
-			m.session.SetModel(cached[0].ID)
-			_ = reflectconfig.SetGlobalSetting("model", cached[0].ID)
-		}
-		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Provider set to: %s\nModel: %s\nSaved in relay (provider.json).", command.Value, m.session.Model())})
+		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Provider set to: %s\nModel: %s\n%s", m.session.Provider(), m.session.Model(), scope)})
 		return m, nil
 
 	case configfeature.ActionModel:
-		value := command.Value
-		known := configModelChoices(m.configModelOptions, false)
-		if len(known) > 0 {
-			found := false
-			for i, name := range known {
-				if strings.EqualFold(name, value) || strings.EqualFold(m.configModelOptions[i].ID, value) {
-					value = m.configModelOptions[i].ID
-					found = true
-					break
-				}
-			}
-			if !found {
-				m.messages = append(m.messages, displayMsg{role: "error", content: "Unknown model: " + value + "\nUse /model to browse available models."})
-				return m, nil
-			}
-		}
-		if err := reflectconfig.SetGlobalSetting("model", value); err != nil {
+		scope, err := m.chooseModel(command.Value)
+		if err != nil {
 			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 			return m, nil
 		}
-		m.adoptSavedSelection()
-		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Model switched to: %s\nSaved in relay (provider.json).", m.session.Model())})
+		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Model switched to: %s (%s)\n%s", m.session.Model(), m.session.Provider(), scope)})
 		return m, nil
 
 	case configfeature.ActionKeys:
@@ -89,10 +66,6 @@ func (m *chatModel) handleConfigCommand(parts []string, text string) (tea.Model,
 		if err := reflectconfig.SetGlobalSetting(command.Key, command.Value); err != nil {
 			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 			return m, nil
-		}
-		switch configfeature.NormalizeKey(command.Key) {
-		case "model", "provider":
-			m.adoptSavedSelection()
 		}
 		m.messages = append(m.messages, displayMsg{role: "system", content: configfeature.UpdatedMessage(command.Key, command.Value)})
 		return m, nil

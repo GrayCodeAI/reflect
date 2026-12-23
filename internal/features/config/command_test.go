@@ -16,6 +16,8 @@ func TestParseCommand(t *testing.T) {
 		{[]string{"/config", "key", "remove"}, ActionRemoveKey, "", ""},
 		{[]string{"/config", "get", "theme"}, ActionGet, "theme", ""},
 		{[]string{"/config", "set", "theme", "dark"}, ActionSet, "theme", "dark"},
+		{[]string{"/config", "set", "model", "model-x"}, ActionModel, "", "model-x"},
+		{[]string{"/config", "set", "Provider", "openai"}, ActionProvider, "", "openai"},
 	}
 	for _, tt := range tests {
 		got, err := ParseCommand(tt.parts)

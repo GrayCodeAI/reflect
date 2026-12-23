@@ -70,7 +70,14 @@ func ParseCommand(parts []string) (Command, error) {
 		return Command{}, &UsageError{Text: "Usage: /config get <key>"}
 	case "set":
 		if len(parts) >= 4 {
-			return Command{Action: ActionSet, Key: parts[2], Value: strings.TrimSpace(strings.Join(parts[3:], " "))}, nil
+			value := strings.TrimSpace(strings.Join(parts[3:], " "))
+			switch NormalizeKey(parts[2]) {
+			case "provider":
+				return Command{Action: ActionProvider, Value: value}, nil
+			case "model":
+				return Command{Action: ActionModel, Value: value}, nil
+			}
+			return Command{Action: ActionSet, Key: parts[2], Value: value}, nil
 		}
 		return Command{}, &UsageError{Text: "Usage: /config set <key> <value>"}
 	default:

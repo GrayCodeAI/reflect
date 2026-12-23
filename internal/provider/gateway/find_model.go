@@ -22,32 +22,38 @@ const (
 // FindModel returns the provider that has the model a user calls name, and the
 // provider's own id for it. The provider can be part of the name, as in
 // "openai/gpt-4o". Without one, all providers that are set up are looked at, the
-// chosen one first. ok is false if the model isn't found.
+// chosen one first. The name that lists show is good too, in capitals or not,
+// unless some provider uses the very name as an id. ok is false if the model
+// isn't found.
 func (g *Gateway) FindModel(ctx context.Context, provider, name string) (at, id string, ok bool) {
 	if name = strings.TrimSpace(name); name == "" {
 		return "", "", false
 	}
-	if at, id, ok = g.findModel(ctx, provider, name); ok {
+	if at, id, ok = g.findModel(ctx, provider, name, g.modelOf); ok {
 		return at, id, true
 	}
 	// Ollama may have got the model after its list was read.
-	if provider = NormalizeProviderID(provider); provider != "" && provider != ollama || g.readOllama(ctx) != nil {
-		return "", "", false
+	if provider = NormalizeProviderID(provider); (provider == "" || provider == ollama) && g.readOllama(ctx) == nil {
+		if at, id, ok = g.findModel(ctx, provider, name, g.modelOf); ok {
+			return at, id, true
+		}
 	}
-	return g.findModel(ctx, provider, name)
+	return g.findModel(ctx, provider, name, g.modelShownAs)
 }
 
-func (g *Gateway) findModel(ctx context.Context, provider, name string) (at, id string, ok bool) {
+func (g *Gateway) findModel(ctx context.Context, provider, name string, in func(ctx context.Context, provider, name string) (id string, ok bool)) (at, id string, ok bool) {
 	if provider = NormalizeProviderID(provider); provider != "" {
-		id, ok = g.modelOf(ctx, provider, name)
-		return provider, id, ok
+		if id, ok = in(ctx, provider, name); !ok {
+			return "", "", false
+		}
+		return provider, id, true
 	}
 	chosen, best := NormalizeProviderID(g.ActiveSelection(ctx).Provider), 0
 	for _, candidate := range g.Gateways(ctx) {
 		if !candidate.DeploymentConfigured {
 			continue
 		}
-		found, has := g.modelOf(ctx, candidate.ID, name)
+		found, has := in(ctx, candidate.ID, name)
 		if !has {
 			continue
 		}
@@ -75,6 +81,17 @@ func (g *Gateway) modelOf(ctx context.Context, provider, name string) (string, b
 			if m.ID == wanted || m.CanonicalID == wanted || m.CanonicalID == canonical || m.ID == wanted+":latest" {
 				return m.ID, true
 			}
+		}
+	}
+	return "", false
+}
+
+// modelShownAs returns the id of the model that provider's list shows as name.
+func (g *Gateway) modelShownAs(ctx context.Context, provider, name string) (string, bool) {
+	models, _ := g.ListModels(ctx, provider, false)
+	for _, m := range models {
+		if strings.EqualFold(m.DisplayName, name) || strings.EqualFold(m.ID, name) {
+			return m.ID, true
 		}
 	}
 	return "", false
@@ -133,6 +150,12 @@ func (g *Gateway) readOllama(ctx context.Context) error {
 		ollamaList.address, ollamaList.read = address, time.Now()
 	}
 	return ollamaList.err
+}
+
+// LearnOllamaModels reads what Ollama has if that is the provider, and reports
+// whether it answered. Without this it has no model to start with.
+func (g *Gateway) LearnOllamaModels(ctx context.Context, provider string) bool {
+	return NormalizeProviderID(provider) == ollama && g.readOllama(ctx) == nil
 }
 
 // CheckOllama says why Ollama can't answer with the model, or returns nil.

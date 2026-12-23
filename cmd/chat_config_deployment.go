@@ -253,7 +253,9 @@ func configCredentialRejected(err error) bool {
 }
 
 func (m chatModel) rebuildSessionTransport() (chatModel, tea.Cmd) {
-	m.settings = reflectconfig.LoadSettings()
+	if settings, err := loadEffectiveSettings(); err == nil {
+		m.settings = settings
+	}
 	m.syncSessionSelection()
 	selection := reflectconfig.EffectiveSelectionWithSettings(context.Background(), m.settings, reflectconfig.SelectionOptions{
 		ProviderOverride: firstNonEmptyTrimmed(m.session.Provider(), m.settings.Provider),

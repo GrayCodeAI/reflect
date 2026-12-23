@@ -959,32 +959,12 @@ func (m chatModel) selectConfigModelFromOptions(opts []configModelOption) (chatM
 		return m, nil
 	}
 	selected := opts[m.configSel]
-	modelID := selected.ID
-	if err := reflectconfig.SetGlobalSetting("model", modelID); err != nil {
+	provider := firstNonEmptyTrimmed(m.configModelProvider, selected.GatewayID, selected.ProviderID)
+	if _, err := m.choose(provider, selected.ID); err != nil {
 		m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 		return m.closeConfigPanel(), nil
 	}
-	m.session.SetModel(modelID)
-	// Same precedence as before (manual pick > gateway > provider), but a
-	// failed provider persist is surfaced instead of silently dropped.
-	provider := ""
-	if gw := strings.TrimSpace(m.configModelProvider); gw != "" {
-		provider = gw
-	} else if gw := strings.TrimSpace(selected.GatewayID); gw != "" {
-		provider = gw
-	} else if prov := strings.TrimSpace(selected.ProviderID); prov != "" {
-		provider = prov
-	}
-	if provider != "" {
-		if err := reflectconfig.SetGlobalSetting("provider", provider); err != nil {
-			m.messages = append(m.messages, displayMsg{role: "error", content: "model set, but saving provider failed: " + err.Error()})
-		}
-	}
-	m.applyModelThinkingPref(selected)
-	m.adoptSavedSelection()
-	next, cmd := m.rebuildSessionTransport()
-	next.invalidateConnStatus()
-	next = next.stopConfigModelSearch(true)
+	next := m.stopConfigModelSearch(true)
 	next = next.closeConfigPanel()
 	if !activeModelSetup(next.settings, next.session).NeedsSetup {
 		next.messages = append(next.messages, displayMsg{
@@ -992,7 +972,7 @@ func (m chatModel) selectConfigModelFromOptions(opts []configModelOption) (chatM
 			content: next.session.Model(),
 		})
 	}
-	return next, cmd
+	return next, nil
 }
 
 func (m chatModel) toggleConfigModelThinking() (chatModel, tea.Cmd) {
@@ -1031,19 +1011,4 @@ func (m chatModel) toggleConfigModelThinking() (chatModel, tea.Cmd) {
 		m.session.SetThinkingEnabled(&next)
 	}
 	return m, nil
-}
-
-func (m chatModel) applyModelThinkingPref(selected configModelOption) {
-	if m.session == nil {
-		return
-	}
-	settings := reflectconfig.LoadSettings()
-	provider := strings.TrimSpace(m.configModelProvider)
-	if provider == "" {
-		provider = strings.TrimSpace(selected.GatewayID)
-	}
-	if provider == "" {
-		provider = strings.TrimSpace(selected.ProviderID)
-	}
-	m.session.SetThinkingEnabled(reflectconfig.ResolveThinkingForModel(settings, selected.ID, provider))
 }

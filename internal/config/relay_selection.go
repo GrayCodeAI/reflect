@@ -33,7 +33,11 @@ func effectiveSelection(ctx context.Context, custom []gateway.CustomProviderConf
 	if provider, model, ok := engine.FindModel(ctx, opts.ProviderOverride, opts.ModelOverride); ok {
 		opts.ProviderOverride, opts.ModelOverride = provider, model
 	}
-	return engine.EffectiveSelection(ctx, opts)
+	selection := engine.EffectiveSelection(ctx, opts)
+	if selection.Model == "" && engine.LearnOllamaModels(ctx, selection.Provider) {
+		selection = engine.EffectiveSelection(ctx, opts)
+	}
+	return selection
 }
 
 // UseOllama lets this process use Ollama without setting it up first if the
@@ -119,6 +123,18 @@ func SetActiveProvider(ctx context.Context, provider string) error {
 		return err
 	}
 	return engine.SetActiveProvider(ctx, provider)
+}
+
+// SetActiveSelection persists the choice of a provider together with its model.
+func SetActiveSelection(ctx context.Context, provider, modelID string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	engine, err := newRelayEngine()
+	if err != nil {
+		return err
+	}
+	return engine.SetSelection(ctx, provider, modelID)
 }
 
 func stripHostModelSelection(s Settings) Settings {

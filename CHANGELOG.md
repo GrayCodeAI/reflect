@@ -128,6 +128,11 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - Headless runs say once what went wrong, without the log lines of every attempt. Warnings are one line each.
 - Error messages no longer name the commands `/models` and `/provider`, which don't exist.
 - A model that can't use tools is refused with that reason and a way to find another one. With Relay's next version the message also names what is missing.
+- `/model NAME` in the terminal UI finds the model with every provider that is set up, as `--model` does. It only knew the list that was open last.
+- `/config provider NAME` also switches to a model of that provider. The chat kept its model, so its messages still went to the former provider.
+- `/config provider`, `model`, `get`, `set` and `key remove` work as documented. Each was refused as an unknown action, or did something else.
+- `/refactor PATH` keeps to that path. It worked on the whole project.
+- `reflect --provider ollama` works at the first start without `--model`. It said that no model was chosen.
 
 ## [1.3.1] — 2026-12-15
 

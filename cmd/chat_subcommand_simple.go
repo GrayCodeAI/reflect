@@ -188,11 +188,11 @@ func init() {
 		},
 	})
 
-	// /parallel — run commands in parallel
+	// /parallel — run tasks in parallel
 	subcommandRegistry.Register(&delegatingCommand{
 		name:        "parallel",
-		description: "run commands in parallel (delegates to handleParallelCommand)",
-		usage:       "/parallel [args...]",
+		description: "work on several tasks at once, each with an agent of its own",
+		usage:       "/parallel <number> <task> | <task> | …",
 		handler: func(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
 			return m.handleParallelCommand(append([]string{"/parallel"}, args...), text)
 		},
@@ -728,21 +728,21 @@ func init() {
 		name        string
 		description string
 	}{
-		{"export", "export session to JSON (delegates to handleSessionCommand)"},
-		{"rename", "rename the current session (delegates to handleSessionCommand)"},
-		{"tag", "tag the current session (delegates to handleSessionCommand)"},
-		{"session", "show current session info (delegates to handleSessionCommand)"},
-		{"share", "share session (delegates to handleSessionCommand)"},
-		{"search", "search across sessions (delegates to handleSessionCommand)"},
-		{"clean", "clean up old sessions (delegates to handleSessionCommand)"},
-		{"compress", "compress session storage (delegates to handleSessionCommand)"},
-		{"integrity", "verify session integrity (delegates to handleSessionCommand)"},
-		{"retry", "retry the last failed action (delegates to handleSessionCommand)"},
-		{"rewind", "rewind to a previous checkpoint (delegates to handleSessionCommand)"},
-		{"fork", "fork the current session (delegates to handleSessionCommand)"},
-		{"tree", "show the conversation tree, marking the active leaf (delegates to handleSessionCommand)"},
-		{"clone", "clone the current session under a new ID (delegates to handleSessionCommand)"},
-		{"new", "start a new session (delegates to handleSessionCommand)"},
+		{"export", "export session to JSON"},
+		{"rename", "rename the current session"},
+		{"tag", "tag the current session"},
+		{"session", "show current session info"},
+		{"share", "share session"},
+		{"search", "search across sessions"},
+		{"clean", "clean up old sessions"},
+		{"compress", "compress session storage"},
+		{"integrity", "verify session integrity"},
+		{"retry", "retry the last failed action"},
+		{"rewind", "take the conversation back to an earlier message"},
+		{"fork", "fork the current session"},
+		{"tree", "show the conversation tree, marking the active leaf"},
+		{"clone", "clone the current session under a new ID"},
+		{"new", "start a new session"},
 	}
 	for _, sd := range sessionDelegates {
 		name := sd.name
@@ -882,7 +882,7 @@ func init() {
 	// /drop — drop the last N messages from context
 	subcommandRegistry.Register(&delegatingCommand{
 		name:        "drop",
-		description: "drop the last N messages from context (delegates to handleSessionCommand)",
+		description: "drop the last N messages from context",
 		usage:       "/drop [N]",
 		handler: func(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
 			return m.handleSessionCommand("/drop", append([]string{"/drop"}, args...), text)
@@ -1063,7 +1063,7 @@ func init() {
 	// /image — handle image input
 	subcommandRegistry.Register(&delegatingCommand{
 		name:        "image",
-		description: "add an image to the conversation (delegates to handleImageCommand)",
+		description: "add an image to the conversation",
 		usage:       "/image <path>",
 		handler: func(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
 			return m.handleImageCommand(append([]string{"/image"}, args...), text)

@@ -31,66 +31,26 @@ func (mo *modelSubcommand) Handle(m *chatModel, args []string, text string) (tea
 		m.messages = append(m.messages, displayMsg{role: "error", content: "Usage: /model <model-name> or /model set <model-name>\nOpen /model with no args to browse; press t to toggle Think."})
 		return m, nil
 	}
-	var selected *configModelOption
-	known := configModelChoices(m.configModelOptions, false)
-	if len(known) > 0 {
-		found := false
-		for i, k := range known {
-			if strings.EqualFold(k, arg) || strings.EqualFold(m.configModelOptions[i].ID, arg) {
-				arg = m.configModelOptions[i].ID
-				opt := m.configModelOptions[i]
-				selected = &opt
-				found = true
-				break
-			}
-		}
-		if !found {
-			hint := "Unknown model: " + arg + "\nAvailable models for " + m.session.Provider() + ":\n"
-			max := 10
-			if len(known) < max {
-				max = len(known)
-			}
-			for _, k := range known[:max] {
-				hint += "  " + k + "\n"
-			}
-			if len(known) > 10 {
-				hint += fmt.Sprintf("  ... and %d more (use /model to browse)", len(known)-10)
-			}
-			m.messages = append(m.messages, displayMsg{role: "error", content: hint})
-			return m, nil
-		}
-	}
-	if reflectconfig.DeploymentRoutingEnabled(m.settings) {
-		arg = reflectconfig.ResolveCanonicalModel(arg)
-	}
-	prevModel := m.session.Model()
-	if strings.EqualFold(strings.TrimSpace(prevModel), strings.TrimSpace(arg)) {
-		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Already using %s — no change.", prevModel)})
-		return m, nil
-	}
-	if err := reflectconfig.SetGlobalSetting("model", arg); err != nil {
+	was, wasAt := m.session.Model(), m.session.Provider()
+	scope, err := m.chooseModel(arg)
+	if err != nil {
 		m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 		return m, nil
 	}
-	msgCount := len(m.session.RawMessages())
-	m.session.SetModel(arg)
-	if selected != nil {
-		m.applyModelThinkingPref(*selected)
-	} else {
-		provider := ""
-		if m.session != nil {
-			provider = m.session.Provider()
-		}
-		m.session.SetThinkingEnabled(reflectconfig.ResolveThinkingForModel(reflectconfig.LoadSettings(), arg, provider))
+	model, provider := m.session.Model(), m.session.Provider()
+	if model == was && provider == wasAt {
+		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Already using %s — no change.", model)})
+		return m, nil
 	}
-	thinkLabel := reflectconfig.FormatModelThinkingLabel(
-		selected != nil && reflectconfig.ModelCapabilitySupportsThinking(selected.Capabilities),
-		reflectconfig.ThinkingPrefForModel(reflectconfig.LoadSettings(), arg),
-		m.session.Provider(),
+	option, _ := lookupModelOption(provider, model)
+	think := reflectconfig.FormatModelThinkingLabel(
+		reflectconfig.ModelCapabilitySupportsThinking(option.Capabilities),
+		reflectconfig.ThinkingPrefForModel(reflectconfig.LoadSettings(), model),
+		provider,
 	)
 	m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf(
-		"Model switched: %s → %s (Think: %s)\nConversation history preserved (%d messages); new requests use the new model.\nSaved in relay (provider.json). Use /model and press t to toggle Think.",
-		prevModel, m.session.Model(), thinkLabel, msgCount,
+		"Model switched: %s → %s (%s, Think: %s)\nThe conversation goes on with it (%d messages). %s\nOpen /model and press t to toggle Think.",
+		was, model, provider, think, len(m.session.RawMessages()), scope,
 	)})
 	return m, nil
 }
