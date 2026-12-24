@@ -18,6 +18,30 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ## [Unreleased]
 
+### Added
+
+- **ACP session recovery:** `session/load` replays tool calls with their results, without running anything again. New `session/resume` restores a session without replaying it. `session/list` returns ACP v1's fields and filters by folder. Sessions offer their work modes in the ACP v1 form.
+- **ACP client MCP servers:** servers in `mcpServers` join the session, and their tools ask for permission. Reflect tells the user about each server it can't use.
+- **`stop_reason`** in `reflect exec` output, daemon chat responses and RPC `agent_settled` events says why a turn ended early.
+
+### Changed
+
+- `reflect exec` and `reflect -p` exit with an error when the turn ends before the request is finished: at a turn, usage or output limit, in a loop, or with checks still failing. They used to report success.
+- ACP prompts that fail return a JSON-RPC error instead of the stop reason `refusal`.
+
+### Security
+
+- Reflect no longer sends a prompt to another provider when the selected one is Ollama or one of your `custom_providers` and can't be used, for example because its key is missing. It stops and says so. It used to switch to any configured provider, cloud ones included, without telling you.
+
+### Fixed
+
+- `reflect exec --output-format json` exits 1 when the run fails. It used to exit 0.
+- `"tools": true` in a `custom_providers` entry no longer makes every chat with that provider fail.
+- `reflect -p` starts without the model catalog when the selected provider is one of your `custom_providers`.
+- ACP `session/load` works in the folder the client names. It used to stay in the folder the session was saved with.
+- Asking the council no longer limits the rest of the session to one turn.
+- Missions no longer count a worker, a validation or a plan that was cut off as finished.
+
 ## [1.3.1] — 2026-12-15
 
 ### Security

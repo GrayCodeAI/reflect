@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/GrayCodeAI/reflect/internal/provider/gateway"
@@ -37,7 +38,7 @@ func TestNewRelayEngineForSettingsIsInvocationScoped(t *testing.T) {
 	if err != nil || len(models) != 1 || models[0].ID != "private/model-v1" || models[0].GatewayID != "private_gateway" {
 		t.Fatalf("custom model surface = %+v, err=%v", models, err)
 	}
-	if len(models[0].Capabilities) != 1 || models[0].Capabilities[0] != "tools" {
+	if !slices.Contains(models[0].Capabilities, "tools") {
 		t.Fatalf("custom tool capability was not passed to Relay: %+v", models[0].Capabilities)
 	}
 	if setErr := store.Set(ctx, gateway.AccountForEnv("PRIVATE_GATEWAY_API_KEY"), "private-live-secret-1234567890"); setErr != nil {

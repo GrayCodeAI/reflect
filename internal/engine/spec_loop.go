@@ -369,6 +369,10 @@ func executeFreshSpecSlice(ctx context.Context, sub *Session, prompt string) (st
 			if errMsg == "" {
 				errMsg = ev.Content
 			}
+		case "done":
+			if err := ev.Incomplete(); err != nil && errMsg == "" {
+				errMsg = err.Error()
+			}
 		}
 	}
 	if errMsg != "" {

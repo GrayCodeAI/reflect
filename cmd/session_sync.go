@@ -73,6 +73,9 @@ func (m *chatModel) bootstrapSessionForChat() error {
 		return nil
 	}
 	selection := resolveSelection(m.settings)
+	if err := checkPrivateProvider(m.settings, selection); err != nil {
+		return err
+	}
 	if strings.TrimSpace(selection.Provider) == "" || strings.TrimSpace(selection.Model) == "" {
 		return fmt.Errorf("no model selected — open /config, go to Models, and pick one")
 	}

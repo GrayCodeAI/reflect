@@ -809,6 +809,25 @@ func bool2tag(isErr bool) string {
 	return "pipeline_stop"
 }
 
+// RedactedInput returns a call's input and one-line summary with secrets
+// redacted, for hosts that show them. The input is nil when its redacted form
+// is no longer valid.
+func (s *ToolService) RedactedInput(name string, args map[string]any) (input map[string]any, summary string) {
+	summary = ToolActivitySummary(name, args)
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return nil, ""
+	}
+	if s.deps.redactOutput != nil {
+		summary = s.deps.redactOutput(summary)
+		raw = []byte(s.deps.redactOutput(string(raw)))
+	}
+	if json.Unmarshal(raw, &input) != nil {
+		return nil, summary
+	}
+	return input, summary
+}
+
 // ExecuteOne performs the service-owned tool invocation: event
 // emission, permission/approval, tracing, tool context, lookup, timeout,
 // retry, and raw execution. PostProcess and CompleteResult
@@ -816,11 +835,8 @@ func bool2tag(isErr bool) string {
 func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, override tool.Tool, ch chan<- StreamEvent, turn int, intent string) toolExecResult {
 	tc.Arguments = tool.WorkspaceArguments(canonicalToolName(tc.Name), tc.Arguments, s.WorkingDir())
 	result := toolExecResult{tc: tc, state: ToolStateValidating}
-	summary := ToolActivitySummary(tc.Name, tc.Arguments)
-	if s.deps.redactOutput != nil {
-		summary = s.deps.redactOutput(summary)
-	}
-	emitEvent(ctx, ch, StreamEvent{Type: "tool_use", ToolName: tc.Name, ToolID: tc.ID, Content: summary, ToolState: ToolStateValidating})
+	input, summary := s.RedactedInput(tc.Name, tc.Arguments)
+	emitEvent(ctx, ch, StreamEvent{Type: "tool_use", ToolName: tc.Name, ToolID: tc.ID, Content: summary, ToolInput: input, ToolState: ToolStateValidating})
 	var span *oteltrace.Span
 	if s.tracer != nil {
 		_, span = oteltrace.StartToolSpan(ctx, s.tracer, tc.Name, tc.ID)

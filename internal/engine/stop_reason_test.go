@@ -1,0 +1,142 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/GrayCodeAI/reflect/internal/tool"
+	"github.com/GrayCodeAI/reflect/internal/types"
+)
+
+// turnsClient answers each model call with the next scripted turn, then
+// repeats the last.
+type turnsClient struct {
+	turns [][]types.RelayStreamEvent
+	calls int
+}
+
+func (c *turnsClient) Chat(context.Context, []types.RelayMessage, types.ChatOptions) (*types.RelayResponse, error) {
+	return nil, errors.New("not scripted")
+}
+
+func (c *turnsClient) StreamChatContinue(context.Context, []types.RelayMessage, types.ChatOptions, types.ContinuationConfig) (*types.StreamResult, error) {
+	turn := c.turns[min(c.calls, len(c.turns)-1)]
+	c.calls++
+	ch := make(chan types.RelayStreamEvent, len(turn))
+	for _, ev := range turn {
+		ch <- ev
+	}
+	close(ch)
+	return &types.StreamResult{Events: ch}, nil
+}
+
+func (c *turnsClient) ManagesResilience() bool { return true }
+
+type noopTool struct{}
+
+func (noopTool) Name() string                                             { return "Noop" }
+func (noopTool) Description() string                                      { return "does nothing" }
+func (noopTool) Parameters() map[string]interface{}                       { return map[string]interface{}{"type": "object"} }
+func (noopTool) Execute(context.Context, json.RawMessage) (string, error) { return "ok", nil }
+
+func answer(text, stop string) []types.RelayStreamEvent {
+	return []types.RelayStreamEvent{{Type: "content", Content: text}, {Type: "done", StopReason: stop}}
+}
+
+func lastDone(t *testing.T, s *Session) StreamEvent {
+	t.Helper()
+	ch, err := s.Stream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var done StreamEvent
+	for ev := range ch {
+		if ev.Type == "error" {
+			t.Fatalf("error event: %s", ev.Content)
+		}
+		if ev.Type == "done" {
+			done = ev
+		}
+	}
+	if done.Type == "" {
+		t.Fatal("no done event")
+	}
+	return done
+}
+
+// A turn that ends without finishing the request must say so: hosts otherwise
+// report it, commit it or build on it as a completed task.
+func TestStreamReportsWhyTheTurnEnded(t *testing.T) {
+	call := []types.RelayStreamEvent{
+		{Type: "tool_call", ToolCall: &types.ToolCall{ID: "a", Name: "Noop", Arguments: map[string]any{}}},
+		{Type: "done", StopReason: "tool_use"},
+	}
+	for _, tc := range []struct {
+		name  string
+		turns [][]types.RelayStreamEvent
+		setup func(*Session)
+		want  StopReason
+	}{
+		{"complete", [][]types.RelayStreamEvent{answer("all done", "end_turn")}, nil, StopEndTurn},
+		{"complete, OpenAI wording", [][]types.RelayStreamEvent{answer("all done", "stop")}, nil, StopEndTurn},
+		{"cut off", [][]types.RelayStreamEvent{answer("half an ans", "max_tokens")}, nil, StopMaxTokens},
+		{"cut off, OpenAI wording", [][]types.RelayStreamEvent{answer("half an ans", "length")}, nil, StopMaxTokens},
+		{"turn limit", [][]types.RelayStreamEvent{call}, func(s *Session) { setMaxTurns(s, 1) }, StopTurnLimit},
+		{"spend", [][]types.RelayStreamEvent{call}, func(s *Session) {
+			s.LifecycleSvc().Limits().SetMaxBudgetUSD(1)
+			s.RestoreSpendUSD(2)
+		}, StopUsageLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewSession("", "mock-model", "test", tool.NewRegistry(noopTool{}))
+			s.SetTestClient(&turnsClient{turns: tc.turns})
+			if tc.setup != nil {
+				tc.setup(s)
+			}
+			s.AddUser("please refactor the parser module")
+			done := lastDone(t, s)
+			if done.StopReason != tc.want {
+				t.Fatalf("stop reason = %q, want %q", done.StopReason, tc.want)
+			}
+			if err := done.Incomplete(); (err == nil) != (tc.want == StopEndTurn) {
+				t.Fatalf("Incomplete() = %v", err)
+			}
+		})
+	}
+}
+
+func TestIncompleteIgnoresOtherEvents(t *testing.T) {
+	for _, ev := range []StreamEvent{{Type: "content"}, {Type: "done"}, {Type: "error", StopReason: StopLoop}} {
+		if err := ev.Incomplete(); err != nil {
+			t.Errorf("%+v: %v", ev, err)
+		}
+	}
+	var incomplete *IncompleteError
+	if err := (StreamEvent{Type: "done", StopReason: StopLoop}).Incomplete(); !errors.As(err, &incomplete) || incomplete.Reason != StopLoop {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// Asking the council once limited the user's own conversation to one turn.
+func TestCouncilQueryKeepsTheSessionsTurnLimit(t *testing.T) {
+	s := NewSession("", "mock-model", "test", tool.NewRegistry(noopTool{}))
+	s.SetTestClient(&turnsClient{turns: [][]types.RelayStreamEvent{answer("an opinion", "end_turn")}})
+	setMaxTurns(s, 25)
+	_, _ = councilQuery(t.Context(), s, "mock-model", "which design is better?")
+	if got := s.LifecycleSvc().Limits().MaxTurns(); got != 25 {
+		t.Fatalf("the session's turn limit is now %d", got)
+	}
+}
+
+func TestRedactedInputKeepsSecretsOut(t *testing.T) {
+	s := NewSession("", "mock-model", "test", tool.NewRegistry(noopTool{}))
+	secret := "ghp_" + strings.Repeat("a1B2", 9)
+	input, summary := s.Tools().RedactedInput("Bash", map[string]any{"command": "curl -H 'Authorization: token " + secret + "' x"})
+	raw, _ := json.Marshal(input)
+	if strings.Contains(string(raw), secret) || strings.Contains(summary, secret) {
+		t.Fatalf("secret shown: %s / %s", raw, summary)
+	}
+}

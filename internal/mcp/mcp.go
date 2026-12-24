@@ -26,6 +26,9 @@ var clientVersion = reflectmod.Version
 // this package without creating an import cycle with cmd.
 func SetClientVersion(v string) { clientVersion = v }
 
+// ClientVersion returns the version SetClientVersion set.
+func ClientVersion() string { return clientVersion }
+
 // Server represents a connected MCP server.
 type Server struct {
 	Name       string

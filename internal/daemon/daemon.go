@@ -270,6 +270,9 @@ type ChatResponse struct {
 	// under-cap response is unchanged.
 	DroppedQueuedPrompts int    `json:"dropped_queued_prompts,omitempty"`
 	Notice               string `json:"notice,omitempty"`
+	// StopReason is set when the request was left unfinished, for example
+	// "turn_limit" (engine.StopReason).
+	StopReason string `json:"stop_reason,omitempty"`
 }
 
 // Session tracks an active daemon session.
@@ -1323,7 +1326,7 @@ func streamSSE(s *Server, w http.ResponseWriter, r *http.Request, events <-chan 
 	flusher, _ := w.(http.Flusher)
 	rc := http.NewResponseController(w)
 	var totalIn, totalOut, turns int
-	var streamErr string
+	var streamErr, stopReason string
 	var droppedQueued int
 	var lastBrowserStatus string
 
@@ -1367,6 +1370,9 @@ func streamSSE(s *Server, w http.ResponseWriter, r *http.Request, events <-chan 
 				if droppedQueued > 0 {
 					donePayload["dropped_queued_prompts"] = droppedQueued
 				}
+				if stopReason != "" {
+					donePayload["stop_reason"] = stopReason
+				}
 				doneData, _ := json.Marshal(donePayload)
 				if writeSSE(w, rc, "event: done\ndata: %s\n\n", doneData) {
 					flushSSE(flusher)
@@ -1402,6 +1408,8 @@ func streamSSE(s *Server, w http.ResponseWriter, r *http.Request, events <-chan 
 					totalOut += ev.Usage.CompletionTokens
 					turns++
 				}
+			case "done":
+				stopReason = unfinished(ev)
 			case "notice":
 				// Queued-prompt cap drop: the delivered turns
 				// succeeded, so this is not an error — write one
@@ -1465,7 +1473,7 @@ func (s *Server) abortStreamedSession(sessionID string) {
 func writeJSONResponse(s *Server, w http.ResponseWriter, events <-chan engine.StreamEvent, sessionID string, req ChatRequest, sess *engine.Session, saved *reflectsession.Session, start time.Time) {
 	var response strings.Builder
 	var totalIn, totalOut, turns int
-	var streamErr string
+	var streamErr, stopReason string
 	var droppedQueued int
 	var notice string
 
@@ -1479,6 +1487,8 @@ func writeJSONResponse(s *Server, w http.ResponseWriter, events <-chan engine.St
 				totalOut += ev.Usage.CompletionTokens
 				turns++
 			}
+		case "done":
+			stopReason = unfinished(ev)
 		case "notice":
 			// Queued-prompt cap drop: surface in response
 			// metadata below; the delivered response itself
@@ -1519,7 +1529,17 @@ func writeJSONResponse(s *Server, w http.ResponseWriter, events <-chan engine.St
 		Duration:             time.Since(start).Round(time.Millisecond).String(),
 		DroppedQueuedPrompts: droppedQueued,
 		Notice:               notice,
+		StopReason:           stopReason,
 	})
+}
+
+// unfinished returns the stop reason of a "done" event that left the request
+// unfinished, else "".
+func unfinished(ev engine.StreamEvent) string {
+	if ev.Incomplete() == nil {
+		return ""
+	}
+	return string(ev.StopReason)
 }
 
 func validSessionID(id string) bool {

@@ -437,7 +437,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 				if preResult.CacheHit && preResult.CachedResponse != "" {
 					emit(StreamEvent{Type: "content", Content: preResult.CachedResponse})
 					s.Persistence().AppendAssistantJournaled(types.RelayMessage{Role: "assistant", Content: preResult.CachedResponse})
-					emit(StreamEvent{Type: "done"})
+					emit(StreamEvent{Type: "done", StopReason: StopEndTurn})
 					return
 				}
 				if preResult.InjectionRisk != nil && preResult.InjectionRisk.IsRisky {
@@ -893,7 +893,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		limits.SetCostUSD(s.CostValue().TotalUSD())
 		if limits.MaxBudgetUSD() > 0 && s.CostValue().TotalUSD() >= limits.MaxBudgetUSD() {
 			emit(StreamEvent{Type: "content", Content: fmt.Sprintf("\n\nBudget limit reached ($%.2f spent of $%.2f).", s.CostValue().TotalUSD(), limits.MaxBudgetUSD())})
-			emit(StreamEvent{Type: "done"})
+			emit(StreamEvent{Type: "done", StopReason: StopUsageLimit})
 			return
 		}
 
@@ -978,7 +978,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		// continuation and exposes one normalized stream to Reflect. Legacy clients
 		// retain the historical synthetic turn so injected integrations do not
 		// change behavior while they migrate to the facade.
-		if allowTools && !managesResilience && stopReason == "max_tokens" && len(toolCalls) == 0 && recoveryCount < maxRecoveryRetries {
+		if allowTools && !managesResilience && finalStopReason(stopReason) == StopMaxTokens && len(toolCalls) == 0 && recoveryCount < maxRecoveryRetries {
 			recoveryCount++
 			assistantThinking := thinkingContent.String()
 			if strings.TrimSpace(assistantThinking) == "" {
@@ -997,6 +997,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		// end-of-turn re-runs verification even without another tracked
 		// edit. Caps exhausted conclude the cycle with a summary instead
 		// of looping forever.
+		doneReason := finalStopReason(stopReason)
 		if len(toolCalls) == 0 && allowTools && !smallTalk && verifyDirty && s.verifyLoopEnabled() && ctx.Err() == nil {
 			outcome, round := s.postEditVerify(ctx, &verifyCycle)
 			switch outcome {
@@ -1019,6 +1020,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 				emit(StreamEvent{Type: "tool_result", ToolName: "AutoVerify", ToolState: ToolStateCompleted, Content: verifyCycle.Summary()})
 			case verifyloop.OutcomeExhausted:
 				verifyDirty = false
+				doneReason = StopChecksFailed
 				summary := s.verifyExhaustionSummary(ctx, verifyCycle)
 				emit(StreamEvent{Type: "tool_result", ToolName: "AutoVerify", ToolState: ToolStateFailed, Content: summary})
 				emit(StreamEvent{Type: "content", Content: "\n\n" + summary})
@@ -1060,7 +1062,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 					}(textContent.String())
 				}
 			}
-			emit(StreamEvent{Type: "done"})
+			emit(StreamEvent{Type: "done", StopReason: doneReason})
 			// Integration pipeline: end-session (assess, learn, store experience)
 			if s.LifecycleSvc().Pipeline() != nil {
 				taskGoal := ""

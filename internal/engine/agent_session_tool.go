@@ -561,6 +561,11 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 			b.WriteString(ev.Content)
 		case "error":
 			streamErr = errors.New(ev.Content)
+		case "done":
+			// The parent model judges the partial output, so tell it.
+			if err := ev.Incomplete(); err != nil {
+				fmt.Fprintf(&b, "\n\n[Sub-agent %s]", err)
+			}
 		}
 	}
 

@@ -1730,6 +1730,10 @@ type StreamEvent struct {
 	// ToolState and ToolReason are populated for tool lifecycle events.
 	ToolState  ToolState
 	ToolReason ToolTerminalReason
+	// ToolInput is the redacted input of a "tool_use" event.
+	ToolInput map[string]any
+	// StopReason is set on "done" events; see StreamEvent.Incomplete.
+	StopReason StopReason
 	Usage      *StreamUsage // usage data for this event
 	// Compaction metadata (Type == "compact")
 	TokensBefore int

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -29,10 +30,8 @@ func NewWorkspaceServer(factory WorkspaceFactory) *Server {
 type workspaceParams struct {
 	SessionID string `json:"sessionId"`
 	CWD       string `json:"cwd"`
-	// McpServers is the ACP v1 session/new client-supplied MCP server list.
-	// Reflect hosts its own tools and does not adopt client MCP servers;
-	// the field is accepted (spec-shaped clients must send it) and ignored.
-	McpServers []json.RawMessage `json:"mcpServers"`
+	// McpServers are the client's own MCP servers (see addClientMCP).
+	McpServers []MCPServer `json:"mcpServers,omitempty"`
 }
 
 func resolveWorkspace(cwd string) (string, error) {
@@ -160,44 +159,62 @@ func (s *Server) handleSetWorkspace(msg rpcMessage) {
 		s.writeError(msg.ID, errCodeMethodNotFound, "workspace changes are unavailable")
 		return
 	}
-	s.mu.Lock()
-	as := s.sessions[p.SessionID]
-	busy := as != nil && as.cancel != nil
-	s.mu.Unlock()
-	if as == nil || busy {
-		s.writeError(msg.ID, errCodeInvalidParams, "an idle, loaded session is required")
+	as, code, err := s.moveSession(p.SessionID, p.CWD)
+	if err != nil {
+		s.writeError(msg.ID, code, err.Error())
 		return
 	}
-	next, err := s.buildSessionForConsent(p.SessionID, p.CWD)
+	s.reply(msg.ID, workspaceParams{SessionID: p.SessionID, CWD: as.sess.WorkingDir()})
+}
+
+// moveSession makes the idle, loaded session id work in cwd and returns it.
+// An empty cwd, or the one it already has, changes nothing. On failure it
+// returns the JSON-RPC error code.
+func (s *Server) moveSession(id, cwd string) (*acpSession, int, error) {
+	s.mu.Lock()
+	as := s.sessions[id]
+	busy := as != nil && as.cancel != nil
+	s.mu.Unlock()
+	if as == nil {
+		return nil, errCodeInvalidParams, errors.New("an idle, loaded session is required")
+	}
+	if cwd == "" || s.workspaceFactory == nil {
+		return as, 0, nil
+	}
+	if path, err := resolveWorkspace(cwd); err == nil && path == as.sess.WorkingDir() {
+		return as, 0, nil
+	}
+	if busy {
+		return nil, errCodeInvalidParams, errors.New("an idle, loaded session is required")
+	}
+	next, err := s.buildSessionForConsent(id, cwd)
 	if err != nil {
-		s.writeError(msg.ID, errCodeInvalidParams, err.Error())
-		return
+		return nil, errCodeInvalidParams, err
 	}
 	// Apply controls before attaching the saved journal so a workspace move
 	// never manufactures a second mode-change event.
 	if err := next.SetWorkMode(as.sess.WorkMode()); err != nil {
-		s.writeError(msg.ID, errCodeInvalidParams, err.Error())
-		return
+		return nil, errCodeInvalidParams, err
 	}
 	if err := next.RestoreConversation(as.sess.RawMessages(), as.sess.JournalWire()); err != nil {
-		s.writeError(msg.ID, errCodeInternal, err.Error())
-		return
+		return nil, errCodeInternal, err
 	}
 	next.RestoreSpendUSD(as.sess.SpentUSD())
 	prevUsage := as.sess.CostValue().Snapshot()
 	next.RestoreTokenCounts(prevUsage.PromptTokens, prevUsage.CompletionTokens, prevUsage.CacheReadTokens, prevUsage.CacheWriteTokens)
+	problems := s.addClientMCP(next, as.mcp)
 	record := *as.record
-	updated := s.bindSession(p.SessionID, next, &record)
-	updated.lock = as.lock
+	updated := s.bindSession(id, next, &record)
+	updated.lock, updated.mcp = as.lock, as.mcp
 	if err := updated.persist(); err != nil {
-		s.writeError(msg.ID, errCodeInternal, err.Error())
-		return
+		return nil, errCodeInternal, err
 	}
 	s.mu.Lock()
-	s.sessions[p.SessionID] = updated
+	s.sessions[id] = updated
 	as.retire()
 	s.mu.Unlock()
-	s.reply(msg.ID, workspaceParams{SessionID: p.SessionID, CWD: next.WorkingDir()})
+	s.reportMCP(id, problems)
+	return updated, 0, nil
 }
 
 func lockSession(id string) (*session.LockFile, error) {

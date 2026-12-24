@@ -10,14 +10,14 @@
 // method-not-found rather than being misinterpreted.
 //
 // Scope: the core agent-side methods (initialize, session/new, session/load,
-// session/prompt, session/cancel), streamed session/update notifications, and
+// session/resume, session/list, session/close, session/prompt, session/cancel), streamed session/update notifications, and
 // client-routed tool approvals via session/request_permission mapped onto
 // the permission engine's bool callback (allow once / reject once, plus
 // session-scoped exact always outcomes). Extension-consent decisions during
-// session builds bridge onto the same request (consent.go). File
-// reads/writes use reflect's local tools; client fs routing and
-// client-supplied MCP servers (session/new mcpServers) are accepted and
-// ignored — reflect hosts its own tools.
+// session builds bridge onto the same request (consent.go). Loading a session
+// replays its messages and tool calls; resuming one does not. The client's MCP
+// servers join the session's tools (mcp.go). File reads/writes use reflect's
+// local tools: the client's fs and terminal methods are never called.
 package acp
 
 import (
@@ -40,6 +40,7 @@ import (
 	agentcontracts "github.com/GrayCodeAI/reflect/internal/contracts/agent"
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/extensionconsent"
+	"github.com/GrayCodeAI/reflect/internal/mcp"
 	"github.com/GrayCodeAI/reflect/internal/session"
 	statussnapshot "github.com/GrayCodeAI/reflect/internal/status"
 	"github.com/GrayCodeAI/reflect/internal/taskruntime"
@@ -78,6 +79,7 @@ type rpcError struct {
 type Server struct {
 	factory          SessionFactory
 	workspaceFactory WorkspaceFactory
+	loadMCP          MCPLoader
 
 	// store is the durable attachment service for inline image admission.
 	// When nil, image prompt content is rejected as not advertised.
@@ -130,6 +132,7 @@ type acpSession struct {
 	retired  chan struct{}
 	lock     *session.LockFile
 	record   *session.Session
+	mcp      []MCPServer
 }
 
 // NewServer creates an ACP server that builds sessions via factory.
@@ -289,7 +292,17 @@ func (s *Server) handleInitialize(msg rpcMessage) {
 				"image": s.imageCapable,
 				"audio": false,
 			},
+			"mcpCapabilities": map[string]any{
+				"http": s.loadMCP != nil,
+				"sse":  s.loadMCP != nil,
+			},
+			"sessionCapabilities": map[string]any{
+				"list":   map[string]any{},
+				"resume": map[string]any{},
+				"close":  map[string]any{},
+			},
 		},
+		"agentInfo": map[string]any{"name": "reflect", "title": "Reflect", "version": mcp.ClientVersion()},
 		// No authenticate method is offered; authMethods must still be
 		// present (empty) for spec-shaped clients.
 		"authMethods": []any{},
@@ -315,6 +328,8 @@ func (s *Server) handle(ctx context.Context, msg rpcMessage) {
 		s.handleSessionNew(msg)
 	case "session/load":
 		s.handleSessionLoad(msg)
+	case "session/resume":
+		s.handleSessionResume(msg)
 	case "session/list":
 		s.handleSessionList(msg)
 	case "session/setMode", "session/set_mode":
@@ -426,7 +441,10 @@ func (s *Server) handleStatus(msg rpcMessage) {
 	snapshot.Provider = as.sess.Provider()
 	snapshot.Model = as.sess.Model()
 	snapshot.Permission.SecretRedacted = true
-	snapshot.MCP.State = "client_supplied"
+	snapshot.MCP.State = "configured"
+	if len(as.mcp) > 0 {
+		snapshot.MCP.State = "client_supplied"
+	}
 	snapshot.Skills.State = "session_visible"
 	// The registry belongs to this engine session and its delegated agents.
 	// A durable child record or an ACP mount does not imply a running turn.
@@ -484,7 +502,9 @@ func (s *Server) handleSessionNew(msg rpcMessage) {
 	if s.workspaceFactory != nil {
 		record = &session.Session{ID: id}
 	}
+	problems := s.addClientMCP(sess, p.McpServers)
 	as := s.bindSession(id, sess, record)
+	as.mcp = p.McpServers
 	if record != nil {
 		as.lock, err = lockSession(id)
 		if err != nil {
@@ -509,19 +529,31 @@ func (s *Server) handleSessionNew(msg rpcMessage) {
 
 	s.reply(msg.ID, map[string]any{
 		"sessionId": id,
+		"modes":     sessionModes(sess),
 		// Reflect extensions (ignored by clients that only read sessionId).
 		"reflect": map[string]any{
 			"workMode":   string(sess.WorkMode()),
 			"autoCommit": sess.AutoCommit(),
 		},
 	})
+	s.reportMCP(id, problems)
 }
 
 type loadSessionParams struct {
 	SessionID string `json:"sessionId"`
+	// CWD is where the client wants the session to work. Empty keeps the
+	// folder it was saved with.
+	CWD        string      `json:"cwd,omitempty"`
+	McpServers []MCPServer `json:"mcpServers,omitempty"`
 }
 
-func (s *Server) handleSessionLoad(msg rpcMessage) {
+func (s *Server) handleSessionLoad(msg rpcMessage) { s.openSession(msg, true) }
+
+func (s *Server) handleSessionResume(msg rpcMessage) { s.openSession(msg, false) }
+
+// openSession mounts a stored session. With replay it also streams the
+// conversation to the client.
+func (s *Server) openSession(msg rpcMessage, replay bool) {
 	var p loadSessionParams
 	if err := json.Unmarshal(msg.Params, &p); err != nil || p.SessionID == "" {
 		s.writeError(msg.ID, errCodeInvalidParams, "invalid or missing sessionId")
@@ -529,7 +561,14 @@ func (s *Server) handleSessionLoad(msg rpcMessage) {
 	}
 
 	if as := s.lookupSession(p.SessionID); as != nil {
-		s.replayHistory(p.SessionID, session.FromRuntimeMessages(as.sess.RawMessages()))
+		as, code, err := s.moveSession(p.SessionID, p.CWD)
+		if err != nil {
+			s.writeError(msg.ID, code, err.Error())
+			return
+		}
+		if replay {
+			s.replayHistory(p.SessionID, as.sess, session.FromRuntimeMessages(as.sess.RawMessages()))
+		}
 		s.replyLoaded(msg.ID, p.SessionID, as.sess)
 		return
 	}
@@ -555,7 +594,11 @@ func (s *Server) handleSessionLoad(msg rpcMessage) {
 		return
 	}
 
-	sess, err := s.buildSessionForConsent(p.SessionID, persisted.CWD)
+	cwd := persisted.CWD
+	if p.CWD != "" {
+		cwd = p.CWD
+	}
+	sess, err := s.buildSessionForConsent(p.SessionID, cwd)
 	if err != nil {
 		s.writeError(msg.ID, errCodeInternal, "failed to construct session: "+err.Error())
 		return
@@ -576,8 +619,9 @@ func (s *Server) handleSessionLoad(msg rpcMessage) {
 	if s.workspaceFactory != nil {
 		record = persisted
 	}
+	problems := s.addClientMCP(sess, p.McpServers)
 	as := s.bindSession(p.SessionID, sess, record)
-	as.lock = lock
+	as.lock, as.mcp = lock, p.McpServers
 	if err := s.register(p.SessionID, as); err != nil {
 		s.writeError(msg.ID, errCodeInvalidParams, err.Error())
 		return
@@ -586,50 +630,33 @@ func (s *Server) handleSessionLoad(msg rpcMessage) {
 	lock = nil // the mounted session owns the lease
 	// ACP v1: replay the loaded conversation as session/update
 	// notifications before responding, so the client can rebuild its view.
-	s.replayHistory(p.SessionID, persisted.Messages)
-	s.replyLoaded(msg.ID, p.SessionID, sess)
-}
-
-// replayHistory streams persisted messages as session/update notifications:
-// user messages as user_message_chunk, assistant text as
-// agent_message_chunk, and reasoning as agent_thought_chunk. Tool-only
-// turns carry no replayable text chunk and are skipped.
-func (s *Server) replayHistory(sessionID string, msgs []session.Message) {
-	for _, m := range msgs {
-		if m.Thinking != "" {
-			s.sessionUpdate(sessionID, map[string]any{
-				"sessionUpdate": "agent_thought_chunk",
-				"content":       map[string]any{"type": "text", "text": m.Thinking},
-			})
-		}
-		if m.Content == "" {
-			continue
-		}
-		kind := ""
-		switch m.Role {
-		case "user":
-			kind = "user_message_chunk"
-		case "assistant":
-			kind = "agent_message_chunk"
-		default:
-			continue
-		}
-		s.sessionUpdate(sessionID, map[string]any{
-			"sessionUpdate": kind,
-			"content":       map[string]any{"type": "text", "text": m.Content},
-		})
+	if replay {
+		s.replayHistory(p.SessionID, sess, persisted.Messages)
 	}
+	s.replyLoaded(msg.ID, p.SessionID, sess)
+	s.reportMCP(p.SessionID, problems)
 }
 
 func (s *Server) replyLoaded(id json.RawMessage, sessionID string, sess *engine.Session) {
 	s.reply(id, map[string]any{
 		"sessionId": sessionID, "model": sess.Model(),
-		"modes":        map[string]any{"availableModes": []string{"plan", "act", "review"}, "currentModeId": string(sess.WorkMode())},
+		"modes":        sessionModes(sess),
 		"messageCount": sess.MessageCount(), "status": "ready",
 	})
 }
 
 func (s *Server) handleSessionList(msg rpcMessage) {
+	var p struct {
+		CWD string `json:"cwd"`
+	}
+	if len(msg.Params) != 0 && json.Unmarshal(msg.Params, &p) != nil {
+		s.writeError(msg.ID, errCodeInvalidParams, "invalid params")
+		return
+	}
+	here := p.CWD
+	if path, err := resolveWorkspace(p.CWD); p.CWD != "" && err == nil {
+		here = path // sessions are saved with symlinks resolved
+	}
 	list, err := session.List()
 	if err != nil {
 		s.writeError(msg.ID, errCodeInternal, "failed to list sessions: "+err.Error())
@@ -638,7 +665,16 @@ func (s *Server) handleSessionList(msg rpcMessage) {
 
 	summaries := make([]SessionSummary, 0, len(list))
 	for _, e := range list {
+		if p.CWD != "" && e.CWD != here && e.CWD != p.CWD {
+			continue
+		}
+		title := e.Name
+		if title == "" {
+			title = e.Preview
+		}
 		summaries = append(summaries, SessionSummary{
+			SessionID: e.ID,
+			Title:     title,
 			Name:      e.Name,
 			ID:        e.ID,
 			Preview:   e.Preview,
@@ -764,58 +800,48 @@ func (s *Server) runPrompt(turnCtx context.Context, as *acpSession, p promptPara
 		return errCodeInternal, "stream failed: " + err.Error(), ""
 	}
 
-	stopReason := "end_turn"
+	reason := engine.StopEndTurn
+	var failure string
 	for ev := range events {
 		switch ev.Type {
 		case "content":
-			s.sessionUpdate(p.SessionID, map[string]any{
-				"sessionUpdate": "agent_message_chunk",
-				"content":       map[string]any{"type": "text", "text": ev.Content},
-			})
+			s.sessionUpdate(p.SessionID, textChunk("agent_message_chunk", ev.Content))
 		case "thinking":
-			s.sessionUpdate(p.SessionID, map[string]any{
-				"sessionUpdate": "agent_thought_chunk",
-				"content":       map[string]any{"type": "text", "text": ev.Content},
-			})
+			s.sessionUpdate(p.SessionID, textChunk("agent_thought_chunk", ev.Content))
 		case "tool_use":
-			s.sessionUpdate(p.SessionID, map[string]any{
-				"sessionUpdate": "tool_call",
-				"toolCallId":    ev.ToolID,
-				"title":         ev.ToolName,
-				"kind":          toolCallKind(ev.ToolName),
-				"status":        "in_progress",
-			})
+			s.sessionUpdate(p.SessionID, toolCall(ev.ToolID, ev.ToolName, ev.Content, "in_progress", as.sess.WorkingDir(), ev.ToolInput))
 		case "tool_result":
 			s.sessionUpdate(p.SessionID, map[string]any{
 				"sessionUpdate": "tool_call_update",
 				"toolCallId":    ev.ToolID,
 				"status":        toolCallStatus(ev.ToolState),
-				"content": []any{map[string]any{
-					"type":    "content",
-					"content": map[string]any{"type": "text", "text": ev.Content},
-				}},
+				"content":       toolOutput(ev.Content),
 			})
 		case "error":
-			stopReason = "refusal"
-			s.sessionUpdate(p.SessionID, map[string]any{
-				"sessionUpdate": "agent_message_chunk",
-				"content":       map[string]any{"type": "text", "text": ev.Content},
-			})
+			failure = ev.Content
 		case "done":
-			// handled by channel close
+			reason = ev.StopReason
 		}
 	}
+	// Cancelling makes the provider call fail, but the client asked for it.
 	if turnCtx.Err() != nil {
-		stopReason = "cancelled"
+		reason, failure = engine.StopCancelled, ""
 	}
+	stopReason := acpStopReason(reason)
 
-	if stopReason == "end_turn" && as.record != nil && as.record.Name == "" {
+	if failure == "" && reason == engine.StopEndTurn && as.record != nil && as.record.Name == "" {
 		if title, titleErr := as.sess.GenerateTitle(turnCtx); titleErr == nil {
 			as.record.Name = title
+			s.sessionUpdate(p.SessionID, map[string]any{"sessionUpdate": "session_info_update", "title": title})
 		}
 	}
 	if err := as.persist(); err != nil {
 		return errCodeInternal, "save session: " + err.Error(), ""
+	}
+	if failure != "" {
+		// Not "refusal": that tells the client the model declined and the
+		// prompt won't be part of the conversation.
+		return errCodeInternal, failure, ""
 	}
 	return 0, "", stopReason
 }

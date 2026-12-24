@@ -183,8 +183,10 @@ func buildChairmanPrompt(query string, responses []CouncilResponse, rankings []C
 // councilQuery queries a specific model using the session's client infrastructure.
 func councilQuery(ctx context.Context, sess *Session, modelName, prompt string) (string, error) {
 	sub := sess.SubSession(modelName, sess.Persistence().System(), sess.Tools().Registry())
-	if sess.LifecycleSvc() != nil {
-		sess.LifecycleSvc().Limits().SetMaxTurns(1)
+	// The limit is this query's own: on sess it would end every later turn of
+	// the user's conversation after one step.
+	if err := sub.SetMaxTurns(1); err != nil {
+		return "", err
 	}
 	sub.AddUser(prompt)
 

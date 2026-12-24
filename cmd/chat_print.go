@@ -145,21 +145,26 @@ func runPrintWithMode(text string, mode engine.WorkMode) error {
 			}
 			return fmt.Errorf("%s", ev.Content)
 		case "done":
+			// The partial answer is printed and saved like a whole one, but
+			// the run fails: scripts must not take it for a finished task.
+			incomplete := ev.Incomplete()
+			var problems []string
+			if incomplete != nil {
+				problems = []string{incomplete.Error()}
+			}
 			switch outputFormat {
 			case "text":
 				finishPrintTextResponse(printed.String())
 				printTextUsageFooter(lastUsage, started, turns, effectiveModel)
 			case "transcript":
 				printTranscript(sessionID, effectiveModel, printed.String(), lastUsage, started, turns)
-			case "json":
-				writePrintResult(printed.String(), sessionID, sess, false, nil)
-			case "stream-json":
-				writePrintResult(printed.String(), sessionID, sess, false, nil)
+			case "json", "stream-json":
+				writePrintResult(printed.String(), sessionID, sess, incomplete != nil, problems)
 			}
 			if !noSessionPersistence {
 				saveRelaySession(sessionID, sess)
 			}
-			return nil
+			return incomplete
 		}
 	}
 	if err := <-streamErrors; err != nil {
