@@ -72,7 +72,7 @@ func (m *Mission) publishDraft(ctx context.Context, g scratchGit, scratch string
 	if err != nil {
 		return Draft{}, err
 	}
-	defer lock.Close()
+	defer func() { _ = lock.Close() }()
 	existing, err := draftRef(ctx, g.dir, d.Branch)
 	if err != nil {
 		return Draft{}, err
@@ -135,7 +135,7 @@ func (m *Mission) FinishDraft(ctx context.Context, cwd, commit string) (Draft, e
 	if err != nil {
 		return Draft{}, err
 	}
-	defer lock.Close()
+	defer func() { _ = lock.Close() }()
 	d, err := m.readDraft(commit, ".pending")
 	if errors.Is(err, os.ErrNotExist) {
 		return Draft{}, errors.New("no pending save for this commit. Check mission lineage")

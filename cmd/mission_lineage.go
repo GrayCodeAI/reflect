@@ -39,18 +39,18 @@ var missionLineageCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("load mission: %w", err)
 		}
-		fmt.Fprint(cmd.OutOrStdout(), verifyloop.Redact(m.LineageMarkdown()))
+		_, _ = fmt.Fprint(cmd.OutOrStdout(), verifyloop.Redact(m.LineageMarkdown()))
 		if mission.ValidMissionID(args[0]) {
 			drafts, err := m.RecoveryHistory()
 			if err != nil {
 				return err
 			}
-			fmt.Fprint(cmd.OutOrStdout(), drafts)
+			_, _ = fmt.Fprint(cmd.OutOrStdout(), drafts)
 			history, err := recheckHistory(args[0])
 			if err != nil {
 				return err
 			}
-			fmt.Fprint(cmd.OutOrStdout(), history)
+			_, _ = fmt.Fprint(cmd.OutOrStdout(), history)
 		}
 		return nil
 	},
@@ -86,7 +86,7 @@ var missionDiffCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		fmt.Fprint(cmd.OutOrStdout(), delta)
+		_, _ = fmt.Fprint(cmd.OutOrStdout(), delta)
 		return nil
 	},
 }

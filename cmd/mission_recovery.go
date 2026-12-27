@@ -85,16 +85,16 @@ var missionListCmd = &cobra.Command{
 			return json.NewEncoder(out).Encode(rows)
 		}
 		if len(rows) == 0 {
-			fmt.Fprintln(out, "No saved missions in this directory.")
+			_, _ = fmt.Fprintln(out, "No saved missions in this directory.")
 			return nil
 		}
 		for _, r := range rows {
-			fmt.Fprintf(out, "%s  %-12s %s  %d features\n", r.ID, r.Status, r.Started.Local().Format("2006-01-02 15:04"), r.Features)
+			_, _ = fmt.Fprintf(out, "%s  %-12s %s  %d features\n", r.ID, r.Status, r.Started.Local().Format("2006-01-02 15:04"), r.Features)
 			for _, path := range r.Worktrees {
-				fmt.Fprintf(out, "  Worktree: %s\n", verifyloop.Redact(path))
+				_, _ = fmt.Fprintf(out, "  Worktree: %s\n", verifyloop.Redact(path))
 			}
 		}
-		fmt.Fprintln(out, "Inspect a run with reflect mission lineage ID")
+		_, _ = fmt.Fprintln(out, "Inspect a run with reflect mission lineage ID")
 		return nil
 	},
 }
@@ -143,7 +143,7 @@ func recheckHistory(id string) (string, error) {
 		if b.Len() == 0 {
 			b.WriteString("\n## Independent rechecks\n\n")
 		}
-		fmt.Fprintf(&b, "- %s · %s · %s %s\n", r.Started.Format(time.RFC3339), r.Commit, r.Status, r.Detail)
+		_, _ = fmt.Fprintf(&b, "- %s · %s · %s %s\n", r.Started.Format(time.RFC3339), r.Commit, r.Status, r.Detail)
 	}
 	return verifyloop.Redact(b.String()), nil
 }
@@ -204,7 +204,7 @@ func runMissionRecheck(cmd *cobra.Command, args []string) error {
 	if err := r.save(path); err != nil {
 		return err
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Checking %s\n", commit)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Checking %s\n", commit)
 	passed, detail, runErr := missionRunVerifyCommand(ctx, command, cwd, &mission.Feature{ID: "recheck"}, &mission.Handoff{CommitID: commit})
 	r.Status = "failed"
 	if ctx.Err() != nil {
@@ -218,7 +218,7 @@ func runMissionRecheck(cmd *cobra.Command, args []string) error {
 	}
 	r.Detail = verifyloop.Snippet(detail, 1200)
 	saveErr := r.save(path)
-	fmt.Fprintf(cmd.OutOrStdout(), "Recheck %s · %s\n", r.Status, r.Detail)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Recheck %s · %s\n", r.Status, r.Detail)
 	if interrupted := interruptedBy(ctx); interrupted != nil {
 		return interrupted
 	}

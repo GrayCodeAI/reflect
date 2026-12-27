@@ -547,7 +547,7 @@ func readManifest(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if len(data) > limit {
 		return nil, errors.New("manifest exceeds 4 MiB")

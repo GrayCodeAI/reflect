@@ -114,6 +114,7 @@ func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
 			if failure != nil {
 				return
 			}
+			// #nosec G204 -- fixed git executable; paths/refs are internal mission state, not shell-invoked
 			cmd := exec.CommandContext(cleanup, "git", "-C", cfg.RepoDir, "worktree", "remove", wtPath)
 			if err := procgroup.Run(cmd); err != nil {
 				failure = fmt.Errorf("checkout retained for review at %s: %w", wtPath, err)
@@ -431,10 +432,12 @@ func configureWorkerPermissions(ctx context.Context, sess *engine.Session, cfg C
 }
 
 func checkWorkerCommit(ctx context.Context, dir, branch, commit string) error {
+	// #nosec G204 -- fixed git executable; paths/refs are internal mission state, not shell-invoked
 	ref, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--verify", "refs/heads/"+branch).Output()
 	if err != nil || strings.TrimSpace(string(ref)) != commit {
 		return fmt.Errorf("worker left its assigned branch")
 	}
+	// #nosec G204 -- fixed git executable; paths/refs are internal mission state, not shell-invoked
 	dirty, err := exec.CommandContext(ctx, "git", "-C", dir, "status", "--porcelain", "--untracked-files=normal").Output()
 	if err != nil || len(dirty) != 0 {
 		return fmt.Errorf("worker checkout has uncommitted changes or unreadable status")
@@ -462,6 +465,7 @@ func createWorktree(ctx context.Context, repoDir, baseBranch, branch string) (st
 	} else {
 		args = append(args, "-b", branch)
 	}
+	// #nosec G204 -- fixed git executable; paths/refs are internal mission state, not shell-invoked
 	cmd := exec.CommandContext(ctx, "git", append(args, "--", dir, baseBranch)...)
 	cmd.Dir = repoDir
 	if out, err := procgroup.CombinedOutput(cmd); err != nil {
@@ -474,12 +478,14 @@ func createWorktree(ctx context.Context, repoDir, baseBranch, branch string) (st
 func removeWorktreeDetached(repoDir, wtPath, branch string) {
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	// #nosec G204 -- fixed git executable; paths/refs are internal mission state, not shell-invoked
 	cmd := exec.CommandContext(cleanupCtx, "git", "-C", repoDir, "worktree", "remove", wtPath)
 	if err := procgroup.Run(cmd); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: checkout kept at %s: %v\n", wtPath, err)
 		return
 	}
 	if branch != "" {
+		// #nosec G204 -- fixed git executable; paths/refs are internal mission state, not shell-invoked
 		_ = exec.CommandContext(cleanupCtx, "git", "-C", repoDir, "branch", "-d", branch).Run()
 	}
 }

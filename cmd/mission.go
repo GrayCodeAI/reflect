@@ -532,8 +532,8 @@ func missionRunVerifyCommand(ctx context.Context, command, repoDir string, featu
 }
 
 var (
-	missionPass     = regexp.MustCompile("(?m)^(?:[ \\t*-]*|[^:\\n]*:[ \\t]*)PASS\\b")
-	missionNegative = regexp.MustCompile("(?i)\\b(?:fail(?:ed|ure|ing|s)?|not\\s+pass|skip(?:ped)?|unknown|unverified)\\b")
+	missionPass     = regexp.MustCompile(`(?m)^(?:[ \t*-]*|[^:\n]*:[ \t]*)PASS\b`)
+	missionNegative = regexp.MustCompile(`(?i)\b(?:fail(?:ed|ure|ing|s)?|not\s+pass|skip(?:ped)?|unknown|unverified)\b`)
 )
 
 // missionVerdictPassed interprets a read-only validation worker's report.

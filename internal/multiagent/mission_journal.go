@@ -84,7 +84,7 @@ func LoadMission(dir string) (*Mission, error) {
 		return m, err
 	}
 	probe := flock.New(filepath.Join(dir, writerLock), flock.SetFlag(os.O_RDONLY))
-	defer probe.Close()
+	defer func() { _ = probe.Close() }()
 	free, err := probe.TryRLock()
 	if err != nil {
 		return nil, fmt.Errorf("check mission writer: %w", err)

@@ -27,7 +27,7 @@ func syncDraftPath(path string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	return f.Sync()
 }
 
@@ -66,8 +66,8 @@ func (flush draftFlush) objects(ctx context.Context, dir string, d Draft) error 
 	if err != nil {
 		return err
 	}
-	defer os.Remove(list.Name())
-	defer list.Close()
+	defer func() { _ = os.Remove(list.Name()) }()
+	defer func() { _ = list.Close() }()
 	g := scratchGit{dir: dir}
 	if _, err := g.run(ctx, nil, list, "rev-list", "--objects", "--no-object-names", "--missing=error", d.Commit, "^"+d.Base); err != nil {
 		return err

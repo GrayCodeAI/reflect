@@ -168,6 +168,7 @@ func mergeForReview(ctx context.Context, dir, id, left, right string) (string, e
 // Keep diagnostics separate from machine-readable Git output, including
 // warnings from the operator's own Git configuration.
 func reviewGit(ctx context.Context, dir string, args ...string) (string, error) {
+	// #nosec G204 -- fixed git executable; args are internal mission parameters, not shell-invoked
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-replace-objects"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")

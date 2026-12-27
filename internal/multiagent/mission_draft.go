@@ -137,6 +137,7 @@ func (g scratchGit) run(ctx context.Context, in io.Reader, out io.Writer, args .
 	if len(g.env) > 0 {
 		options = append(options, "-c", "core.hooksPath="+os.DevNull)
 	}
+	// #nosec G204 -- fixed git executable; args are internal mission parameters, not shell-invoked
 	cmd := exec.CommandContext(ctx, "git", append(options, args...)...)
 	cmd.Dir = g.dir
 	cmd.Env = append(cmd.Environ(), g.env...)
@@ -203,7 +204,7 @@ func (g scratchGit) publish(ctx context.Context, scratch string, d Draft, flush 
 	if err != nil {
 		return err
 	}
-	defer pack.Close()
+	defer func() { _ = pack.Close() }()
 	if _, err = g.run(ctx, strings.NewReader(d.Commit+"\n^"+d.Base+"\n"), pack, "pack-objects", "--quiet", "--stdout", "--revs"); err != nil {
 		return err
 	}
@@ -241,7 +242,7 @@ func (m *Mission) recoverDraft(ctx context.Context, cwd, feature string, attempt
 	if err != nil {
 		return Draft{}, err
 	}
-	defer os.RemoveAll(scratch)
+	defer func() { _ = os.RemoveAll(scratch) }()
 	objects := filepath.Join(scratch, "objects")
 	if err = os.Mkdir(objects, 0o700); err != nil {
 		return Draft{}, err

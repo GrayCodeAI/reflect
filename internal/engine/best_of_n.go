@@ -188,7 +188,7 @@ func RunBestOfN(ctx context.Context, base *Session, cfg BestOfNConfig) (BestOfNR
 		result.Applied, err = applyBestOfNWinner(ctx, repoDir, original, winner)
 		if ctx.Err() != nil {
 			if err != nil {
-				return result, withCandidatePaths(fmt.Errorf("%w: %v", ctx.Err(), err), outcomes)
+				return result, withCandidatePaths(fmt.Errorf("%w: %w", ctx.Err(), err), outcomes)
 			}
 			return result, withCandidatePaths(ctx.Err(), outcomes)
 		}
@@ -246,7 +246,7 @@ func applyBestOfNWinner(ctx context.Context, repo, original string, winner BestO
 		defer cancel()
 		if head, e := gitCmdOutput(cleanup, repo, "rev-parse", "-q", "--verify", "MERGE_HEAD"); e == nil && strings.TrimSpace(head) == winner.Commit {
 			if _, abortErr := gitCmdOutput(cleanup, repo, "merge", "--abort"); abortErr != nil {
-				return false, fmt.Errorf("%w (merge abort failed, inspect git status: %v)", err, abortErr)
+				return false, fmt.Errorf("%w (merge abort failed, inspect git status: %w)", err, abortErr)
 			}
 		}
 		return false, err

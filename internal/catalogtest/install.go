@@ -63,8 +63,12 @@ func ForgetPrices(t testing.TB, models ...string) {
 			t.Fatalf("catalogtest: no model %q", id)
 		}
 		delete(model, "context_window")
-		for _, offering := range catalog["offerings"].([]any) {
-			if offering := offering.(map[string]any); offering["canonical_model_id"] == id {
+		offerings, ok := catalog["offerings"].([]any)
+		if !ok {
+			t.Fatal("catalogtest: offerings is not a list")
+		}
+		for _, offering := range offerings {
+			if offering, ok := offering.(map[string]any); ok && offering["canonical_model_id"] == id {
 				offering["pricing"] = map[string]any{"status": "unknown"}
 			}
 		}

@@ -61,16 +61,16 @@ func runMissionRecover(cmd *cobra.Command, args []string) error {
 	}
 	out := cmd.OutOrStdout()
 	if finish {
-		fmt.Fprintf(out, "Confirmed the existing recovery branch %s at %s\n", d.Branch, d.Commit)
+		_, _ = fmt.Fprintf(out, "Confirmed the existing recovery branch %s at %s\n", d.Branch, d.Commit)
 	} else if key == "" {
-		fmt.Fprintf(out, "Draft from %s · attempt %d · base %s\n%s\n", verifyloop.Redact(feature), d.Attempt, d.Base, d.Preview)
-		fmt.Fprintln(out, "Saving stores original contents in local Git, including non-ignored untracked files. Check for secrets and binary files before saving.")
-		fmt.Fprintf(out, "To save this version, repeat the preview command without --stat and add --save %s\n", d.Key)
+		_, _ = fmt.Fprintf(out, "Draft from %s · attempt %d · base %s\n%s\n", verifyloop.Redact(feature), d.Attempt, d.Base, d.Preview)
+		_, _ = fmt.Fprintln(out, "Saving stores original contents in local Git, including non-ignored untracked files. Check for secrets and binary files before saving.")
+		_, _ = fmt.Fprintf(out, "To save this version, repeat the preview command without --stat and add --save %s\n", d.Key)
 		return nil
 	} else {
-		fmt.Fprintf(out, "Saved %s at %s\n", d.Branch, d.Commit)
+		_, _ = fmt.Fprintf(out, "Saved %s at %s\n", d.Branch, d.Commit)
 	}
-	fmt.Fprintf(out, "Review with reflect mission diff %s --recovery %s\n", m.ID, d.Commit)
+	_, _ = fmt.Fprintf(out, "Review with reflect mission diff %s --recovery %s\n", m.ID, d.Commit)
 	return nil
 }
 

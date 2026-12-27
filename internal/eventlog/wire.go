@@ -86,7 +86,10 @@ func (l *Log) appendSurface(typ Type, data any, op string, start, end uint64, so
 	}
 	l.mu.Lock()
 	if live {
-		msg := data.(Message)
+		msg, ok := data.(Message)
+		if !ok {
+			panic(fmt.Sprintf("eventlog: live surface data is %T, not a Message", data))
+		}
 		msg.Turn = l.openBoundary(TurnStart, TurnEnd).Turn
 		if step := l.openBoundary(StepStart, StepEnd); step.Turn == msg.Turn {
 			msg.Step = step.Step
