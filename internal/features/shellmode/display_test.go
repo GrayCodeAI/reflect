@@ -8,7 +8,7 @@ import (
 
 func TestFormatInteractiveResultTrimsAndFormatsExit(t *testing.T) {
 	got := FormatInteractiveResult(Result{Stdout: "output\n", ExitCode: 7})
-	if got.Output != "output" || got.ExitError != "" {
+	if got.Output != "output" || got.ExitError != "exit code: 7" {
 		t.Fatalf("display = %#v", got)
 	}
 	got = FormatInteractiveResult(Result{ExitCode: 7})

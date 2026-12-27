@@ -527,7 +527,7 @@ func pathsPatternsOf(content string) []string {
 
 // PrimaryAgentsMDPathScoped reports whether the AGENTS.md that the primary
 // loader would pick for cwd carries a paths: declaration. Used by
-// BuildDeferredContextWithDirs to keep scoped primaries out of the startup
+// BuildInstructionContext to keep scoped primaries out of the startup
 // prompt (they load on demand instead).
 func PrimaryAgentsMDPathScoped(cwd string) bool {
 	p := primaryAgentsMDPath(cwd)

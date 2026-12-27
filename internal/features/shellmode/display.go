@@ -24,7 +24,7 @@ func FormatInteractiveResult(result Result) DisplayResult {
 		}
 	}
 	display := DisplayResult{Output: output}
-	if result.ExitCode != 0 && output == "" {
+	if result.ExitCode != 0 {
 		display.ExitError = fmt.Sprintf("exit code: %d", result.ExitCode)
 	}
 	return display

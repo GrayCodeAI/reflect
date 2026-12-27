@@ -17,10 +17,10 @@ var rpcCmd = &cobra.Command{
 	Use:   "rpc",
 	Short: "Run reflect as an RPC server over stdio (JSONL)",
 	Long: "Run reflect as a long-lived RPC server controlled through JSON records\n" +
-		"on stdin/stdout (Pi-style). Each prompt builds a fresh configured\n" +
-		"session and streams message_update / tool_call / tool_result /\n" +
-		"agent_settled events back. stdout carries protocol records only;\n" +
-		"diagnostics go to stderr. Close stdin or send SIGINT/SIGTERM for an\n" +
+		"on stdin/stdout (Pi-style). Prompts in one project share a session.\n" +
+		"Use get_state and cancel while a prompt runs. Each started prompt emits\n" +
+		"one agent_settled event. Use stdout for protocol records and\n" +
+		"stderr for diagnostics. Close stdin or send SIGINT/SIGTERM for an\n" +
 		"orderly shutdown.",
 	RunE: runRPC,
 }
@@ -49,5 +49,7 @@ func runRPC(cmd *cobra.Command, _ []string) error {
 		return newSession(abs, systemPrompt, "")
 	}
 
-	return rpc.ServeStdioWithSignals(factory)
+	ctx, stop := interruptible(cmd.Context())
+	defer stop()
+	return rpc.New(factory).ServeStdio(ctx)
 }

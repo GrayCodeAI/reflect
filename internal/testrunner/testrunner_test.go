@@ -141,7 +141,7 @@ func TestParseNodeSummaryCounts(t *testing.T) {
 	if summary == nil {
 		t.Fatal("expected summary")
 	}
-	if summary.Failed == 0 || len(summary.Failures) == 0 {
+	if summary.Passed != 2 || summary.Failed != 1 || summary.Total != 3 || len(summary.Failures) == 0 {
 		t.Fatalf("summary = %+v", summary)
 	}
 }
@@ -153,4 +153,82 @@ func contains(ss []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestEmptySuiteDetection(t *testing.T) {
+	for _, tc := range []struct {
+		framework Framework
+		output    string
+		empty     bool
+	}{
+		{FrameworkGo, "? pkg [no test files]", true},
+		{FrameworkGo, "ok pkg 0.05s [no tests to run]", true},
+		{FrameworkGo, "? pkg [no test files]\nok other 0.05s", false},
+		{FrameworkGo, "=== RUN TestX\n--- SKIP: TestX", true},
+		{FrameworkCargo, "test result: ok. 0 passed; 0 failed; 0 ignored", true},
+		{FrameworkCargo, "test result: ok. 1 passed; 0 failed; 0 ignored\ntest result: ok. 0 passed; 0 failed; 0 ignored", false},
+		{FrameworkNode, "No tests found, exiting with code 0", true},
+		{FrameworkNode, "Tests: 0 total", true},
+		{FrameworkBun, "0 pass\n0 fail\nRan 0 tests across 0 files", true},
+		{FrameworkPytest, "collected 0 items\n===== no tests ran in 0.1s =====", true},
+		{FrameworkNode, "ok 1 - parser # SKIP\n# pass 0\n# skipped 1", true},
+		{FrameworkNode, "ok 1 - parser # SKIP\nok 2 - lexer\n# pass 1\n# skipped 1", false},
+		{FrameworkNode, "no tests found\n5 passed", false},
+		{FrameworkNode, "", false},
+	} {
+		check := Check{Framework: tc.framework, Kind: KindTest}
+		if got := NoTests(check, tc.output, ParseSummary(check, tc.output, "")); got != tc.empty {
+			t.Errorf("NoTests(%q)=%v", tc.output, got)
+		}
+	}
+}
+
+func TestDetectMalformedManifestReportsFailure(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Detect(dir); err == nil || !strings.Contains(err.Error(), "package.json") {
+		t.Fatalf("error=%v", err)
+	}
+}
+
+func TestDetectRejectsSpecialAndOversizedManifests(t *testing.T) {
+	dir := t.TempDir()
+	manifest := filepath.Join(dir, "package.json")
+	if err := os.Mkdir(manifest, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Detect(dir); err == nil || !strings.Contains(err.Error(), "regular file") {
+		t.Fatalf("non-regular file: %v", err)
+	}
+	dir = t.TempDir()
+	path := filepath.Join(dir, "pyproject.toml")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, 5<<20); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Detect(dir); err == nil || !strings.Contains(err.Error(), "4 MiB") {
+		t.Fatalf("oversized manifest: %v", err)
+	}
+}
+
+func TestDetectPinnedManagerAndPythonFallback(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	for name, contents := range map[string]string{
+		"package.json": `{"packageManager":"npm@11.0.0","scripts":{"test":"node --test"}}`,
+		"bun.lock":     "",
+		"pytest.ini":   "[pytest]",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checks, err := Detect(dir)
+	if err != nil || len(checks) != 2 || checks[0].Command[0] != "npm" || checks[1].Command[0] != "python3" {
+		t.Fatalf("checks = %+v, err = %v", checks, err)
+	}
 }

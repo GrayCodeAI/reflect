@@ -110,12 +110,17 @@ func buildSelectedSystemPrompt(ctx context.Context, plan profile.Plan, input eng
 	return base, nil
 }
 
+// reflectSystemPrompt returns Reflect's own prompt for a session in cwd. Without
+// the workspace context, the caller adds that later with
+// buildDeferredWorkspacePromptContext.
 func reflectSystemPrompt(cwd string, includeWorkspaceContext bool) string {
 	ctx := prompts.DefaultContext()
 	ctx.WorkDir = cwd
 
 	var ws *prompts.WorkspaceContext
+	var instructions string
 	if includeWorkspaceContext {
+		instructions = strings.TrimSpace(reflectconfig.BuildInstructionContext(cwd, addDirs))
 		// Gather workspace context and inject into prompt context
 		ws = prompts.GatherWorkspaceContext(cwd)
 		if ws != nil {
@@ -142,6 +147,9 @@ func reflectSystemPrompt(cwd string, includeWorkspaceContext bool) string {
 	base := prompt.System() + "\n\n" + reflectconfig.BuildWorkspaceStartupContext(cwd, addDirs)
 	if modularPrompt != "" {
 		base += "\n\n" + modularPrompt
+	}
+	if instructions != "" {
+		base += "\n\n" + instructions
 	}
 	if ws != nil {
 		wsFormatted := ws.Format()
@@ -494,6 +502,9 @@ func configureSessionStartup(sess *engine.Session, settings reflectconfig.Settin
 	// see hunkreview.BlindSpotNotice). Auto-ship stays opt-in, default off.
 	if p.Choice("tools") != "tools.ssh" {
 		sess.EnableHunkTracking()
+		if p.Enabled("memory.project") && !fixedSystemPrompt(p) {
+			sess.EnableProjectNotes()
+		}
 	}
 	if settings.ShipAutoCommit != nil && *settings.ShipAutoCommit && p.Choice("tools") != "tools.ssh" {
 		sess.SetShipAutoCommit(true)
@@ -503,7 +514,7 @@ func configureSessionStartup(sess *engine.Session, settings reflectconfig.Settin
 	// (auto_lint / auto_test, both default off). Never run local checks
 	// for an SSH-workspace session — the workspace is remote there.
 	verifyCfg := settings.VerifyLoopConfig()
-	if p.Choice("tools") == "tools.ssh" {
+	if p.Choice("tools") == "tools.ssh" || (verifyCfg.Enabled() && engine.ProjectTrust(sess.WorkingDir()).Blocked) {
 		verifyCfg.AutoLint = false
 		verifyCfg.AutoTest = false
 	}

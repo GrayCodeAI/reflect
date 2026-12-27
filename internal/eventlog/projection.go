@@ -24,12 +24,23 @@ import (
 // already a typed Message). Consumers that load a persisted record must decode the
 // raw payloads back to Message before projecting; see the owning product package.
 func ProjectMessages(events []Event) []Message {
+	return projectMessages(events, true)
+}
+
+// ProjectTranscript returns the saved conversation without the system prompt
+// and dynamic request context. Those live outside the transcript. Counting
+// them as messages would hide a recovered prompt or a completed tool result.
+func ProjectTranscript(events []Event) []Message {
+	return projectMessages(events, false)
+}
+
+func projectMessages(events []Event, includeContext bool) []Message {
 	fold, err := FoldSurface(events)
 	if err != nil {
 		// A log that cannot be surface-folded (e.g. non-contiguous or
 		// malformed surface metadata) degrades to raw-order projection so the
 		// call never fails on a defensible history.
-		return projectMessagesRaw(events)
+		return projectMessagesRaw(events, includeContext)
 	}
 
 	// Surface nodes in model-visible order; position of each live eligible seq.
@@ -73,11 +84,11 @@ func ProjectMessages(events []Event) []Message {
 				items = append(items, item{p: pos[ev.Seq], seq: ev.Seq, order: i, ev: ev})
 			}
 		case RequestHeader:
-			if f, ok := ev.Data.(RequestHeaderFact); ok && f.System != "" {
+			if f, ok := ev.Data.(RequestHeaderFact); ok && includeContext && f.System != "" {
 				items = append(items, item{p: sysPos(ev.Seq), seq: ev.Seq, order: i, sys: f.System})
 			}
 		case ContextInjected:
-			if f, ok := ev.Data.(ContextInjectedFact); ok && f.Content != "" {
+			if f, ok := ev.Data.(ContextInjectedFact); ok && includeContext && f.Content != "" {
 				items = append(items, item{p: sysPos(ev.Seq), seq: ev.Seq, order: i, sys: f.Content})
 			}
 		case CompactionPrune:
@@ -144,7 +155,7 @@ func projectEligible(ev Event) (Message, bool) {
 // projectMessagesRaw projects the log in raw append order, ignoring surface
 // op shadowing. It is the fallback used when a history cannot be
 // surface-folded, and the historical behavior for append-only logs.
-func projectMessagesRaw(events []Event) []Message {
+func projectMessagesRaw(events []Event, includeContext bool) []Message {
 	var out []Message
 	var inCompaction bool
 	for _, ev := range events {
@@ -165,11 +176,11 @@ func projectMessagesRaw(events []Event) []Message {
 				out = append(out, m)
 			}
 		case RequestHeader:
-			if f, ok := ev.Data.(RequestHeaderFact); ok && f.System != "" {
+			if f, ok := ev.Data.(RequestHeaderFact); ok && includeContext && f.System != "" {
 				out = append(out, Message{Role: "system", Content: f.System})
 			}
 		case ContextInjected:
-			if f, ok := ev.Data.(ContextInjectedFact); ok && f.Content != "" {
+			if f, ok := ev.Data.(ContextInjectedFact); ok && includeContext && f.Content != "" {
 				out = append(out, Message{Role: "system", Content: f.Content})
 			}
 		case CompactionStart:

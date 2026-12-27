@@ -40,6 +40,9 @@ var agentWords = map[string]bool{
 	"why": true, "how": true, "what": true, "when": true, "where": true, "who": true, "which": true,
 	// programming verbs (not real commands)
 	"refactor": true, "optimize": true, "scaffold": true,
+	// These requests often contain filenames. Some PATHs have commands
+	// named write, edit and read too. Explicit ! and shell mode still work.
+	"write": true, "edit": true, "read": true, "create": true, "review": true,
 }
 
 // shellReservedWords pass `command -v` but are never standalone commands.
@@ -91,7 +94,7 @@ func ClassifyInput(input string) Classification {
 		return ClassAgent
 	}
 
-	if !isValidCommand(firstWord) {
+	if firstWord != words[0] || !isValidCommand(firstWord) {
 		// Not a real command at all — plain natural language.
 		return ClassAgent
 	}
@@ -102,6 +105,12 @@ func ClassifyInput(input string) Classification {
 		return ClassShell
 	}
 
+	if !unambiguousCommands[firstWord] {
+		switch strings.ToLower(words[1]) {
+		case "this", "that", "the", "a", "an", "my", "all", "every", "our":
+			return ClassAgent
+		}
+	}
 	if unambiguousCommands[firstWord] {
 		return ClassShell
 	}

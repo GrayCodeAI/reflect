@@ -16,9 +16,13 @@ func (s *snapshotSubcommand) Aliases() []string {
 }
 
 func (s *snapshotSubcommand) Description() string {
-	return "manage file snapshots: list, restore <hash>, diff <hash>"
+	return "create, compare and restore file snapshots"
 }
-func (s *snapshotSubcommand) Usage() string { return "/snapshot [list|restore <hash>|diff <hash>]" }
+
+func (s *snapshotSubcommand) Usage() string {
+	return "/snapshot [create [label]|list|restore <hash>|diff <hash>]"
+}
+
 func (s *snapshotSubcommand) Handle(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
 	return m.handleSnapshot(text)
 }

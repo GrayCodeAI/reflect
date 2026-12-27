@@ -2,15 +2,17 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/governance"
 	"github.com/GrayCodeAI/reflect/internal/securitylog"
 	"github.com/GrayCodeAI/reflect/internal/testrunner"
+	"github.com/GrayCodeAI/reflect/internal/verifyloop"
 	"github.com/spf13/cobra"
 )
 
@@ -18,13 +20,18 @@ import (
 // and validity of the managed governance policy, if one is installed.
 var verifyCmd = &cobra.Command{
 	Use:   "verify",
-	Short: "Run local self-verification (security log, governance policy)",
+	Short: "Check local integrity and run project checks",
 	Long: `Run reflect's self-verification checks without a model:
   1. The tamper-evident security event log hash chain is intact.
   2. The managed governance policy (if installed) parses and validates.
+  3. Project checks discovered in this directory run locally. Only run
+     this in a workspace whose code you trust.
 
-Exits non-zero on the first failed check.`,
+A failed integrity check prevents project commands from running.
+Exits non-zero on failure. An empty workspace reports project checks skipped.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		ctx, stop := interruptible(cmd.Context())
+		defer stop()
 		ok := true
 		start := time.Now()
 		// Themed markers (padded to a fixed width so colorized output keeps
@@ -45,8 +52,11 @@ Exits non-zero on the first failed check.`,
 
 		// 2. Managed governance policy validity (only when installed).
 		policyPath := governance.ManagedPolicyPath()
-		if _, statErr := os.Stat(policyPath); statErr != nil {
+		if _, statErr := os.Stat(policyPath); os.IsNotExist(statErr) {
 			cmd.Printf("%sgovernance policy: not installed (%s)\n", skipMark, policyPath)
+		} else if statErr != nil {
+			ok = false
+			cmd.Printf("%sgovernance policy: %v\n", failMark, statErr)
 		} else if _, err := governance.LoadLayer("policy", policyPath); err != nil {
 			ok = false
 			cmd.Printf("%sgovernance policy: %v\n", failMark, err)
@@ -58,14 +68,25 @@ Exits non-zero on the first failed check.`,
 		// Running them can be slow (actual test/verify commands), so show a
 		// TTY-only animated indicator while they execute; the structured
 		// [OK]/[FAIL] results are printed only after the animation clears.
+		if !ok {
+			return fmt.Errorf("verification failed before project checks")
+		}
 		checks, detectErr := testrunner.Detect(".")
+		if detectErr != nil {
+			return fmt.Errorf("discover project checks: %w", detectErr)
+		}
+		if len(checks) == 0 {
+			cmd.Printf("%sproject checks: no runners discovered, nothing ran\n", skipMark)
+		} else if trust := engine.ProjectTrust(""); trust.Blocked {
+			return fmt.Errorf("project checks require trust. Review the workspace before using reflect trust add %q", trust.Path)
+		}
 		var prog *CLIProgress
-		if detectErr == nil && len(checks) > 0 && stdoutIsTerminal() {
+		if len(checks) > 0 && stdoutIsTerminal() {
 			prog = NewCLIProgress("Verify", []string{fmt.Sprintf("Running %d project checks", len(checks))})
 			defer prog.Abort()
 			prog.StartStep(0)
 		}
-		results := runWorkspaceChecks()
+		results := checkWorkspace(ctx, checks)
 		if prog != nil {
 			prog.CompleteStep(0)
 			prog.Done()
@@ -79,10 +100,17 @@ Exits non-zero on the first failed check.`,
 			cmd.Printf("%s%s: %s\n", okMark, c.Name, c.Detail)
 		}
 
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
 		if !ok {
 			return fmt.Errorf("verification failed — see messages above")
 		}
-		cmd.Println(auditTint("verification passed", doneGreen) + auditTint(" in "+time.Since(start).Round(time.Millisecond).String(), textMuted))
+		summary := "verification passed"
+		if len(checks) == 0 {
+			summary = "integrity verification passed"
+		}
+		cmd.Println(auditTint(summary, doneGreen) + auditTint(" in "+time.Since(start).Round(time.Millisecond).String(), textMuted))
 		return nil
 	},
 }
@@ -94,56 +122,27 @@ type workspaceCheckResult struct {
 	Err    error
 }
 
-// runWorkspaceChecks detects project test/verify commands via testrunner and
-// runs them, parsing runner output into a structured summary. It is purely
-// additive: a project without a detected runner yields no checks.
-func runWorkspaceChecks() []workspaceCheckResult {
-	checks, err := testrunner.Detect(".")
-	if err != nil {
-		return []workspaceCheckResult{{Name: "project checks", Err: fmt.Errorf("detect: %w", err)}}
-	}
+// checkWorkspace shares cancellation, bounded capture and secret removal with
+// the agent loop. Standalone verification never asks a model to fix failures.
+func checkWorkspace(ctx context.Context, checks []testrunner.Check) []workspaceCheckResult {
 	var results []workspaceCheckResult
 	for _, c := range checks {
-		// Guard against a hanging project test/verify command: cap each check
-		// at 10 minutes and report a timed-out check as a failure with a clear
-		// message instead of blocking verify forever.
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		run := exec.CommandContext(ctx, c.Command[0], c.Command[1:]...) // #nosec G204 -- discovered from project manifests
-		var stdout, stderr strings.Builder
-		run.Stdout = &stdout
-		run.Stderr = &stderr
-		runErr := run.Run()
-		cancel()
-		if ctx.Err() == context.DeadlineExceeded {
-			results = append(results, workspaceCheckResult{Name: c.Name, Err: fmt.Errorf("timed out after 10m: %s", strings.TrimSpace(stderr.String()))})
-			continue
+		if ctx.Err() != nil {
+			break
 		}
-		summary := testrunner.ParseSummary(c, stdout.String(), stderr.String())
-		if runErr != nil && summary == nil {
-			results = append(results, workspaceCheckResult{Name: c.Name, Err: fmt.Errorf("%w: %s", runErr, strings.TrimSpace(stderr.String()))})
-			continue
-		}
-		if summary != nil {
-			detail := fmt.Sprintf("%d/%d passed (%d failed, %d skipped)", summary.Passed, summary.Total, summary.Failed, summary.Skipped)
-			for _, f := range summary.Failures {
-				if f.File != "" {
-					detail += fmt.Sprintf("\n    %s: %s (%s)", f.Name, f.Message, f.File)
-				} else {
-					detail += fmt.Sprintf("\n    %s", f.Name)
-				}
+		r := verifyloop.RunCheck(ctx, ".", c, verifyloop.MaxPerCheckTimeoutCeiling, verifyloop.DefaultExec)
+		row := workspaceCheckResult{Name: c.Name, Detail: fmt.Sprintf("%s exited %d (%s)", r.Command, r.ExitCode, r.Duration)}
+		if s := r.Summary; s != nil {
+			unit := s.Unit
+			if unit == "" {
+				unit = "tests"
 			}
-			if runErr != nil {
-				results = append(results, workspaceCheckResult{Name: c.Name, Detail: detail, Err: fmt.Errorf("%w", runErr)})
-			} else {
-				results = append(results, workspaceCheckResult{Name: c.Name, Detail: detail})
-			}
-			continue
+			row.Detail += fmt.Sprintf(", %d/%d %s passed (%d failed, %d skipped)", s.Passed, s.Total, unit, s.Failed, s.Skipped)
 		}
-		if runErr != nil {
-			results = append(results, workspaceCheckResult{Name: c.Name, Err: fmt.Errorf("%w", runErr)})
-		} else {
-			results = append(results, workspaceCheckResult{Name: c.Name, Detail: "ok"})
+		if !r.Passed {
+			row.Err = errors.New(strings.TrimSpace(strings.Join([]string{row.Detail, r.Error, r.Output}, "\n")))
 		}
+		results = append(results, row)
 	}
 	return results
 }

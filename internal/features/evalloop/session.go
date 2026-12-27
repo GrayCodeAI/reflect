@@ -151,6 +151,7 @@ func (r *SessionRuntime) Run(ctx context.Context, workDir, prompt string) (Resul
 	// Local fixture and diagnostic responses carry no provider charge.
 	if _, scripted := sess.ChatLLM().Client().(scriptedClient); !scripted && result.Provider != "offline" {
 		result.CostUSD = usage.TotalCostUSD
+		result.PriceKnown = !usage.Unpriced && (usage.PromptTokens > 0 || usage.CompletionTokens > 0)
 	}
 	result.TokensUsed = usage.PromptTokens + usage.CompletionTokens
 	result.PromptTokens = usage.PromptTokens

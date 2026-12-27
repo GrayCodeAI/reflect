@@ -1,13 +1,16 @@
 package session
 
 import (
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/eventlog"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
 
@@ -39,12 +42,12 @@ type RecoveryCandidate struct {
 	LastToolID      string
 	MessageCount    int
 	LastActivity    time.Time
-	UnresolvedTools []string // tool_use IDs without matching tool_result
+	UnresolvedTools []string // names of calls without a recorded result
 	Age             time.Duration
 }
 
-// ScanForRecovery scans the sessions directory for sessions that may have been
-// interrupted (have WAL files or unresolved tool calls).
+// ScanForRecovery finds the sessions that stopped in the middle of a turn. A
+// session that is open now isn't one of them.
 func ScanForRecovery() []RecoveryCandidate {
 	dir := sessionsDir()
 	entries, err := os.ReadDir(dir)
@@ -97,14 +100,9 @@ func ScanForRecovery() []RecoveryCandidate {
 
 // analyzeSessionForRecovery loads a session and checks for interruption signs.
 func analyzeSessionForRecovery(id string, now time.Time) *RecoveryCandidate {
-	// Try loading from JSONL first
-	s, err := Load(id)
+	s, _, err := loadWithWAL(id)
 	if err != nil {
-		// Try recovering from WAL
-		s, err = RecoverFromWAL(id)
-		if err != nil || s == nil {
-			return nil
-		}
+		return nil
 	}
 
 	if len(s.Messages) == 0 {
@@ -125,37 +123,91 @@ func analyzeSessionForRecovery(id string, now time.Time) *RecoveryCandidate {
 	unresolved := findUnresolvedTools(s.Messages)
 	candidate.UnresolvedTools = unresolved
 
-	// Classify interruption
-	candidate.Interruption, candidate.LastToolName, candidate.LastToolID = classifyInterruption(s.Messages)
-
+	candidate.Interruption, candidate.LastToolName, candidate.LastToolID = s.interruption()
+	if candidate.Interruption == InterruptionNone {
+		return nil
+	}
+	lock, err := AcquireLock(id)
+	if err != nil {
+		return nil // it is working
+	}
+	lock.Release()
 	return candidate
 }
 
-// findUnresolvedTools returns tool_use IDs that have no matching tool_result.
+// interruption says what the session was doing when it stopped, and
+// InterruptionNone if its last turn came to an end.
+func (s *Session) interruption() (kind InterruptionType, toolName, toolID string) {
+	kind, toolName, toolID = classifyInterruption(s.Messages)
+	if kind == InterruptionMidTool || kind == InterruptionToolError {
+		return kind, toolName, toolID
+	}
+	if open, _ := HasInterruptedTurn(s.Events); open {
+		if kind == InterruptionNone {
+			kind = InterruptionMidResponse
+		}
+		return kind, toolName, toolID
+	}
+	// A crash can leave messages that the event log lacks. Whether the last
+	// answer among them is whole, nobody knows.
+	events, err := eventlog.DecodeWire(s.Events)
+	logged := err == nil && len(events) > 0 && len(eventlog.ProjectTranscript(events)) >= len(s.Messages)
+	if logged || kind == InterruptionMidResponse {
+		return InterruptionNone, "", ""
+	}
+	return kind, toolName, toolID
+}
+
+// PendingCalls returns calls still missing a result from the final tool batch.
+// Match within the batch because providers can reuse IDs on later turns.
+func PendingCalls(messages []Message) []ToolCall {
+	i := len(messages) - 1
+	for i >= 0 && len(messages[i].ToolResults) > 0 {
+		i--
+	}
+	if i < 0 || messages[i].Role != "assistant" || len(messages[i].ToolUse) == 0 {
+		return nil
+	}
+	resolved := make(map[string]int)
+	for _, msg := range messages[i+1:] {
+		for _, result := range msg.ToolResults {
+			resolved[result.ToolUseID]++
+		}
+	}
+	var pending []ToolCall
+	for _, call := range messages[i].ToolUse {
+		if resolved[call.ID] == 0 {
+			pending = append(pending, call)
+		} else {
+			resolved[call.ID]--
+		}
+	}
+	return pending
+}
+
+// RecoveryWarning contains no tool arguments or untrusted model output.
+func (s *Session) RecoveryWarning() string {
+	if s == nil || len(PendingCalls(s.Messages)) == 0 {
+		return ""
+	}
+	return "Interrupted tool call. The outcome is unknown. Inspect the workspace and any external effects before retrying."
+}
+
 func findUnresolvedTools(messages []Message) []string {
-	toolUseIDs := make(map[string]string) // id -> tool name
-	resolvedIDs := make(map[string]bool)
-
-	for _, msg := range messages {
-		if msg.Role == "assistant" {
-			for _, tu := range msg.ToolUse {
-				toolUseIDs[tu.ID] = tu.Name
-			}
+	var names []string
+	for i, msg := range messages {
+		if len(msg.ToolUse) == 0 {
+			continue
 		}
-		if msg.Role == "user" && len(msg.ToolResults) > 0 {
-			for _, tr := range msg.ToolResults {
-				resolvedIDs[tr.ToolUseID] = true
-			}
+		end := i + 1
+		for end < len(messages) && len(messages[end].ToolResults) > 0 {
+			end++
+		}
+		for _, call := range PendingCalls(messages[i:end]) {
+			names = append(names, call.Name)
 		}
 	}
-
-	var unresolved []string
-	for id, name := range toolUseIDs {
-		if !resolvedIDs[id] {
-			unresolved = append(unresolved, name)
-		}
-	}
-	return unresolved
+	return names
 }
 
 // classifyInterruption determines what was happening when the session stopped.
@@ -167,14 +219,14 @@ func classifyInterruption(messages []Message) (InterruptionType, string, string)
 	last := messages[len(messages)-1]
 
 	// Check for unresolved tool calls first
-	unresolved := findUnresolvedTools(messages)
+	unresolved := PendingCalls(messages)
 
 	switch last.Role {
 	case "assistant":
 		if len(last.ToolUse) > 0 {
 			// Assistant called tools — check if results are missing
 			if len(unresolved) > 0 {
-				lastTool := last.ToolUse[len(last.ToolUse)-1]
+				lastTool := unresolved[0]
 				return InterruptionMidTool, lastTool.Name, lastTool.ID
 			}
 			// All tools resolved but last message is assistant with tool calls
@@ -189,7 +241,7 @@ func classifyInterruption(messages []Message) (InterruptionType, string, string)
 		if len(last.ToolResults) > 0 {
 			// User message is a tool result — check if more tools are pending
 			if len(unresolved) > 0 {
-				return InterruptionToolError, last.ToolResults[0].ToolUseID, last.ToolResults[0].ToolUseID
+				return InterruptionToolError, unresolved[0].Name, unresolved[0].ID
 			}
 			// Tool result delivered, assistant should respond
 			return InterruptionAwaitingInput, "", ""
@@ -201,18 +253,81 @@ func classifyInterruption(messages []Message) (InterruptionType, string, string)
 	return InterruptionNone, "", ""
 }
 
-// ResumeSession loads a session for resumption, cleaning up any orphaned state.
-// Returns the session, a summary of what was recovered, and any errors.
+// RecoverInterrupted moves what crashed sessions left in their WALs into their
+// session files. It skips the session named by except and any session that is
+// open elsewhere, and keeps each WAL that it could not save.
+func RecoverInterrupted(except string) {
+	for _, id := range CheckForRecovery() {
+		if id == except {
+			continue
+		}
+		writer, err := AcquireLock(id)
+		if err != nil {
+			continue
+		}
+		if err := foldWAL(id); err != nil {
+			slog.Warn("session recovery failed; its WAL was kept", "session", id, "err", err)
+		}
+		writer.Release()
+	}
+}
+
+// foldWAL moves what a crash left in the WAL into the session file. The caller
+// holds the session's lock.
+func foldWAL(id string) error {
+	path := filepath.Join(sessionsDir(), id+".wal")
+	s, err := RecoverFromWAL(id)
+	if err != nil {
+		return err
+	}
+	if s == nil { // it has no messages
+		if err := os.Remove(path); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	crashed, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if err := Save(s); err != nil {
+		return err
+	}
+	// The latest session is the one with the newest file. Recovery is not use.
+	for _, compressed := range []bool{false, true} {
+		_ = os.Chtimes(jsonlPathForCompressed(id, compressed), crashed.ModTime(), crashed.ModTime())
+	}
+	return os.Remove(path)
+}
+
+// loadWithWAL loads a session including what a crash left in its WAL, and
+// reports whether there was any.
+func loadWithWAL(id string) (s *Session, recovered bool, err error) {
+	s, err = RecoverFromWAL(id)
+	if err != nil || s != nil {
+		return s, s != nil, err
+	}
+	s, err = Load(id)
+	return s, false, err
+}
+
+// ResumeSession recovers a closed session under the same writer lock as the
+// interactive clients. A live writer still owns its unsaved journal.
 func ResumeSession(sessionID string) (*Session, string, error) {
-	recoveredFromWAL := false
+	lock, err := AcquireExistingLock(sessionID)
+	if err != nil {
+		return nil, "", fmt.Errorf("cannot recover session %s: %w", sessionID, err)
+	}
+	defer lock.Release()
+	return LoadRecovered(sessionID)
+}
+
+// LoadRecovered reads the saved record and summarizes interruptions. The
+// caller already acquired the session through AcquireExistingLock.
+func LoadRecovered(sessionID string) (*Session, string, error) {
 	s, err := Load(sessionID)
 	if err != nil {
-		// Try WAL recovery
-		s, err = RecoverFromWAL(sessionID)
-		if err != nil || s == nil {
-			return nil, "", fmt.Errorf("cannot load session %s: %w", sessionID, err)
-		}
-		recoveredFromWAL = true
+		return nil, "", fmt.Errorf("cannot load session %s: %w", sessionID, err)
 	}
 
 	if len(s.Messages) == 0 {
@@ -221,14 +336,14 @@ func ResumeSession(sessionID string) (*Session, string, error) {
 
 	var recoveryNotes []string
 
-	// Detect and clean orphaned tool uses
+	// Identify older calls with no recorded results.
 	orphaned := findOrphanedToolUses(s.Messages)
 	if len(orphaned) > 0 {
 		recoveryNotes = append(recoveryNotes, fmt.Sprintf("Found %d orphaned tool call(s) without results", len(orphaned)))
 	}
 
 	// Detect interrupted turns
-	interruption, toolName, _ := classifyInterruption(s.Messages)
+	interruption, toolName, _ := s.interruption()
 	if interruption != InterruptionNone {
 		switch interruption {
 		case InterruptionMidTool:
@@ -236,31 +351,9 @@ func ResumeSession(sessionID string) (*Session, string, error) {
 		case InterruptionMidResponse:
 			recoveryNotes = append(recoveryNotes, "Session interrupted while assistant was responding")
 		case InterruptionToolError:
-			recoveryNotes = append(recoveryNotes, "Session stopped with unresolved tool error")
+			recoveryNotes = append(recoveryNotes, "Session stopped before all tool results were recorded")
 		case InterruptionPermissionAsk:
 			recoveryNotes = append(recoveryNotes, "Session was waiting for permission approval")
-		}
-	}
-
-	// Clean up the WAL if it exists. When the session was rebuilt from the WAL,
-	// the JSONL file does not yet contain these messages, so persist them first:
-	// removing the WAL before a durable save would lose the only on-disk copy if
-	// the process crashes before the next autosave.
-	walPath := filepath.Join(sessionsDir(), sessionID+".wal")
-	if _, statErr := os.Stat(walPath); statErr == nil {
-		if recoveredFromWAL {
-			if saveErr := Save(s); saveErr != nil {
-				// Keep the WAL — it is still the only durable copy.
-				recoveryNotes = append(recoveryNotes,
-					fmt.Sprintf("kept WAL (could not persist recovered session: %v)", saveErr))
-			} else {
-				_ = os.Remove(walPath)
-				recoveryNotes = append(recoveryNotes, "Recovered from WAL and removed stale WAL file")
-			}
-		} else {
-			// Loaded from the session file, which has everything — WAL is redundant.
-			_ = os.Remove(walPath)
-			recoveryNotes = append(recoveryNotes, "Cleaned up stale WAL file")
 		}
 	}
 
@@ -276,46 +369,12 @@ func ResumeSession(sessionID string) (*Session, string, error) {
 // findOrphanedToolUses returns tool_use blocks that have no matching tool_result
 // and are not part of the last assistant message (i.e., truly orphaned).
 func findOrphanedToolUses(messages []Message) []string {
-	toolUseIDs := make(map[string]string)
-	resolvedIDs := make(map[string]bool)
-	lastAssistantIdx := -1
-
-	for i, msg := range messages {
-		if msg.Role == "assistant" {
-			lastAssistantIdx = i
-			for _, tu := range msg.ToolUse {
-				toolUseIDs[tu.ID] = tu.Name
-			}
-		}
-		if msg.Role == "user" && len(msg.ToolResults) > 0 {
-			for _, tr := range msg.ToolResults {
-				resolvedIDs[tr.ToolUseID] = true
-			}
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == "assistant" {
+			return findUnresolvedTools(messages[:i])
 		}
 	}
-
-	var orphaned []string
-	for id, name := range toolUseIDs {
-		if !resolvedIDs[id] {
-			// Check if this tool_use is in the last assistant message
-			// (those are "pending" not "orphaned")
-			if lastAssistantIdx >= 0 {
-				isInLast := false
-				for _, tu := range messages[lastAssistantIdx].ToolUse {
-					if tu.ID == id {
-						isInLast = true
-						break
-					}
-				}
-				if !isInLast {
-					orphaned = append(orphaned, name)
-				}
-			} else {
-				orphaned = append(orphaned, name)
-			}
-		}
-	}
-	return orphaned
+	return nil
 }
 
 // FormatRecoveryCandidates formats recovery candidates for display.
@@ -329,11 +388,6 @@ func FormatRecoveryCandidates(candidates []RecoveryCandidate) string {
 	b.WriteString(strings.Repeat("─", 60) + "\n")
 
 	for i, c := range candidates {
-		shortID := c.SessionID
-		if len(shortID) > 8 {
-			shortID = shortID[:8]
-		}
-
 		var status string
 		switch c.Interruption {
 		case InterruptionMidTool:
@@ -342,6 +396,9 @@ func FormatRecoveryCandidates(candidates []RecoveryCandidate) string {
 			status = icons.Bolt() + " interrupted: mid-response"
 		case InterruptionToolError:
 			status = icons.Bolt() + " interrupted: tool error"
+			if c.LastToolName != "" {
+				status = fmt.Sprintf(icons.Bolt()+" interrupted: %s (outcome unknown)", c.LastToolName)
+			}
 		case InterruptionAwaitingInput:
 			status = icons.Pause() + " awaiting input"
 		default:
@@ -349,7 +406,7 @@ func FormatRecoveryCandidates(candidates []RecoveryCandidate) string {
 		}
 
 		age := formatAge(c.Age)
-		b.WriteString(fmt.Sprintf("%d. [%s] %s\n", i+1, shortID, status))
+		b.WriteString(fmt.Sprintf("%d. [%s] %s\n", i+1, c.SessionID, status))
 		b.WriteString(fmt.Sprintf("   %s · %d msgs · %s\n\n", c.CWD, c.MessageCount, age))
 	}
 

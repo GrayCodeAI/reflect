@@ -5,12 +5,10 @@
 //
 //	stdin  command:    {"id":"1","type":"prompt","message":"..."}
 //	stdout response:   {"id":"1","type":"response","command":"prompt","success":true,"data":{...}}
-//	stdout event:      {"type":"message_update","delta":"..."} etc.
+//	stdout event:      {"type":"message_update","run_id":"...","data":{"delta":"..."}}
 //
-// Unlike ACP, RPC is language-independent and session-less by default:
-// each `prompt` runs against a fresh session built by the factory, and
-// events stream as the agent works. The server never writes anything
-// except protocol records to stdout; diagnostics go to stderr.
+// One worker owns the persistent session. The reader continues handling
+// control messages while the worker streams events.
 package rpc
 
 import (
@@ -20,22 +18,21 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"strings"
 	"sync"
-	"syscall"
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/prompttemplates"
 )
 
-// SessionFactory builds a fresh configured session for each prompt.
+// SessionFactory creates the session at startup or when the project changes.
 type SessionFactory func(cwd string) (*engine.Session, error)
 
 // record is a protocol frame.
 type record struct {
 	ID     json.RawMessage `json:"id,omitempty"`
 	Type   string          `json:"type"`
+	RunID  string          `json:"run_id,omitempty"`
 	Method string          `json:"method,omitempty"`
 	Params json.RawMessage `json:"params,omitempty"`
 	// response fields
@@ -57,9 +54,15 @@ type promptParams struct {
 
 // Server serves RPC over stdin/stdout.
 type Server struct {
-	factory SessionFactory
-	mu      sync.Mutex
-	w       io.Writer
+	factory     SessionFactory
+	mu          sync.Mutex
+	w           io.Writer
+	writeErr    error
+	abort       context.CancelFunc
+	worker      sync.WaitGroup
+	active      *promptRun
+	queued      []*promptRun
+	queuedBytes int
 	// session is the persistent per-server session. Prompts append to it
 	// instead of rebuilding, so conversation state survives across
 	// prompts. It is lazily created on the first prompt and rebuilt when
@@ -77,15 +80,14 @@ func (s *Server) ServeStdio(ctx context.Context) error {
 }
 
 // Serve reads JSONL commands from r and writes protocol records to w.
-// Dispatch is inline: prompts run against a persistent session, so
-// concurrent prompts would interleave AddUser/Stream calls on shared
-// session state.
+// EOF drains accepted prompts. Cancellation stops the active turn and
+// discards its queue. Only one worker may access the session at a time.
 func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer s.closeSession() // fires session_end lifecycle event
 	s.mu.Lock()
-	s.w = w
+	s.w, s.abort, s.writeErr = w, cancel, nil
 	s.mu.Unlock()
 	stop := context.AfterFunc(ctx, func() {
 		if c, ok := r.(io.Closer); ok {
@@ -99,7 +101,10 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 1024*1024), 8*1024*1024)
-	for scanner.Scan() {
+	for ctx.Err() == nil && scanner.Scan() {
+		if ctx.Err() != nil {
+			break
+		}
 		line := scanner.Bytes()
 		if len(strings.TrimSpace(string(line))) == 0 {
 			continue
@@ -119,15 +124,20 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 		if cmd.Type == "" {
 			continue
 		}
-		// Dispatch inline: RPC has no server-initiated requests, so there is
-		// no reader deadlock to avoid, and inline dispatch keeps responses
-		// in request order.
 		s.dispatch(ctx, cmd.ID, cmd.Type, cmd.Params, cmd.Message, cmd.CWD)
 	}
-	if err := scanner.Err(); err != nil && ctx.Err() == nil {
-		return err
+	var readErr error
+	if ctx.Err() == nil {
+		readErr = scanner.Err()
+		if readErr != nil {
+			cancel()
+		}
 	}
-	return nil
+	s.worker.Wait()
+	if s.writeErr != nil {
+		return s.writeErr
+	}
+	return readErr
 }
 
 func boolPtr(b bool) *bool { return &b }
@@ -135,11 +145,18 @@ func boolPtr(b bool) *bool { return &b }
 func (s *Server) write(r record) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.w == nil {
+	s.writeLocked(r)
+}
+
+func (s *Server) writeLocked(r record) {
+	if s.w == nil || s.writeErr != nil {
 		return
 	}
-	data, _ := json.Marshal(r)
-	_, _ = fmt.Fprintf(s.w, "%s\n", data)
+	if err := json.NewEncoder(s.w).Encode(r); err != nil {
+		// A disconnected client can no longer see or stop pending work.
+		s.writeErr = fmt.Errorf("write RPC response: %w", err)
+		s.abort()
+	}
 }
 
 func (s *Server) dispatch(ctx context.Context, id json.RawMessage, typ string, params json.RawMessage, message, cwd string) {
@@ -163,10 +180,11 @@ func (s *Server) dispatch(ctx context.Context, id json.RawMessage, typ string, p
 				cwd = wd
 			}
 		}
-		s.write(record{ID: id, Type: "response", Command: "prompt", Success: boolPtr(true), Data: map[string]any{"disposition": "started", "cwd": cwd}})
-		s.runPrompt(ctx, msg, cwd)
+		s.submit(ctx, id, msg, cwd)
 	case "get_state":
-		s.write(record{ID: id, Type: "response", Command: "get_state", Success: boolPtr(true), Data: map[string]any{"server": "reflect", "version": "1.3.1"}})
+		s.state(id)
+	case "cancel":
+		s.cancelRun(id, params)
 	case "ping":
 		s.write(record{ID: id, Type: "response", Command: "ping", Success: boolPtr(true), Data: map[string]any{"pong": true}})
 	default:
@@ -177,8 +195,6 @@ func (s *Server) dispatch(ctx context.Context, id json.RawMessage, typ string, p
 // sessionFor returns the persistent session for cwd, rebuilding it (and
 // closing the previous one) when the working directory changes.
 func (s *Server) sessionFor(cwd string) (*engine.Session, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.session != nil && s.sessCWD == cwd {
 		return s.session, nil
 	}
@@ -199,53 +215,68 @@ func (s *Server) sessionFor(cwd string) (*engine.Session, error) {
 // closeSession closes the persistent session (idempotent) so its
 // session_end lifecycle event fires once, at shutdown.
 func (s *Server) closeSession() {
-	s.mu.Lock()
 	sess := s.session
 	s.session = nil
 	s.sessCWD = ""
-	s.mu.Unlock()
 	if sess != nil {
 		sess.Close()
 	}
 }
 
-func (s *Server) runPrompt(ctx context.Context, message, cwd string) {
+func (s *Server) runPrompt(run *promptRun) (result outcome) {
+	ctx, message, cwd := run.ctx, run.message, run.cwd
+	emit := func(r record) {
+		r.RunID = run.id
+		s.write(r)
+	}
+	fail := func(detail string) {
+		result.failed = true
+		if ctx.Err() == nil {
+			emit(record{Type: "agent_error", Error: &rpcError{Message: detail}})
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
 	if expanded, ok := prompttemplates.ExpandInvocation(cwd, message, nil); ok {
 		message = expanded
 	}
 	sess, err := s.sessionFor(cwd)
 	if err != nil {
-		s.write(record{Type: "agent_error", Error: &rpcError{Message: err.Error()}})
+		fail(err.Error())
+		return
+	}
+	result.sessionID = sess.SessionID()
+	if ctx.Err() != nil {
 		return
 	}
 	sess.AddUser(message)
 	events, err := sess.Stream(ctx)
 	if err != nil {
-		s.write(record{Type: "agent_error", Error: &rpcError{Message: err.Error()}})
+		fail(err.Error())
 		return
 	}
-	settled := map[string]any{"session_id": sess.SessionID()}
 	for ev := range events {
 		switch ev.Type {
 		case "done":
 			if ev.StopReason != "" {
-				settled["stop_reason"] = ev.StopReason
+				result.reason = ev.StopReason
 			}
 		case "content":
 			if ev.Content != "" {
-				s.write(record{Type: "message_update", Data: map[string]any{"delta": ev.Content}})
+				emit(record{Type: "message_update", Data: map[string]any{"delta": ev.Content}})
 			}
 		case "thinking":
 			if ev.Content != "" {
-				s.write(record{Type: "thinking_update", Data: map[string]any{"delta": ev.Content}})
+				emit(record{Type: "thinking_update", Data: map[string]any{"delta": ev.Content}})
 			}
 		case "tool_use":
-			s.write(record{Type: "tool_call", Data: map[string]any{"id": ev.ToolID, "name": ev.ToolName}})
+			emit(record{Type: "tool_call", Data: map[string]any{"id": ev.ToolID, "name": ev.ToolName}})
 		case "tool_result":
-			s.write(record{Type: "tool_result", Data: map[string]any{"id": ev.ToolID, "name": ev.ToolName, "content": ev.Content, "is_error": ev.ToolState == engine.ToolStateFailed || ev.ToolState == engine.ToolStateCancelled || ev.ToolState == engine.ToolStateTimedOut}})
+			emit(record{Type: "tool_result", Data: map[string]any{"id": ev.ToolID, "name": ev.ToolName, "content": ev.Content, "is_error": ev.ToolState == engine.ToolStateFailed || ev.ToolState == engine.ToolStateCancelled || ev.ToolState == engine.ToolStateTimedOut}})
 		case "usage":
 			if ev.Usage != nil {
-				s.write(record{Type: "usage", Data: map[string]any{
+				emit(record{Type: "usage", Data: map[string]any{
 					"prompt_tokens":      ev.Usage.PromptTokens,
 					"completion_tokens":  ev.Usage.CompletionTokens,
 					"cache_read_tokens":  ev.Usage.CacheReadTokens,
@@ -253,15 +284,8 @@ func (s *Server) runPrompt(ctx context.Context, message, cwd string) {
 				}})
 			}
 		case "error":
-			s.write(record{Type: "agent_error", Error: &rpcError{Message: ev.Content}})
+			fail(ev.Content)
 		}
 	}
-	s.write(record{Type: "agent_settled", Data: settled})
-}
-
-// ServeStdioWithSignals wires SIGINT/SIGTERM to orderly shutdown.
-func ServeStdioWithSignals(factory SessionFactory) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	return New(factory).ServeStdio(ctx)
+	return result
 }

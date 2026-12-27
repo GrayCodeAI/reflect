@@ -15,7 +15,6 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 	sessionfeature "github.com/GrayCodeAI/reflect/internal/features/session"
 	"github.com/GrayCodeAI/reflect/internal/mockup"
-	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 
 	tea "charm.land/bubbletea/v2"
@@ -427,8 +426,7 @@ func handleSpecRestart(m *chatModel, arg string) (tea.Model, tea.Cmd) {
 		LoopCancel: m.loopCancel, ParallelCancel: m.parallelCancel,
 		SleepCancel: m.sleepCancel, WatcherStop: m.watcherStop,
 	})
-	m.loopCancel = nil
-	m.parallelCancel = nil
+	m.forgetBackgroundRuns()
 	m.sleepCancel = nil
 	m.watcherStop = nil
 	m.invalidateViewportCache()
@@ -437,18 +435,13 @@ func handleSpecRestart(m *chatModel, arg string) (tea.Model, tea.Cmd) {
 		m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 		return m, nil
 	}
-	sid := genID()
-	m.sessionID = sid
-	m.session.SetPersistID(sid)
-	if wal, walErr := session.NewWAL(sid); walErr == nil {
-		m.wal = wal
-	}
+	m.startSession()
 	m.termCtx.Reset()
 	m.ghostText.Clear()
 	m.session.PermSvc().RestartSpec(res.NewSlug)
 
 	var summary strings.Builder
-	fmt.Fprintf(&summary, "Restarted spec %s → %s (fresh session %s; stage reset to Proposal).\n", res.OldSlug, res.NewSlug, sid)
+	fmt.Fprintf(&summary, "Restarted spec %s → %s (fresh session %s; stage reset to Proposal).\n", res.OldSlug, res.NewSlug, m.sessionID)
 	if res.ArchiveDir != "" {
 		fmt.Fprintf(&summary, "Archived previous attempt: %s\n", res.ArchiveDir)
 	}
@@ -505,6 +498,7 @@ func gitStashNonReflect(repoDir, slug string) (string, error) {
 }
 
 type specLoopDoneMsg struct {
+	id  uint64
 	res engine.SpecLoopResult
 	err error
 }
@@ -711,6 +705,9 @@ func handleSpecRun(m *chatModel, arg string) (tea.Model, tea.Cmd) {
 	}
 	loopCtx, loopCancel := context.WithCancel(context.Background())
 	m.loopCancel = loopCancel
+	m.loopID++
+	m.loopIsSpec = true
+	id, parent := m.loopID, m.session
 
 	cfg := engine.SpecLoopConfig{
 		Slug:              slug,
@@ -723,17 +720,20 @@ func handleSpecRun(m *chatModel, arg string) (tea.Model, tea.Cmd) {
 		Sandbox:           opts.sandbox,
 	}
 
-	modeLabel := "one slice per fresh Session context"
+	modeLabel := "one fresh session per task"
 	if opts.parallel {
-		modeLabel = "parallel DAG worktrees + sequential merge"
+		modeLabel = "parallel worktrees with sequential merges"
+	} else if opts.bestOf > 1 {
+		modeLabel = "isolated candidates with verification"
 	}
 	m.messages = append(m.messages, displayMsg{
 		role:    "system",
-		content: fmt.Sprintf("Started fresh-context Ralph spec loop for %s (%d unchecked task(s); %s).", slug, remaining, modeLabel),
+		content: fmt.Sprintf("Running spec %s (%d unchecked, %s). Press Esc to stop background work.", slug, remaining, modeLabel),
 	})
 	return m, func() tea.Msg {
-		res, runErr := engine.RunSpecLoop(loopCtx, m.session, cfg)
-		return specLoopDoneMsg{res: res, err: runErr}
+		defer loopCancel()
+		res, runErr := engine.RunSpecLoop(loopCtx, parent, cfg)
+		return specLoopDoneMsg{id: id, res: res, err: runErr}
 	}
 }
 

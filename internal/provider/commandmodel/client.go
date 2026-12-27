@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
 
@@ -79,8 +80,7 @@ func (c *Client) Chat(ctx context.Context, messages []types.RelayMessage, opts t
 	stdout := limitedOutput{limit: 4 << 20}
 	stderr := limitedOutput{limit: 8 << 10}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	cmd.WaitDelay = time.Second
-	if err := cmd.Run(); err != nil {
+	if err := procgroup.Run(cmd); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}

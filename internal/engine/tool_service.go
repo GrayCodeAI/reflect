@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 	"github.com/GrayCodeAI/reflect/internal/forge"
@@ -49,6 +51,7 @@ type ToolService struct {
 	tracer            *oteltrace.Tracer
 	agentSpawn        tool.AgentSpawnFn
 	snapshots         SnapshotTracker
+	snapshotFailed    atomic.Bool // whether the latest snapshot failed
 	bgMu              sync.Mutex
 	executionConfigMu sync.RWMutex
 	terminals         *terminal.Store
@@ -333,7 +336,7 @@ func (s *ToolService) maybeAutoShip(ctx context.Context) {
 		return
 	}
 	tr := s.HunkTracker()
-	if tr == nil || len(tr.AgentFiles()) == 0 {
+	if tr == nil || len(tr.AgentFiles()) == 0 || len(tr.IncompleteFiles()) > 0 {
 		return
 	}
 	hunks, err := tr.Hunks(ctx)
@@ -713,11 +716,21 @@ func emitEvent(ctx context.Context, ch chan<- StreamEvent, ev StreamEvent) {
 // unexported execution method. An unconfigured service produces deterministic
 // errors instead of panicking.
 func (s *ToolService) ExecuteAll(ctx context.Context, calls []types.ToolCall, ch chan<- StreamEvent, turn int, intent string) []toolExecResult {
+	return s.executeAll(ctx, calls, ch, turn, intent, nil)
+}
+
+// executeAll records the contiguous, finished prefix in model order. Reads
+// finish first, even when a write precedes one in the request. Each write
+// must be recoverable before announcing it or starting the next command.
+func (s *ToolService) executeAll(ctx context.Context, calls []types.ToolCall, ch chan<- StreamEvent, turn int, intent string, record func(toolExecResult)) []toolExecResult {
 	if s == nil || s.deps.permissions == nil {
 		results := make([]toolExecResult, len(calls))
 		for i, call := range calls {
 			msg := "tool execution service is unavailable"
 			results[i] = toolExecResult{tc: call, output: msg, isErr: true, err: fmt.Errorf("%s", msg), state: ToolStateFailed, reason: ToolReasonPermission}
+			if record != nil {
+				record(results[i])
+			}
 			emitEvent(ctx, ch, StreamEvent{Type: "tool_result", ToolName: call.Name, ToolID: call.ID, Content: msg, ToolState: ToolStateFailed, ToolReason: ToolReasonPermission})
 		}
 		return results
@@ -761,26 +774,35 @@ func (s *ToolService) ExecuteAll(ctx context.Context, calls []types.ToolCall, ch
 		}(item)
 	}
 	wg.Wait()
+	next := 0
+	ready := make([]bool, len(calls))
+	finish := func(index int, result toolExecResult) {
+		window := 0
+		if s.deps.contextWindow != nil {
+			window = s.deps.contextWindow()
+		}
+		processed := s.PostProcess(ctx, result, turn, intent, window)
+		s.completeResult(ctx, processed, ch, func(final toolExecResult) {
+			results[index], ready[index] = final, true
+			for next < len(results) && ready[next] {
+				if record != nil {
+					record(results[next])
+				}
+				next++
+			}
+		})
+	}
 	// Reads run concurrently, then finish through the same product hooks and
 	// terminal event boundary as writes. Completing in input order also keeps
 	// result ordering deterministic without serializing filesystem inspection.
 	for _, item := range concurrentCalls {
-		results[item.index] = s.finishInvocation(ctx, results[item.index], ch, turn, intent)
+		finish(item.index, results[item.index])
 	}
 	for _, item := range sequentialCalls {
 		raw := s.ExecuteOne(ctx, item.tc, nil, ch, turn, intent)
-		results[item.index] = s.finishInvocation(ctx, raw, ch, turn, intent)
+		finish(item.index, raw)
 	}
 	return results
-}
-
-func (s *ToolService) finishInvocation(ctx context.Context, result toolExecResult, ch chan<- StreamEvent, turn int, intent string) toolExecResult {
-	window := 0
-	if s.deps.contextWindow != nil {
-		window = s.deps.contextWindow()
-	}
-	processed := s.PostProcess(ctx, result, turn, intent, window)
-	return s.CompleteResult(ctx, processed, ch)
 }
 
 // runPreStage executes the StagePreExecute interceptors. It returns nil when the
@@ -807,6 +829,14 @@ func bool2tag(isErr bool) string {
 		return "pipeline_error"
 	}
 	return "pipeline_stop"
+}
+
+// Redact removes secrets from text that a host shows.
+func (s *ToolService) Redact(text string) string {
+	if s.deps.redactOutput == nil {
+		return text
+	}
+	return s.deps.redactOutput(text)
 }
 
 // RedactedInput returns a call's input and one-line summary with secrets
@@ -907,7 +937,7 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 	// independent of the permission/autonomy engine. Blocks writes/exec during
 	// an active spec workflow until ApproveImplementation.
 	if s.deps.permissions != nil {
-		if d, handled := s.deps.permissions.SpecStageDecision(ctx, safety.ToolCallInfo{Name: tc.Name, ID: tc.ID, Args: tc.Arguments}, tc.Name); handled && d.Outcome != safety.DecisionAllow {
+		if d, handled := s.deps.permissions.SpecStageDecision(ctx, safety.ToolCallInfo{Name: tc.Name, ID: tc.ID, Args: tc.Arguments}, tc.Name); handled && d.Outcome == safety.DecisionDeny {
 			return finishDenied("denied", d.Message)
 		}
 	}
@@ -985,6 +1015,7 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		// Full primary set so ToolSearch can discover lazy/optional tools.
 		available = s.registry.PrimaryTools()
 	}
+	changes := &fileChanges{dir: s.WorkingDir()}
 	s.executionConfigMu.RLock()
 	askQuestion := s.askUserQuestion
 	openBrowser := s.openBrowser
@@ -1022,6 +1053,7 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 		Forge:               s.deps.forge,
 		// P1-4: tool-layer file-mutation hooks feeding the hunk and workspace-changes trackers.
 		BeforeFileMutate: func(path string) {
+			changes.begin(path)
 			if tr := s.HunkTracker(); tr != nil {
 				tr.BeforeMutate(path)
 			}
@@ -1171,6 +1203,8 @@ func (s *ToolService) ExecuteOne(ctx context.Context, tc types.ToolCall, overrid
 			result.output = output + "\n\nError: " + execErr.Error()
 		}
 	}
+	// Also after a failure: a tool can stop halfway through its files.
+	result.changes = changes.done(s.deps.redactOutput)
 	return result
 }
 
@@ -1393,6 +1427,10 @@ func (s *ToolService) PostProcess(ctx context.Context, result toolExecResult, tu
 // CompleteResult owns the service-level completion contract after Session's
 // domain-specific post-processing has finished.
 func (s *ToolService) CompleteResult(ctx context.Context, result toolExecResult, ch chan<- StreamEvent) toolExecResult {
+	return s.completeResult(ctx, result, ch, nil)
+}
+
+func (s *ToolService) completeResult(ctx context.Context, result toolExecResult, ch chan<- StreamEvent, beforeEmit func(toolExecResult)) toolExecResult {
 	output, isErr := result.output, result.isErr
 	if !isErr && s.deps.permissions != nil {
 		switch canonicalToolName(result.tc.Name) {
@@ -1433,6 +1471,10 @@ func (s *ToolService) CompleteResult(ctx context.Context, result toolExecResult,
 	if s.deps.redactOutput != nil {
 		output = s.deps.redactOutput(output)
 	}
+	result.output = output
+	if beforeEmit != nil {
+		beforeEmit(result)
+	}
 	emitEvent(ctx, ch, StreamEvent{
 		Type:       "tool_result",
 		ToolName:   result.tc.Name,
@@ -1440,6 +1482,8 @@ func (s *ToolService) CompleteResult(ctx context.Context, result toolExecResult,
 		Content:    output,
 		ToolState:  result.state,
 		ToolReason: result.reason,
+
+		FileChanges: result.changes,
 	})
 	if result.span != nil {
 		if isErr {
@@ -1450,7 +1494,6 @@ func (s *ToolService) CompleteResult(ctx context.Context, result toolExecResult,
 		// result to an error; the error tag above drives the status).
 		oteltrace.EndSpanWithError(result.span, result.err)
 	}
-	result.output = output
 	return result
 }
 
@@ -1494,6 +1537,26 @@ func (s *ToolService) BackgroundManager() *tool.BackgroundAgentManager {
 
 // Snapshots returns the configured automatic snapshot tracker.
 func (s *ToolService) Snapshots() SnapshotTracker { return s.snapshots }
+
+// snapshotBeforeWrite records the files before a run changes them for the first
+// time, since they may contain work that is saved nowhere else. The tools wait
+// for it. When a snapshot has failed, for example because the directory is too
+// large, they do not wait again before one has worked.
+func (s *ToolService) snapshotBeforeWrite(ctx context.Context, tools string) {
+	if s.snapshots != nil && !s.snapshotFailed.Load() {
+		s.snapshot(ctx, "before "+tools, 10*time.Second)
+	}
+}
+
+func (s *ToolService) snapshot(ctx context.Context, message string, timeout time.Duration) {
+	snapCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	_, err := s.snapshots.TrackCtx(snapCtx, message)
+	s.snapshotFailed.Store(err != nil && ctx.Err() == nil)
+	if err != nil {
+		slog.Warn("snapshot failed", "error", err)
+	}
+}
 
 // SetTerminalStore isolates PTYs for a host serving multiple conversations.
 func (s *ToolService) SetTerminalStore(store *terminal.Store) {

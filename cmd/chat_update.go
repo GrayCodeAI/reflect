@@ -87,24 +87,46 @@ func shouldReturnToPromptOnType(msg tea.KeyMsg) bool {
 	return true
 }
 
+// After clearing or switching sessions, ignore queued events from old runs.
+func (m *chatModel) forgetBackgroundRuns() {
+	m.loopID++
+	m.parallelID++
+	m.loopCancel, m.parallelCancel = nil, nil
+	m.loopIsSpec = false
+}
+
+// Keep the run IDs on an interactive stop so the final messages can
+// still tell the user where to recover any worktrees.
+func (m *chatModel) stopBackgroundRuns() {
+	if m.loopCancel != nil {
+		m.loopCancel()
+		m.loopCancel = nil
+	}
+	if m.parallelCancel != nil {
+		m.parallelCancel()
+		m.parallelCancel = nil
+	}
+}
+
 // quitModel performs the shared graceful-quit sequence used by every exit
 // path (Ctrl+C twice, /quit, SIGINT as tea.InterruptMsg, SIGTERM/SIGHUP as
 // tea.QuitMsg): cancel any in-flight stream, persist the session, stop
 // background workers (watcher, parallel agents, background tasks), and mark
 // the model as quitting so the final view can show the resume hint.
 func (m *chatModel) quitModel() (tea.Model, tea.Cmd) {
+	if m.shell != nil {
+		m.shell.cancel()
+	}
 	m.clearInteractivePrompts("reflect is exiting")
 	if m.cancel != nil {
 		m.cancel()
 		m.cancel = nil
 	}
+	m.stopBackgroundRuns()
 	saveInputHistory(m.history.Entries())
 	m.saveSession()
 	if m.watcherStop != nil {
 		m.watcherStop()
-	}
-	if m.parallelCancel != nil {
-		m.parallelCancel()
 	}
 	if m.bgCancel != nil {
 		m.bgCancel()
@@ -116,7 +138,10 @@ func (m *chatModel) quitModel() (tea.Model, tea.Cmd) {
 	return m, tea.Quit
 }
 
-func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m chatModel) Update(msg tea.Msg) (updated tea.Model, action tea.Cmd) {
+	if status := m.programStatus; status != nil {
+		defer func() { status.observe(updated) }()
+	}
 	var cmds []tea.Cmd
 	if _, isMouse := msg.(tea.MouseMsg); !isMouse {
 		if changed, prCmd := m.refreshStatusBarLeft(false); changed {
@@ -128,6 +153,8 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg := msg.(type) {
+	case shellDoneMsg:
+		return m.finishShell(msg)
 	case sessionSaveResultMsg:
 		return m.updateSessionSaveResult(msg)
 	case memoryEditDoneMsg:
@@ -276,10 +303,11 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if action != "" {
 					// Execute the selected command
 					m.commandPalette.Close()
-					result, _ := m.handleCommand(action)
+					result, cmd := m.handleCommand(action)
 					if cm, ok := result.(chatModel); ok {
 						m = cm
 					}
+					paletteCmd = tea.Batch(paletteCmd, cmd)
 					m.viewDirty = true
 					m.updateViewportContent()
 				}
@@ -383,6 +411,26 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.viewDirty = true
 				m.updateViewportContent()
 				return m, nil
+			}
+		}
+
+		if m.shell != nil {
+			switch msg.String() {
+			case "esc", "escape", "ctrl+c":
+				m.shell.cancel()
+				m.clearInteractivePrompts("command cancelled")
+				m.viewDirty = true
+				m.updateViewportContent()
+				return m, nil
+			}
+			if !m.hasActiveInteractivePrompt() {
+				if scrolled, cmd := m.applyViewportScroll(msg); scrolled {
+					return m, cmd
+				}
+				if msg.Key().Code == tea.KeyEnter {
+					return m, nil
+				}
+				return m, m.updateInput(msg)
 			}
 		}
 
@@ -525,7 +573,7 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m.quitModel()
 			}
-			if msg.String() == "escape" {
+			if msg.String() == "esc" {
 				if m.cancel != nil {
 					m.cancel()
 					m.cancel = nil
@@ -612,6 +660,15 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				next.updateViewportContent()
 				return next, cmd
 			}
+		}
+
+		// Foreground prompts, commands, streams and overlays have priority.
+		if (m.loopCancel != nil || m.parallelCancel != nil) && (msg.Key().Code == tea.KeyEsc || msg.String() == "ctrl+c") {
+			m.stopBackgroundRuns()
+			m.messages = append(m.messages, displayMsg{role: "system", content: "Stop requested for background work. Completed edits remain in place."})
+			m.viewDirty = true
+			m.updateViewportContent()
+			return m, nil
 		}
 
 		// Handle modifier key combos (ctrl+a, ctrl+k, etc.) via string matching.
@@ -860,8 +917,11 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return next, cmd
 
+	case parallelUpdateMsg:
+		return m.handleParallelUpdate(msg)
+
 	case loopTickMsg:
-		if !m.waiting {
+		if m.loopCancel != nil && msg.id == m.loopID && !m.loopIsSpec && !m.waiting && m.shell == nil {
 			result, cmd := m.handleCommand(msg.command)
 			m.viewDirty = true
 			m.updateViewportContent()
@@ -870,7 +930,11 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case specLoopDoneMsg:
+		if msg.id != m.loopID {
+			return m, nil
+		}
 		m.loopCancel = nil
+		m.loopIsSpec = false
 		role := "system"
 		if msg.err != nil || msg.res.FailedCount > 0 {
 			role = "error"
@@ -912,6 +976,10 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleSelectionResumed()
 
 	case permissionAskMsg:
+		if msg.req.Context != nil && msg.req.Context.Err() != nil {
+			resolvePermissionResponse(&msg.req, false)
+			return m, nil
+		}
 		return m.handlePermissionAsk(msg)
 
 	case permissionPromptTimeoutMsg:
@@ -921,6 +989,10 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handlePromptCountdownTick(msg)
 
 	case approvalAskMsg:
+		if m.shell != nil && m.shell.ctx.Err() != nil {
+			resolveApprovalResponse(&msg, engine.ApprovalReject)
+			return m, nil
+		}
 		return m.handleApprovalAsk(msg)
 
 	case approvalPromptTimeoutMsg:
@@ -993,6 +1065,9 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleStreamDone()
 
 	case streamErrMsg:
+		if m.streamCancelled {
+			return m.handleStreamDone() // the error only says that the user stopped the turn
+		}
 		m.settlePendingToolActivities(toolStateIncomplete)
 		// Follow-ups and steering the aborted run never consumed are not
 		// lost: hand them back to the deferred queue for the next completed

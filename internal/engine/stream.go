@@ -74,7 +74,7 @@ func (s *Session) buildTurnOptions(tc turnContext) types.ChatOptions {
 		}
 		return s.ChatLLM().BuildOptions(system, activeModel, maxTok, nil)
 	}
-	baseOpts := s.ChatLLM().BuildOptions(baseSystem, activeModel, maxTok, nil)
+	baseOpts := s.ChatLLM().BuildOptions(baseSystem+s.notesForPrompt(), activeModel, maxTok, nil)
 	opts := baseOpts
 	// Inject beliefs as ephemeral context (not persisted to s.Persistence().System())
 	if s.LifecycleSvc().Beliefs() != nil && s.LifecycleSvc().Beliefs().Size() > 0 {
@@ -237,16 +237,47 @@ func (s *Session) Stream(ctx context.Context) (<-chan StreamEvent, error) {
 }
 
 func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowTools bool) {
+	// Release the repair deadline after completion bookkeeping has observed
+	// the actual request outcome.
+	var cancelVerify context.CancelFunc
+	defer func() {
+		if cancelVerify != nil {
+			cancelVerify()
+		}
+	}()
 	// emit sends an event to the consumer, but abandons the send (instead of
 	// blocking forever) if the context is already done — e.g. the consumer
 	// exited early after an error. This bounds the agentLoop goroutine and
 	// prevents leaks on the post-stream bare sends below.
+	interrupted := false
 	emit := func(ev StreamEvent) {
+		if ev.Type == "error" && ctx.Err() != nil {
+			interrupted = true // the failure only follows from it
+			return
+		}
 		select {
 		case ch <- ev:
 		case <-ctx.Done():
+			interrupted = interrupted || ev.Type == "done"
 		}
 	}
+	// A turn interrupted halfway says so, or hosts take it for finished. This
+	// is deferred first to run last: a host may use the session again as soon
+	// as it hears that the turn is over.
+	defer func() {
+		if !interrupted {
+			return
+		}
+		_, reason := interruption(ctx)
+		select {
+		case ch <- StreamEvent{Type: "done", StopReason: reason}:
+		case <-time.After(time.Second): // nobody reads any more
+		}
+	}()
+	// A sub-agent started in the background outlives its tool call but not the
+	// run: nothing reads its answer afterwards.
+	background, stopBackground := context.WithCancel(ctx)
+	defer stopBackground()
 	sessionStart := time.Now()
 	// Each Stream handles a new user request, including all of its model/tool
 	// iterations. Earlier requests must not consume this request's allowance.
@@ -254,11 +285,11 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 	if limits := s.LifecycleSvc().Limits(); limits != nil && ctx.Err() == nil {
 		limits.BeginRequest()
 	}
+	verifyDirty := s.VerifyLoopConfig().RequireTests
 	// P1-4: fresh agent patch set + shadow baseline per turn; opt-in
 	// auto-ship (default off) runs when this loop returns.
 	if s.tools != nil {
 		s.tools.beginHunkTurn(ctx)
-		defer s.tools.maybeAutoShip(ctx)
 	}
 
 	// Start session-level trace span, tagged with the real session id
@@ -273,8 +304,8 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 	// Lifecycle and memory bookkeeping consume immutable service snapshots,
 	// keeping the agent loop independent of backend-specific state.
 	defer func() {
-		success := ctx.Err() == nil
-		if !success {
+		success := ctx.Err() == nil && !verifyDirty
+		if ctx.Err() != nil {
 			// Interrupted mid-turn (Esc/cancel): drop any dangling partial
 			// assistant tool_use or orphaned tool_result so the transcript
 			// stays valid for the next provider call.
@@ -368,7 +399,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 	// verifyDirty is set by edit tool batches and stays set across a
 	// fix-needed recheck until verification passes or a cap concludes it.
 	var verifyCycle *verifyloop.Cycle
-	verifyDirty := false
+	wrote := false // whether a tool that can change files was called
 	// Explicit session budgets own token limits. Re-reading conversation
 	// history across turns must not impose an unrelated lifetime ceiling.
 	snowball := branching.NewSnowballDetector(0)
@@ -434,7 +465,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 			preResult := s.LifecycleSvc().Pipeline().PreQuery(s.Persistence().RawMessages(), lastUserMsg)
 			if preResult != nil {
 				// Cache hit: short-circuit the LLM call
-				if preResult.CacheHit && preResult.CachedResponse != "" {
+				if preResult.CacheHit && preResult.CachedResponse != "" && !verifyDirty {
 					emit(StreamEvent{Type: "content", Content: preResult.CachedResponse})
 					s.Persistence().AppendAssistantJournaled(types.RelayMessage{Role: "assistant", Content: preResult.CachedResponse})
 					emit(StreamEvent{Type: "done", StopReason: StopEndTurn})
@@ -688,6 +719,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 				select {
 				case <-ctx.Done():
 					result.Close()
+					interrupted = true
 					return
 				case ev, ok := <-result.Events:
 					if !ok {
@@ -748,7 +780,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 						if isRetryableStreamError(streamErr) {
 							break // break switch, will check in outer loop
 						}
-						ch <- StreamEvent{Type: "error", Content: ev.Error}
+						emit(StreamEvent{Type: "error", Content: ev.Error})
 						result.Close()
 						return
 					case "done":
@@ -786,7 +818,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 					streamErr = nil
 					break
 				}
-				ch <- StreamEvent{Type: "error", Content: "The model produced internal reasoning but no reply."}
+				emit(StreamEvent{Type: "error", Content: "The model produced internal reasoning but no reply."})
 				result.Close()
 				return
 			}
@@ -998,12 +1030,37 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		// edit. Caps exhausted conclude the cycle with a summary instead
 		// of looping forever.
 		doneReason := finalStopReason(stopReason)
-		if len(toolCalls) == 0 && allowTools && !smallTalk && verifyDirty && s.verifyLoopEnabled() && ctx.Err() == nil {
+		if len(toolCalls) == 0 && doneReason == StopEndTurn && verifyDirty && s.verifyLoopEnabled() && ctx.Err() == nil {
+			if verifyCycle == nil {
+				// Start the outer deadline before discovery so it governs
+				// every check, repair call and tool. No retry resets it.
+				deadline, release := context.WithTimeout(ctx, s.VerifyLoopConfig().MaxWallClock)
+				ctx, cancelVerify = deadline, release
+				verifyCycle = s.newVerifyCycle()
+			}
+			verifyID := fmt.Sprintf("auto-verify-%d", turnCount)
+			emit(StreamEvent{Type: "tool_use", ToolName: "AutoVerify", ToolID: verifyID, ToolState: ToolStateExecuting, Content: verifyCycle.Commands()})
 			outcome, round := s.postEditVerify(ctx, &verifyCycle)
+			result := StreamEvent{Type: "tool_result", ToolName: "AutoVerify", ToolID: verifyID, Verification: &round, ToolState: ToolStateFailed, ToolReason: ToolReasonExecutionError, Content: verifyCycle.Summary()}
+			if ctx.Err() != nil {
+				result.ToolState, result.ToolReason = ToolStateCancelled, ToolReasonCancelled
+				if ctx.Err() == context.DeadlineExceeded {
+					result.ToolState, result.ToolReason = ToolStateTimedOut, ToolReasonTimeout
+				}
+				// Prefer delivering the interrupted check if the host is
+				// still listening. The deferred done event ends this turn.
+				select {
+				case ch <- result:
+				default:
+				}
+				interrupted = true
+				return
+			}
 			switch outcome {
 			case verifyloop.OutcomeFixNeeded:
 				feedback := verifyCycle.Feedback(round)
-				emit(StreamEvent{Type: "tool_result", ToolName: "AutoVerify", ToolState: ToolStateFailed, Content: feedback})
+				result.Content = feedback
+				emit(result)
 				assistThinking := thinkingContent.String()
 				if strings.TrimSpace(assistThinking) == "" {
 					assistThinking = " "
@@ -1017,15 +1074,19 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 				continue
 			case verifyloop.OutcomePassed:
 				verifyDirty = false
-				emit(StreamEvent{Type: "tool_result", ToolName: "AutoVerify", ToolState: ToolStateCompleted, Content: verifyCycle.Summary()})
+				result.ToolState, result.ToolReason = ToolStateCompleted, ToolReasonCompleted
 			case verifyloop.OutcomeExhausted:
-				verifyDirty = false
 				doneReason = StopChecksFailed
-				summary := s.verifyExhaustionSummary(ctx, verifyCycle)
-				emit(StreamEvent{Type: "tool_result", ToolName: "AutoVerify", ToolState: ToolStateFailed, Content: summary})
-				emit(StreamEvent{Type: "content", Content: "\n\n" + summary})
+				if ctx.Err() == nil {
+					result.Content = s.verifyExhaustionSummary(ctx, verifyCycle)
+				}
 			case verifyloop.OutcomeNoChecks:
-				verifyDirty = false
+				doneReason = StopChecksFailed
+			}
+			emit(result)
+			if doneReason == StopChecksFailed {
+				emit(StreamEvent{Type: "content", Content: "\n\n" + result.Content})
+				textContent.WriteString("\n\n" + result.Content)
 			}
 		}
 
@@ -1062,6 +1123,11 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 					}(textContent.String())
 				}
 			}
+			// Finish an explicitly enabled auto-commit before signalling the
+			// next turn. A partial answer, failure or interruption cannot ship.
+			if doneReason == StopEndTurn && !verifyDirty && ctx.Err() == nil && s.tools != nil {
+				s.tools.maybeAutoShip(ctx)
+			}
 			emit(StreamEvent{Type: "done", StopReason: doneReason})
 			// Integration pipeline: end-session (assess, learn, store experience)
 			if s.LifecycleSvc().Pipeline() != nil {
@@ -1075,7 +1141,7 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 				// End-session persistence must complete before the stream closes. A
 				// detached goroutine can write after callers tear down their state
 				// directory, losing feedback and racing test/process cleanup.
-				s.LifecycleSvc().Pipeline().EndSession(context.WithoutCancel(ctx), ctx.Err() == nil, taskGoal)
+				s.LifecycleSvc().Pipeline().EndSession(context.WithoutCancel(ctx), ctx.Err() == nil && !verifyDirty, taskGoal)
 			}
 			// Session end hook
 			if j := s.Persistence().Journal(); j != nil {
@@ -1110,9 +1176,6 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 				if p, ok := pathArgument(tc.Arguments); ok {
 					filesModifiedSet[p] = true
 				}
-			}
-			if cn == "Write" || cn == "Edit" || cn == "NotebookEdit" {
-				verifyDirty = true
 			}
 		}
 		toolTurns++
@@ -1154,7 +1217,41 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 				journal.Append(eventlog.ToolWorkflowStart, eventlog.ToolWorkflowBounds{Turn: journalTurn, CallID: call.ID, Tool: call.Name})
 			}
 		}
-		results := s.Tools().ExecuteAll(ctx, toolCalls, ch, turnCount, textContent.String())
+		var writeNames []string
+		for _, tc := range toolCalls {
+			if !tool.IsReadOnly(tc.Name) {
+				writeNames = append(writeNames, tc.Name)
+			}
+		}
+		if len(writeNames) > 0 && !wrote {
+			wrote = true
+			s.Tools().snapshotBeforeWrite(ctx, strings.Join(writeNames, ", "))
+		}
+		assistContent := textContent.String()
+		if assistContent == "" && len(toolCalls) > 0 {
+			assistContent = " " // non-empty to satisfy APIs that reject empty content
+		}
+		assistantThinking := thinkingContent.String()
+		if strings.TrimSpace(assistantThinking) == "" {
+			assistantThinking = " "
+		}
+		call := types.RelayMessage{
+			Role:     "assistant",
+			Content:  assistContent,
+			Thinking: assistantThinking,
+			ToolUse:  toolCalls,
+		}
+		// If the process dies while a tool runs, the call must not be unknown.
+		s.Persistence().AppendAssistantJournaled(call)
+		results := s.Tools().executeAll(tool.WithRunContext(ctx, background), toolCalls, ch, turnCount, textContent.String(), s.recordToolResult)
+		if !verifyDirty && s.verifyLoopEnabled() {
+			for _, r := range results {
+				if verificationEdit(r) {
+					verifyDirty = true
+					break
+				}
+			}
+		}
 		if journal != nil {
 			for _, result := range results {
 				journal.Append(eventlog.ToolWorkflowEnd, eventlog.ToolWorkflowBounds{Turn: journalTurn, CallID: result.tc.ID, Tool: result.tc.Name, Status: string(result.state)})
@@ -1202,67 +1299,10 @@ func (s *Session) runTurnLoop(ctx context.Context, ch chan<- StreamEvent, allowT
 		}
 
 		// Auto-snapshot after write operations for granular undo
-		if s.Tools().Snapshots() != nil && len(toolCalls) > 0 {
-			var writeNames []string
-			for _, tc := range toolCalls {
-				if !tool.IsReadOnly(tc.Name) {
-					writeNames = append(writeNames, tc.Name)
-				}
-			}
-			if len(writeNames) > 0 {
-				go func() {
-					// Bound the snapshot so a slow filesystem doesn't
-					// leak a goroutine after the session ends.
-					snapCtx, snapCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-					defer snapCancel()
-					_, _ = s.Tools().Snapshots().TrackCtx(snapCtx, strings.Join(writeNames, ", "))
-				}()
-			}
-		}
-
-		// Append assistant message with tool_use blocks
-		assistContent := textContent.String()
-		if assistContent == "" && len(toolCalls) > 0 {
-			assistContent = " " // non-empty to satisfy APIs that reject empty content
-		}
-		assistantThinking := thinkingContent.String()
-		if strings.TrimSpace(assistantThinking) == "" {
-			assistantThinking = " "
-		}
-		s.Persistence().AppendAssistantJournaled(types.RelayMessage{
-			Role:     "assistant",
-			Content:  assistContent,
-			Thinking: assistantThinking,
-			ToolUse:  toolCalls,
-		})
-		// Append tool results as proper tool_result messages. Tool output is
-		// redacted before it is appended so secrets never reach the model;
-		// the user-facing stream events already carried the raw output.
-		for _, r := range results {
-			resultContent := r.output
-			if resultContent == "" {
-				resultContent = "(no output)"
-			}
-			resultContent = s.redactToolResult(resultContent)
-			// Network-facing tool output is untrusted: wrap it with an explicit
-			// boundary so prompt-injection text is treated as data.
-			resultContent = wrapExternalToolResult(r.tc.Name, resultContent)
-			msg := types.RelayMessage{
-				Role:    "user",
-				Content: resultContent,
-				ToolResults: []types.ToolResult{{
-					ToolUseID: r.tc.ID,
-					Content:   resultContent,
-					IsError:   r.isErr,
-				}},
-			}
-			// Multi-modal vision: extract data URIs from tool results and attach as images
-			if !r.isErr && strings.Contains(resultContent, "data:") && strings.Contains(resultContent, ";base64,") {
-				if imgURI := extractDataURI(resultContent); imgURI != "" {
-					msg.Images = []string{imgURI}
-				}
-			}
-			s.Persistence().AppendUserJournaled(msg)
+		if s.Tools().Snapshots() != nil && len(writeNames) > 0 {
+			// Bound the snapshot so a slow filesystem doesn't leak a
+			// goroutine after the session ends.
+			go s.Tools().snapshot(context.WithoutCancel(ctx), strings.Join(writeNames, ", "), 30*time.Second)
 		}
 
 		// Guardrail tripwire (tool/output scopes): abort the turn now
@@ -1492,4 +1532,32 @@ func detectCodeLanguage(cmd string) string {
 	default:
 		return ""
 	}
+}
+
+// recordToolResult persists only the model-safe form of a completed result.
+func (s *Session) recordToolResult(r toolExecResult) {
+	resultContent := r.output
+	if resultContent == "" {
+		resultContent = "(no output)"
+	}
+	resultContent = s.redactToolResult(resultContent)
+	// Network-facing tool output is untrusted: wrap it with an explicit
+	// boundary so prompt-injection text is treated as data.
+	resultContent = wrapExternalToolResult(r.tc.Name, resultContent)
+	msg := types.RelayMessage{
+		Role:    "user",
+		Content: resultContent,
+		ToolResults: []types.ToolResult{{
+			ToolUseID: r.tc.ID,
+			Content:   resultContent,
+			IsError:   r.isErr,
+		}},
+	}
+	// Multi-modal vision: extract data URIs from tool results and attach as images
+	if !r.isErr && strings.Contains(resultContent, "data:") && strings.Contains(resultContent, ";base64,") {
+		if imgURI := extractDataURI(resultContent); imgURI != "" {
+			msg.Images = []string{imgURI}
+		}
+	}
+	s.Persistence().AppendUserJournaled(msg)
 }

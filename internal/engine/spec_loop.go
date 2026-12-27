@@ -1,11 +1,9 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -14,6 +12,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/spec"
 	"github.com/GrayCodeAI/reflect/internal/testrunner"
 	"github.com/GrayCodeAI/reflect/internal/tool"
+	"github.com/GrayCodeAI/reflect/internal/verifyloop"
 )
 
 const (
@@ -98,6 +97,9 @@ func RunSpecLoop(ctx context.Context, base *Session, cfg SpecLoopConfig) (SpecLo
 	if err != nil {
 		return SpecLoopResult{}, err
 	}
+	// Discovered checks inside temporary worktrees share the original
+	// project's trust decision. Never trust a temporary parent directory.
+	cfg.RepoDir = repoDir
 
 	slug, err := resolveSpecLoopSlug(base, repoDir, cfg.Slug)
 	if err != nil {
@@ -206,16 +208,18 @@ func runSingleSpecTaskInDir(
 	markComplete bool,
 	emit func(SpecLoopProgress),
 ) SpecLoopStep {
-	if cfg.BestOf > 1 && markComplete && canRunParallelGitWorktrees(ctx, workDir) {
-		step := runBestOfNSpecTask(ctx, base, cfg, workDir, specDir, tasksPath, slug, task, emit)
-		if step.Verified && step.Err == "" {
-			return step
-		}
+	if cfg.BestOf > 1 && markComplete {
+		// A failed isolated run must never retry directly in the user's checkout.
+		return runBestOfNSpecTask(ctx, base, cfg, workDir, specDir, tasksPath, slug, task, emit)
 	}
 	step := SpecLoopStep{Task: task}
 	var lastFailure string
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			step.Err = err.Error()
+			return step
+		}
 		step.Attempts = attempt
 		emit(SpecLoopProgress{
 			Task:        task,
@@ -264,6 +268,10 @@ func runSingleSpecTaskInDir(
 		if passed && verifyErr == nil {
 			emit(SpecLoopProgress{Task: task, Attempt: attempt, MaxAttempts: maxAttempts, Phase: "verify_pass", Detail: detail})
 			if markComplete {
+				if err := ctx.Err(); err != nil {
+					step.Err = err.Error()
+					return step
+				}
 				if markErr := spec.MarkTaskCompleted(tasksPath, task); markErr != nil {
 					step.Err = markErr.Error()
 					return step
@@ -417,22 +425,31 @@ func runBestOfNSpecTask(
 			return executeFreshSpecSlice(cCtx, sub, cPrompt)
 		},
 	})
-	if len(bonRes.Candidates) > 0 {
+	if bonRes.HasWinner {
 		win := bonRes.Candidates[bonRes.WinnerIdx]
 		step.AgentOutput = win.Output
 		step.VerifyDetail = win.VerifyDetail
+		if err != nil {
+			step.Branch, step.WorktreePath = win.Branch, win.WorktreePath
+		}
 	}
 	if err != nil || !bonRes.HasWinner {
 		if err != nil {
-			step.Err = err.Error()
+			step.Err = verifyloop.Redact(err.Error())
 		} else {
-			step.Err = "no candidate passed verification"
+			failure := withCandidatePaths(fmt.Errorf("no candidate passed verification"), bonRes.Candidates)
+			step.Err = verifyloop.Redact(failure.Error())
 		}
+		step.VerifyDetail = step.Err
 		emit(SpecLoopProgress{Task: task, Attempt: 1, MaxAttempts: 1, Phase: "verify_fail", Detail: step.Err})
 		return step
 	}
-	step.Verified = true
 	emit(SpecLoopProgress{Task: task, Attempt: 1, MaxAttempts: 1, Phase: "verify_pass", Detail: step.VerifyDetail})
+	if ctx.Err() != nil {
+		step.Err = ctx.Err().Error()
+		return step
+	}
+	step.Verified = true
 	if markErr := spec.MarkTaskCompleted(tasksPath, task); markErr != nil {
 		step.Err = markErr.Error()
 		step.Verified = false
@@ -443,8 +460,15 @@ func runBestOfNSpecTask(
 }
 
 func runSpecSliceVerify(ctx context.Context, cfg SpecLoopConfig, task spec.Task, repoDir string) (bool, string, error) {
+	if err := ctx.Err(); err != nil {
+		return false, "", err
+	}
 	if cfg.VerifyFn != nil {
-		return cfg.VerifyFn(ctx, task, repoDir)
+		passed, detail, err := cfg.VerifyFn(ctx, task, repoDir)
+		if ctx.Err() != nil {
+			return false, "", ctx.Err()
+		}
+		return passed, detail, err
 	}
 
 	vctx, cancel := context.WithTimeout(ctx, defaultVerifyTimeout)
@@ -459,33 +483,30 @@ func runSpecSliceVerify(ctx context.Context, cfg SpecLoopConfig, task spec.Task,
 		return false, "", fmt.Errorf("detect verification checks: %w", err)
 	}
 	if len(checks) == 0 {
-		return true, "no automated testrunner checks detected (skipped)", nil
+		return false, "no automated checks detected. Specify a verification command before completing the task", nil
+	}
+	source := cfg.RepoDir
+	if source == "" {
+		source = repoDir
+	}
+	if ProjectTrust(source).Blocked {
+		return false, fmt.Sprintf("project checks require trust. Review the workspace before using reflect trust add %q", source), nil
 	}
 
 	var details []string
 	for _, check := range checks {
-		if len(check.Command) == 0 {
-			continue
+		result := verifyloop.RunCheck(vctx, repoDir, check, defaultVerifyTimeout, verifyloop.DefaultExec)
+		if err := vctx.Err(); err != nil {
+			return false, "", err
 		}
-		cmd := exec.CommandContext(vctx, check.Command[0], check.Command[1:]...) // #nosec G204 -- check commands originate from testrunner.Detect
-		cmd.Dir = repoDir
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout = &stdout
-		cmd.Stderr = &stderr
-		runErr := cmd.Run()
-		summary := testrunner.ParseSummary(check, stdout.String(), stderr.String())
-		if runErr != nil {
-			combined := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
-			msg := fmt.Sprintf("check %s (%s) failed: %v", check.Name, strings.Join(check.Command, " "), runErr)
-			if summary != nil && summary.Failed > 0 {
-				msg = fmt.Sprintf("%s [failed=%d]", msg, summary.Failed)
+		if !result.Passed {
+			msg := fmt.Sprintf("check %s (%s) failed (exit %d)", check.Name, result.Command, result.ExitCode)
+			if result.Error != "" {
+				msg += ": " + result.Error
 			}
-			if combined != "" {
-				msg += "\n" + tailSnippet(combined, maxFailureSnippetChars)
-			}
-			return false, msg, nil
+			return false, msg + "\n" + tailSnippet(result.Output, maxFailureSnippetChars), nil
 		}
-		if summary != nil && summary.Total > 0 {
+		if summary := result.Summary; summary != nil && summary.Total > 0 {
 			details = append(details, fmt.Sprintf("%s (%d/%d passed)", check.Name, summary.Passed, summary.Total))
 		} else {
 			details = append(details, fmt.Sprintf("%s (ok)", check.Name))
@@ -495,22 +516,30 @@ func runSpecSliceVerify(ctx context.Context, cfg SpecLoopConfig, task spec.Task,
 }
 
 func runVerifyShellCommand(ctx context.Context, repoDir, command string) (bool, string, error) {
-	cmd := exec.CommandContext(ctx, "sh", "-c", command) // #nosec G204 -- explicit user-supplied --verify command
-	cmd.Dir = repoDir
-	var combined bytes.Buffer
-	cmd.Stdout = &combined
-	cmd.Stderr = &combined
-	err := cmd.Run()
-	out := strings.TrimSpace(combined.String())
+	// The operator supplied a shell command explicitly. Keep it and any
+	// credentials in its arguments out of progress messages and repair prompts.
+	out, code, err := verifyloop.DefaultExec(ctx, repoDir, []string{"sh", "-c", command})
+	if ctx.Err() != nil {
+		return false, "", ctx.Err()
+	}
 	if err != nil {
-		msg := fmt.Sprintf("verify command `%s` failed: %v", command, err)
+		return false, "", fmt.Errorf("run verification command: %w", err)
+	}
+	out = verifyloop.Redact(strings.TrimSpace(out))
+	check := testrunner.Check{Kind: testrunner.KindTest}
+	failure := testrunner.TestFailure(check, out, testrunner.ParseSummary(check, out, ""))
+	if code != 0 || failure != "" {
+		msg := fmt.Sprintf("verification command failed (exit %d)", code)
+		if failure != "" {
+			msg += ": " + failure
+		}
 		if out != "" {
 			msg += "\n" + tailSnippet(out, maxFailureSnippetChars)
 		}
 		return false, msg, nil
 	}
 	if out == "" {
-		return true, fmt.Sprintf("verify command `%s` passed", command), nil
+		return true, "verification command passed", nil
 	}
 	return true, tailSnippet(out, maxFailureSnippetChars), nil
 }

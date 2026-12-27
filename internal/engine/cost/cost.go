@@ -15,6 +15,9 @@ type Cost struct {
 	CacheWriteTokens int
 	ThinkingTokens   int
 	TotalCostUSD     float64
+	// Unpriced means that some of the usage had no known price, so
+	// TotalCostUSD isn't what it cost.
+	Unpriced bool
 }
 
 // Snapshot is a race-free view of the accumulated session cost.
@@ -26,6 +29,7 @@ type Snapshot struct {
 	CacheWriteTokens int
 	ThinkingTokens   int
 	TotalCostUSD     float64
+	Unpriced         bool
 }
 
 // SetModel updates the model used for subsequent pricing calculations.
@@ -47,6 +51,7 @@ func (c *Cost) Snapshot() Snapshot {
 		CacheWriteTokens: c.CacheWriteTokens,
 		ThinkingTokens:   c.ThinkingTokens,
 		TotalCostUSD:     c.TotalCostUSD,
+		Unpriced:         c.Unpriced,
 	}
 }
 
@@ -71,7 +76,8 @@ func (c *Cost) AddForModel(model string, prompt, completion int) {
 func (c *Cost) addLocked(prompt, completion int) {
 	c.PromptTokens += prompt
 	c.CompletionTokens += completion
-	inPrice, outPrice := ModelPricing(c.Model)
+	inPrice, outPrice, known := pricing(c.Model)
+	c.Unpriced = c.Unpriced || !known
 	c.TotalCostUSD += float64(prompt)*inPrice/1_000_000 + float64(completion)*outPrice/1_000_000
 }
 

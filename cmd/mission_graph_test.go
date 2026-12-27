@@ -4,6 +4,9 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/GrayCodeAI/reflect/internal/eventlog"
+	"github.com/GrayCodeAI/reflect/internal/session"
+
 	mission "github.com/GrayCodeAI/reflect/internal/multiagent"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 )
@@ -60,5 +63,40 @@ func TestMissionFeaturesFromTasksDeclaredPaths(t *testing.T) {
 	}
 	if features[1].DeclaredPaths != nil {
 		t.Fatalf("child DeclaredPaths = %v, want nil (legacy no-pre-claim)", features[1].DeclaredPaths)
+	}
+}
+
+func TestMissionTaskSessionRequiresSameLocalDirectoryAndIsPrivate(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	root := t.TempDir()
+	log := eventlog.New(nil)
+	board, err := tool.SessionTaskBoard(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := board.Create("Review changes", "Check each file", "", nil)
+	events, err := eventlog.MarshalWire(log.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "saved-board"
+	if err := session.Save(&session.Session{ID: id, CWD: root, Events: events}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []struct{ cwd, id string }{{t.TempDir(), id}, {root, "../saved-board"}} {
+		if _, err := missionTaskBoard(bad.cwd, bad.id); err == nil {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		snapshot, err := missionTaskBoard(root, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tasks := snapshot.List()
+		if len(tasks) != 1 || tasks[0].ID != task.ID || tasks[0].Subject != task.Subject {
+			t.Fatalf("board changed: %+v", tasks)
+		}
+		snapshot.Delete(task.ID)
 	}
 }

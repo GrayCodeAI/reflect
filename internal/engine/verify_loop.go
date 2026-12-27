@@ -2,8 +2,11 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
+	"github.com/GrayCodeAI/reflect/internal/engine/safety"
+	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/verifyloop"
 )
 
@@ -61,29 +64,56 @@ func (s *Session) postEditVerify(ctx context.Context, cycle **verifyloop.Cycle) 
 		return verifyloop.OutcomeNoChecks, verifyloop.RoundResult{}
 	}
 	if *cycle == nil {
-		cfg := s.VerifyLoopConfig()
-		dir := s.configuredWorkingDir()
-		if dir == "" {
-			dir = s.WorkingDir()
-		}
-		checks, err := verifyloop.DiscoverChecks(dir, cfg)
-		if err != nil || len(checks) == 0 {
-			// Discovery failure or nothing to run is not a green check to
-			// hide behind: report no-checks so the turn finishes normally
-			// (the pre-existing `reflect verify` path reports discovery
-			// problems explicitly instead of silently passing here).
-			c := verifyloop.NewCycle(cfg, nil, s.verifyExec)
-			*cycle = c
-			return c.Observe(ctx, dir), verifyloop.RoundResult{}
-		}
-		*cycle = verifyloop.NewCycle(cfg, checks, s.verifyExec)
+		*cycle = s.newVerifyCycle()
 	}
+	outcome := (*cycle).Observe(ctx, s.verifyDir())
+	return outcome, (*cycle).LastRound()
+}
+
+func (s *Session) verifyDir() string {
 	dir := s.configuredWorkingDir()
 	if dir == "" {
 		dir = s.WorkingDir()
 	}
-	outcome := (*cycle).Observe(ctx, dir)
-	return outcome, (*cycle).LastRound()
+	return dir
+}
+
+func (s *Session) newVerifyCycle() *verifyloop.Cycle {
+	return verifyloop.DiscoverCycle(s.verifyDir(), s.VerifyLoopConfig(), s.runVerifyCheck)
+}
+
+func (s *Session) runVerifyCheck(ctx context.Context, dir string, argv []string) (string, int, error) {
+	// The user's opt-in authorizes the fixed runner argv. Still honor dry
+	// runs, managed restrictions and explicit command denials on every retry.
+	d := s.PermSvc().EvaluateTool(ctx, safety.ToolCallInfo{
+		Name: "Bash", Args: map[string]any{"command": strings.Join(argv, " ")},
+	})
+	if d.Outcome == safety.DecisionDeny {
+		return "", -1, fmt.Errorf("verification denied by policy (%s)", d.Reason)
+	}
+	if s.verifyExec != nil {
+		return s.verifyExec(ctx, dir, argv)
+	}
+	return verifyloop.DefaultExec(ctx, dir, argv)
+}
+
+func verificationEdit(r toolExecResult) bool {
+	if r.state != ToolStateCompleted || r.err != nil || r.isErr {
+		return false
+	}
+	name := canonicalToolName(r.tc.Name)
+	if r.tool != nil {
+		name = r.tool.Name()
+	}
+	switch name {
+	case "Write", "Edit", "NotebookEdit", "MultiEdit", "Patch", "StructuredEdit", "PowerShell":
+		return true
+	case "StrReplaceEditor":
+		return r.tc.Arguments["command"] != "view"
+	case "Bash":
+		return tool.ExploreBashAllowed(extractBashCommand(r.tc.Arguments)) != nil
+	}
+	return false
 }
 
 // verifyExhaustionSummary renders the cap-exceeded summary text: the
@@ -94,13 +124,14 @@ func (s *Session) verifyExhaustionSummary(ctx context.Context, cycle *verifyloop
 	if cycle != nil {
 		plain = cycle.Summary()
 	}
-	if gracefulExhaustionEnabled() {
+	if gracefulExhaustionEnabled() && cycle != nil && cycle.LastRound().Round > 0 {
 		reason := "post-edit verification stopped"
-		if cycle != nil && cycle.StopReason() != "" {
+		if cycle.StopReason() != "" {
 			reason += ": " + cycle.StopReason()
 		}
 		if synth := s.SynthesisForExhaustion(ctx, reason); strings.TrimSpace(synth) != "" {
-			return synth
+			// Keep the measured outcome visible even if the model omits it.
+			return plain + "\n\n" + synth
 		}
 	}
 	return plain

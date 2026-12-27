@@ -25,6 +25,7 @@ func persistTrialEvidence(dir, prompt string, t *Trial, result Result, runErr er
 	t.Output, t.Events = result.Output, len(result.Events)
 	t.Duration, t.ReproHash = result.Duration.String(), result.ReproHash
 	t.TokensEstimated = result.TokensEstimated
+	t.PriceKnown = result.PriceKnown
 	t.CostUSD, t.TokensUsed = result.CostUSD, result.TokensUsed
 	t.PromptTokens, t.CompletionTokens = result.PromptTokens, result.CompletionTokens
 	t.CachedTokens, t.CacheWriteTokens = result.CachedTokens, result.CacheWriteTokens

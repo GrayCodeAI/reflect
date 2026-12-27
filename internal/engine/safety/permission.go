@@ -23,7 +23,10 @@ var permissionANSIRe = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*
 // PermissionRequest is sent from engine to TUI when a tool needs approval.
 type PermissionRequest struct {
 	contracts.PermissionRequest
-	Context  context.Context `json:"-"`
+	Context context.Context `json:"-"`
+	// Args is the call's input as the model gave it. Hosts must redact it
+	// before showing it.
+	Args     map[string]any `json:"-"`
 	Response chan bool
 }
 

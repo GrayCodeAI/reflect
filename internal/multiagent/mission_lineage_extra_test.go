@@ -10,6 +10,7 @@ import (
 )
 
 func TestLineageLoadAfterCleanup(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
 	m := New("explain lineage", Config{MaxWorkers: 2})
 	dir, err := m.createDir()
 	if err != nil {

@@ -84,16 +84,18 @@ func activityCategory(name string) int {
 		return 1
 	case "bash", "powershell", "shell":
 		return 2
-	case "write", "edit", "multiedit", "notebookedit", "structurededit", "write_file", "edit_file", "apply_patch":
+	case "write", "edit", "multiedit", "notebookedit", "structurededit", "write_file", "edit_file", "apply_patch", "patch", "smartcreate":
 		return 3
-	default:
+	case "autoverify":
 		return 4
+	default:
+		return 5
 	}
 }
 
 func renderActivityGroup(messages []displayMsg, block displayBlock, width int, expanded map[int]bool) string {
 	calls := activityCalls(messages, block)
-	var counts [5]int
+	var counts [6]int
 	var running, failed, cancelled, incomplete int
 	for _, call := range calls {
 		counts[activityCategory(call.name)]++
@@ -133,7 +135,7 @@ func renderActivityGroup(messages []displayMsg, block displayBlock, width int, e
 		}
 		parts = append(parts, fmt.Sprintf("%d incomplete", incomplete))
 	}
-	labels := [5][2]string{{"Read %d file", "Read %d files"}, {"%d search", "%d searches"}, {"Ran %d command", "Ran %d commands"}, {"%d edit", "%d edits"}, {"%d tool call", "%d tool calls"}}
+	labels := [6][2]string{{"Read %d file", "Read %d files"}, {"%d search", "%d searches"}, {"Ran %d command", "Ran %d commands"}, {"%d edit", "%d edits"}, {"%d verification round", "%d verification rounds"}, {"%d tool call", "%d tool calls"}}
 	for category, count := range counts {
 		if count > 0 {
 			plural := 0
@@ -156,6 +158,15 @@ func renderActivityGroup(messages []displayMsg, block displayBlock, width int, e
 	var b strings.Builder
 	b.WriteString(style.Render(clipFooterLine(heading, max(1, width))))
 	b.WriteByte('\n')
+	for _, msg := range messages[block.start:block.end] {
+		if msg.preview != "" {
+			b.WriteString(renderInlineChanges(msg.preview, width))
+		}
+		if !expanded[block.start] && msg.role == "tool_result" && msg.toolName == "AutoVerify" && msg.toolState == engine.ToolStateCompleted {
+			b.WriteString(statusDimStyle.Render(clipFooterLine("  "+singleLineActivity(msg.content), max(1, width))))
+			b.WriteByte('\n')
+		}
+	}
 	if expanded[block.start] {
 		// Keep individual results collapsed until the whole group is opened.
 		// Opening reveals the existing bounded detail view, including commands.

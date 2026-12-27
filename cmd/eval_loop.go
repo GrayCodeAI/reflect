@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
@@ -151,7 +150,7 @@ func (o evalLoopOptions) run(cmd *cobra.Command) error {
 		}
 		items = append(items, evalItem{})
 	}
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
+	ctx, stop := interruptible(cmd.Context())
 	defer stop()
 	var harness *evalloop.TrialHarness
 	if !o.smoke {

@@ -190,3 +190,76 @@ func TestRunStaged_RejectsEmptyExecutionWaves(t *testing.T) {
 		t.Fatal("RunStaged() error = nil for empty execution waves")
 	}
 }
+
+func TestRunStagedRechecksEachRepairBeforeDependents(t *testing.T) {
+	for _, pass := range []bool{true, false} {
+		m := New("test", Config{MaxWorkers: 1, MaxFixAttempts: 2, EnableVerifyPhase: true})
+		m.Dir = t.TempDir()
+		m.Features = testFeatures()
+		commits := []string{"first", "repair1", "repair2", "child"}
+		var checked []string
+		worker := func(_ context.Context, f *Feature, _ string, _ Config) (*Handoff, error) {
+			if f.ID == "feat-2" {
+				if !pass || len(checked) != 3 {
+					t.Error("dependent ran before prerequisites passed")
+				}
+				return &Handoff{CommitID: "child"}, nil
+			}
+			return &Handoff{CommitID: "first"}, nil
+		}
+		verify := func(_ context.Context, _ *Feature, h *Handoff) (bool, string, error) {
+			checked = append(checked, h.CommitID)
+			if pass && (h.CommitID == "repair2" || h.CommitID == "child") {
+				return true, "PASS", nil
+			}
+			return false, "FAIL " + h.CommitID, nil
+		}
+		fix := func(_ context.Context, f *Feature, reason string, h *Handoff) (*Handoff, error) {
+			if h.CommitID != commits[f.FixAttempts] || reason != "FAIL "+h.CommitID {
+				t.Fatalf("stale repair input %q %q", reason, h.CommitID)
+			}
+			return &Handoff{CommitID: commits[f.FixAttempts+1]}, nil
+		}
+		err := m.RunStaged(context.Background(), worker, WithVerify(verify), WithFix(fix), WithExecutionWaves([][]string{{"feat-1"}, {"feat-2"}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := LoadMission(m.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := 3
+		if pass {
+			want++
+		}
+		if (loaded.Status == StatusCompleted) != pass || len(checked) != want || len(loaded.Features[0].Attempts) != 3 {
+			t.Fatalf("pass=%v status=%s checked=%v", pass, loaded.Status, checked)
+		}
+		for i, c := range checked {
+			if c != commits[i] {
+				t.Errorf("verification %d checked %s", i, c)
+			}
+		}
+		if !pass && (len(loaded.WaveJoins) != 1 || len(loaded.WaveJoins[0].BlockedIDs) != 1) {
+			t.Fatalf("failure did not block next wave: %+v", loaded.WaveJoins)
+		}
+	}
+}
+
+func TestRunStagedCancellationWinsOverPassingRepair(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := New("test", Config{EnableVerifyPhase: true})
+	m.Dir = t.TempDir()
+	m.Features = testFeatures()[:1]
+	worker := func(context.Context, *Feature, string, Config) (*Handoff, error) { return &Handoff{}, nil }
+	verify := func(context.Context, *Feature, *Handoff) (bool, string, error) { return false, "FAIL", nil }
+	fix := func(context.Context, *Feature, string, *Handoff) (*Handoff, error) {
+		cancel()
+		return &Handoff{RepoPath: "preserved"}, nil
+	}
+	err := m.RunStaged(ctx, worker, WithVerify(verify), WithFix(fix))
+	if !errors.Is(err, context.Canceled) || m.Status != StatusFailed || m.Features[0].FixAttempts != 1 || m.Features[0].Attempts[1].RepoPath != "preserved" {
+		t.Fatalf("err=%v status=%s feature=%+v", err, m.Status, m.Features[0])
+	}
+}

@@ -513,6 +513,13 @@ func (m *chatModel) assembleViewportContent(viewWidth int) string {
 	if welcome != "" {
 		content = welcome + "\n\n" + content
 	}
+	if m.shell != nil && !m.hasActiveInteractivePrompt() {
+		hint := "Running · Esc or Ctrl+C to cancel"
+		if m.shell.ctx.Err() != nil {
+			hint = "Stopping command…"
+		}
+		content += dimStyle.Render(clipFooterLine(hint, max(1, viewWidth))) + "\n"
+	}
 	if m.waiting && !m.manualCompacting {
 		content += m.renderStreamTail(viewWidth)
 	}

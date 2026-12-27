@@ -49,6 +49,7 @@ func Fork(sessionID string, atIndex int) (*Session, error) {
 		CacheWriteTokens:    original.CacheWriteTokens,
 		Model:               original.Model,
 		Provider:            original.Provider,
+		ModelChosen:         original.ModelChosen,
 		CWD:                 original.CWD,
 		Name:                fmt.Sprintf("fork of %s at %d", sessionID, atIndex),
 		Messages:            make([]Message, atIndex+1),
@@ -115,6 +116,7 @@ func ForkAtEvent(sessionID string, seqCutoff uint64) (*Session, error) {
 		CacheWriteTokens:    original.CacheWriteTokens,
 		Model:               original.Model,
 		Provider:            original.Provider,
+		ModelChosen:         original.ModelChosen,
 		CWD:                 original.CWD,
 		Name:                fmt.Sprintf("fork of %s at event seq %d", sessionID, seqCutoff),
 		Messages:            make([]Message, msgCutoff+1),
@@ -302,7 +304,7 @@ func OpenForkSnapshotAs(original *Session, id string) (*Session, *LockFile, erro
 		return nil, nil, err
 	}
 	child := &Session{
-		ID: id, Model: original.Model, Provider: original.Provider, Agent: original.Agent,
+		ID: id, Model: original.Model, Provider: original.Provider, ModelChosen: original.ModelChosen, Agent: original.Agent,
 		WorkMode: original.WorkMode, SpentUSD: original.SpentUSD, CWD: original.CWD, RemoteWorkspace: original.RemoteWorkspace,
 		PromptTokens: original.PromptTokens, CompletionTokens: original.CompletionTokens,
 		CacheReadTokens: original.CacheReadTokens, CacheWriteTokens: original.CacheWriteTokens,
@@ -376,6 +378,9 @@ func saveNewFork(child *Session) error {
 }
 
 func saveForkUnderLock(child *Session) error {
+	if err := CheckNewID(child.ID); err != nil {
+		return fmt.Errorf("fork destination: %w", err)
+	}
 	if UsesGenerationStorage() {
 		if err := prepareSessionForSave(child); err != nil {
 			return err
@@ -383,11 +388,6 @@ func saveForkUnderLock(child *Session) error {
 		// The empty base also guards against claiming a tombstoned ID or
 		// concurrent publication by a non-locking store writer.
 		return writeGeneration(context.Background(), sessionsDir(), child.ID, child, false, generationState{})
-	}
-	if _, err := Load(child.ID); err == nil {
-		return fmt.Errorf("fork destination %q already exists", child.ID)
-	} else if !errors.Is(err, ErrNotFound) {
-		return err
 	}
 	return Save(child)
 }

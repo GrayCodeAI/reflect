@@ -23,6 +23,7 @@ type HunkPicker struct {
 	open    bool
 	hunks   []hunkreview.Hunk
 	sel     int
+	offset  int
 	tracker *hunkreview.Tracker
 	status  string // last action result (e.g. reject conflict), shown in view
 	// confirmingRejectAll arms the destructive reject-all: the next
@@ -48,7 +49,7 @@ func (p *HunkPicker) Open() error {
 		return err
 	}
 	p.hunks = hunks
-	p.sel = 0
+	p.sel, p.offset = 0, 0
 	p.status = ""
 	p.confirmingRejectAll = false
 	p.open = true
@@ -73,6 +74,7 @@ func (p *HunkPicker) Refresh() {
 		return
 	}
 	p.hunks = hunks
+	p.offset = 0
 	if p.sel >= len(p.hunks) {
 		p.sel = max(0, len(p.hunks)-1)
 	}
@@ -140,7 +142,21 @@ func (p *HunkPicker) Update(msg tea.KeyMsg) (handled bool) {
 	if p.confirmingRejectAll {
 		return p.updateConfirmRejectAll(msg)
 	}
+	before := p.sel
+	defer func() {
+		if before != p.sel {
+			p.offset = 0
+		}
+	}()
 	switch msg.Key().Code {
+	case tea.KeyPgUp:
+		p.offset = max(0, p.offset-12)
+		return true
+	case tea.KeyPgDown:
+		if h := p.selected(); h != nil && p.offset+14 < strings.Count(h.Patch, "\n") {
+			p.offset += 12
+		}
+		return true
 	case tea.KeyEsc:
 		p.Close()
 		return true
@@ -205,13 +221,20 @@ func (p *HunkPicker) Update(msg tea.KeyMsg) (handled bool) {
 // View renders the picker overlay content.
 func (p *HunkPicker) View() string {
 	var b strings.Builder
-	b.WriteString(" Agent hunks — review (P1-4)\n")
+	b.WriteString(" Review changes · PgUp/PgDn scroll the selected patch\n")
 	b.WriteString("  ↑/↓ or j/k move · a accept · r reject · A accept all · R reject all · Enter/Esc/q close\n")
 	b.WriteString("  " + hunkreview.BlindSpotNotice + "\n\n")
 	if len(p.hunks) == 0 {
 		b.WriteString("  No agent hunks this turn.\n")
 	}
-	for i, h := range p.hunks {
+	if p.tracker != nil {
+		if skipped := p.tracker.IncompleteFiles(); len(skipped) > 0 {
+			fmt.Fprintf(&b, "  Cannot roll back %s\n", strings.Join(skipped, ", "))
+		}
+	}
+	first := max(0, min(p.sel-2, len(p.hunks)-5))
+	for i := first; i < min(first+5, len(p.hunks)); i++ {
+		h := p.hunks[i]
 		marker := "  "
 		if i == p.sel {
 			marker = "▶ "
@@ -225,21 +248,18 @@ func (p *HunkPicker) View() string {
 	if h := p.selected(); h != nil {
 		b.WriteString("\n")
 		lines := strings.Split(strings.TrimSuffix(h.Patch, "\n"), "\n")
-		preview := lines
-		if len(preview) > 14 {
-			preview = preview[:14]
-		}
-		for _, l := range preview {
+		end := min(len(lines), p.offset+14)
+		for _, l := range lines[min(p.offset, end):end] {
 			b.WriteString("    " + l + "\n")
 		}
 		if len(lines) > 14 {
-			b.WriteString(fmt.Sprintf("    … (+%d more lines)\n", len(lines)-14))
+			fmt.Fprintf(&b, "    Lines %d–%d of %d · PgUp/PgDn\n", p.offset+1, end, len(lines))
 		}
 	}
 	if p.status != "" {
 		b.WriteString("\n  " + p.status + "\n")
 	}
-	return b.String()
+	return sanitizeDisplay(configNoticeRedact().Redact(b.String()))
 }
 
 // agentCheckpointDiffReport renders `/diff checkpoint`: the full agent
@@ -267,5 +287,5 @@ func (m *chatModel) agentCheckpointDiffReport() string {
 	if len(out) > 10000 {
 		out = out[:10000] + "\n(diff too large, truncated — use /hunks to review per hunk)"
 	}
-	return out
+	return sanitizeDisplay(configNoticeRedact().Redact(out))
 }

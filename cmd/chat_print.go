@@ -21,6 +21,7 @@ import (
 	chatfeature "github.com/GrayCodeAI/reflect/internal/features/chat"
 	sessionfeature "github.com/GrayCodeAI/reflect/internal/features/session"
 	"github.com/GrayCodeAI/reflect/internal/observability/logger"
+	"github.com/GrayCodeAI/reflect/internal/session"
 )
 
 // Print mode and session persistence functions extracted from chat.go
@@ -61,10 +62,11 @@ func runPrintWithMode(text string, mode engine.WorkMode) error {
 	defer promptInput.close()
 	configureInteractivePrompts(sess, promptInput)
 
-	sessionID, _, err := prepareSession(sess)
+	sessionID, _, lock, err := prepareSession(sess)
 	if err != nil {
 		return err
 	}
+	defer lock.Release()
 
 	// Apply a forced work mode only now: session configuration sets
 	// Act and prepareSession may restore a resumed session's saved
@@ -81,7 +83,8 @@ func runPrintWithMode(text string, mode engine.WorkMode) error {
 	sess.AddUser(text)
 
 	// Wire timeout if --timeout flag is set
-	ctx := context.Background()
+	ctx, endInterruptible := interruptible(context.Background())
+	defer endInterruptible()
 	var countdown bool
 	if timeout > 0 {
 		cfg := lifecycle.TimeoutConfig{Total: timeout, Countdown: true}
@@ -98,6 +101,32 @@ func runPrintWithMode(text string, mode engine.WorkMode) error {
 	var lastUsage *engine.StreamUsage
 	turns := 1 // One print invocation is one user turn, even if usage arrives in parts.
 	started := time.Now()
+	// The partial answer is printed and saved like a whole one, but the run
+	// fails: scripts must not take it for a finished task.
+	finish := func(failure error) error {
+		signalled := interruptedBy(ctx)
+		if failure != nil && signalled != nil {
+			failure = signalled
+		}
+		switch outputFormat {
+		case "text":
+			if printed.Len() > 0 || failure == nil {
+				finishPrintTextResponse(printed.String())
+			}
+			printTextUsageFooter(lastUsage, started, turns, effectiveModel)
+		case "transcript":
+			printTranscript(sessionID, effectiveModel, printed.String(), lastUsage, started, turns)
+		case "json", "stream-json":
+			writePrintResult(printed.String(), sessionID, sess, failure)
+		}
+		if !noSessionPersistence {
+			saveRelaySession(sessionID, sess, lock)
+			if signalled != nil && outputFormat == "text" {
+				_, _ = fmt.Fprintf(os.Stderr, "The session is saved. Go on with: reflect --resume %s\n", sessionID)
+			}
+		}
+		return failure
+	}
 	for ev := range ch {
 		switch ev.Type {
 		case "content":
@@ -140,49 +169,15 @@ func runPrintWithMode(text string, mode engine.WorkMode) error {
 				writePrintUsageEvent(sessionID, ev.Usage)
 			}
 		case "error":
-			if outputFormat == "stream-json" {
-				writePrintResult(printed.String(), sessionID, sess, true, []string{ev.Content})
-			}
-			return fmt.Errorf("%s", ev.Content)
+			return finish(errors.New(ev.Content))
 		case "done":
-			// The partial answer is printed and saved like a whole one, but
-			// the run fails: scripts must not take it for a finished task.
-			incomplete := ev.Incomplete()
-			var problems []string
-			if incomplete != nil {
-				problems = []string{incomplete.Error()}
-			}
-			switch outputFormat {
-			case "text":
-				finishPrintTextResponse(printed.String())
-				printTextUsageFooter(lastUsage, started, turns, effectiveModel)
-			case "transcript":
-				printTranscript(sessionID, effectiveModel, printed.String(), lastUsage, started, turns)
-			case "json", "stream-json":
-				writePrintResult(printed.String(), sessionID, sess, incomplete != nil, problems)
-			}
-			if !noSessionPersistence {
-				saveRelaySession(sessionID, sess)
-			}
-			return incomplete
+			return finish(ev.Incomplete())
 		}
 	}
 	if err := <-streamErrors; err != nil {
-		return err
+		return finish(err)
 	}
-	switch outputFormat {
-	case "text":
-		finishPrintTextResponse(printed.String())
-		printTextUsageFooter(lastUsage, started, turns, effectiveModel)
-	case "json":
-		writePrintResult(printed.String(), sessionID, sess, false, nil)
-	case "stream-json":
-		writePrintResult(printed.String(), sessionID, sess, false, nil)
-	}
-	if !noSessionPersistence {
-		saveRelaySession(sessionID, sess)
-	}
-	return nil
+	return finish(errors.New("the run ended without a result"))
 }
 
 // applyPrintWorkMode forces mode on a print session when mode is
@@ -314,19 +309,19 @@ func renderPrintResponse(s string, markdown, color bool) string {
 	return renderMarkdown(s, w)
 }
 
-func writePrintResult(result, sessionID string, sess *engine.Session, isError bool, errors []string) {
+func writePrintResult(result, sessionID string, sess *engine.Session, failure error) {
 	event := map[string]interface{}{
 		"type":           "result",
 		"subtype":        "success",
-		"is_error":       isError,
+		"is_error":       failure != nil,
 		"result":         result,
 		"session_id":     sessionID,
 		"uuid":           genID(),
 		"total_cost_usd": sess.CostValue().Total(),
 	}
-	if isError {
+	if failure != nil {
 		event["subtype"] = "error_during_execution"
-		event["errors"] = errors
+		event["errors"] = []string{failure.Error()}
 	}
 	if outputFields != "" {
 		event = filterFields(event, parseFieldList(outputFields))
@@ -380,7 +375,9 @@ func writePrintEvent(sessionID, eventType, content, toolName string) {
 	fmt.Println(string(data))
 }
 
-func saveRelaySession(id string, sess *engine.Session) {
+func saveRelaySession(id string, sess *engine.Session, lock *session.LockFile) {
+	wal := sess.Persistence().WAL()
+	mark := wal.Mark()
 	raw := sess.RawMessages()
 	if len(raw) == 0 {
 		return
@@ -399,6 +396,9 @@ func saveRelaySession(id string, sess *engine.Session) {
 		Messages:         raw,
 		Events:           sess.JournalWire(),
 		Created:          time.Now(),
+		Lock:             lock,
+		WAL:              wal,
+		Mark:             mark,
 	})
 }
 
@@ -437,10 +437,11 @@ func runRepl() error {
 
 	reader := bufio.NewReader(os.Stdin)
 
-	sessionID, _, err := prepareSession(sess)
+	sessionID, _, lock, err := prepareSession(sess)
 	if err != nil {
 		return err
 	}
+	defer lock.Release()
 
 	if recordPath != "" {
 		restoreRec, recErr := startRecording(recordPath)
@@ -463,7 +464,7 @@ func runRepl() error {
 	for {
 		_, _ = fmt.Fprint(os.Stderr, "\n> ")
 		input, err := reader.ReadString('\n')
-		if err != nil {
+		if err != nil && (input == "" || !errors.Is(err, io.EOF)) {
 			if errors.Is(err, io.EOF) {
 				fmt.Fprintln(os.Stderr, "")
 				return nil
@@ -541,24 +542,24 @@ func runRepl() error {
 				if outputFormat == "stream-json" && ev.Usage != nil {
 					writePrintUsageEvent(sessionID, ev.Usage)
 				}
-			case "error":
-				if outputFormat == "stream-json" {
-					writePrintResult(printed.String(), sessionID, sess, true, []string{ev.Content})
+			case "error", "done":
+				failure := ev.Incomplete()
+				if ev.Type == "error" {
+					failure = errors.New(ev.Content)
 				}
-				fmt.Fprintf(os.Stderr, "%s\n", auditTint(fmt.Sprintf("Error: %s", ev.Content), errorCoral))
-			case "done":
 				switch outputFormat {
 				case "text":
 					if !strings.HasSuffix(printed.String(), "\n") {
 						fmt.Println()
 					}
-				case "json":
-					writePrintResult(printed.String(), sessionID, sess, false, nil)
-				case "stream-json":
-					writePrintResult(printed.String(), sessionID, sess, false, nil)
+				case "json", "stream-json":
+					writePrintResult(printed.String(), sessionID, sess, failure)
+				}
+				if failure != nil {
+					fmt.Fprintf(os.Stderr, "%s\n", auditTint(fmt.Sprintf("Error: %v", failure), errorCoral))
 				}
 				if !noSessionPersistence {
-					saveRelaySession(sessionID, sess)
+					saveRelaySession(sessionID, sess, lock)
 				}
 			}
 		}
@@ -661,7 +662,7 @@ var watchIgnoreDirs = []string{".git", "node_modules", "vendor", "__pycache__", 
 func runWatch(initialPrompt string) error {
 	// Optional initial run to seed context, matching the prior behaviour.
 	if strings.TrimSpace(initialPrompt) != "" {
-		if err := runPrint(initialPrompt); err != nil {
+		if err := runWatched(initialPrompt, ""); err != nil {
 			fmt.Fprintf(os.Stderr, "%s\n", auditTint("Initial run failed: "+err.Error(), errorCoral))
 		}
 	}
@@ -692,6 +693,17 @@ func runWatch(initialPrompt string) error {
 		return runWatchPolling(root)
 	}
 	return nil
+}
+
+// runWatched is runPrintWithMode for a run that watching started. A signal ends
+// watching too, and not only the run.
+func runWatched(text string, mode engine.WorkMode) error {
+	err := runPrintWithMode(text, mode)
+	var signalled *ExitCodeError
+	if errors.As(err, &signalled) {
+		signalled.Exit()
+	}
+	return err
 }
 
 // runWatchPolling is the polling backstop used when the fsnotify backend is not

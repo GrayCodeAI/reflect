@@ -13,6 +13,7 @@ import (
 
 	reflectenv "github.com/GrayCodeAI/reflect/internal/env"
 	"github.com/GrayCodeAI/reflect/internal/hooks"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 )
 
 // Runtime manages loaded plugins and their execution.
@@ -200,7 +201,7 @@ func (r *Runtime) ExecuteCommand(name string, args []string) (string, error) {
 	c.Args = append(c.Args, args...)
 	c.Dir = cmd.root
 	c.Env = append(reflectenv.ExtensionEnv(), EnvPluginRoot+"="+cmd.root)
-	out, err := c.CombinedOutput()
+	out, err := procgroup.CombinedOutput(c)
 	if err != nil {
 		return string(out), fmt.Errorf("command failed: %w", err)
 	}
@@ -245,7 +246,7 @@ func (r *Runtime) LifecycleHooks() []hooks.Hook {
 					for k, v := range data {
 						c.Env = append(c.Env, fmt.Sprintf("%s=%v", pluginHookEnvKey(k), v))
 					}
-					if out, err := c.CombinedOutput(); err != nil {
+					if out, err := procgroup.CombinedOutput(c); err != nil {
 						return fmt.Errorf("plugin hook: %w\n%s", err, out)
 					}
 					return nil

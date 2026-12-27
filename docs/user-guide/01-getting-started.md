@@ -23,6 +23,25 @@ For coordinated Relay development, use
 `GOWORK=off go test -modfile=go.local.mod ./...`. This optional gitignored overlay
 keeps normal builds on the published dependency; no parent workspace is created.
 
+### Try a change offline
+
+With Git installed, run the guided tour before setting up a provider.
+
+```bash
+./reflect tour
+```
+
+Reflect edits a greeting in a temporary project, shows the actual diff, rejects
+the edit and checks that the file matches its original contents byte for byte.
+It removes the sample and its backups automatically. You can run the tour
+without an account, an API key, a network connection or an existing repository.
+
+When you start a real session with `reflect`, use `/config` to choose a provider.
+Press `Ctrl+C` to stop a running turn. Edits already made may remain on disk.
+Before your next turn, open `/hunks` to review tracked edits, then press `a` to
+keep the selected change or `r` to reject it. This cannot reverse shell side
+effects. Use `reflect verify` in a trusted project to run its discovered checks.
+
 ### Verification
 
 Run the developer path check to verify your setup:
@@ -182,6 +201,12 @@ reflect exec --auto full "add error handling"
 # Dry-run mode (denies all tools)
 reflect --dry-run "What would this do?"
 ```
+
+After `reflect exec --worktree`, Reflect removes a clean checkout and keeps
+the branch. If Git refuses to remove the checkout, for example because it
+has uncommitted edits, Reflect prints its path and branch on stderr.
+Use `git worktree list` to find it again, then review and commit your changes
+in that directory.
 
 ---
 

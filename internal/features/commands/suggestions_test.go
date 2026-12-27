@@ -27,3 +27,11 @@ func TestSuggestTypo(t *testing.T) {
 		t.Fatalf("SuggestTypo unrelated = %q", got)
 	}
 }
+
+func TestCompleteCommandDoesNotGetStuckInCompletion(t *testing.T) {
+	for _, name := range []string{"/hunks", "/checkpoint", "/notes"} {
+		if got := Suggestions(name, []string{name, name + "-extra"}, nil, nil); len(got) != 0 {
+			t.Fatalf("Enter for %s would complete again: %v", name, got)
+		}
+	}
+}

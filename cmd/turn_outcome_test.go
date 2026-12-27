@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,17 +16,43 @@ import (
 
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/provider/gateway"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 )
 
 // childEnv makes the test binary run the command line it is given, so that
-// runs are separate processes with an exit code.
+// runs are separate processes with an exit code. It may also name one of
+// childPrograms.
 const childEnv = "REFLECT_TEST_RUN_AS_CLI"
 
+var childPrograms = map[string]func() error{
+	"panics": func() error {
+		panicSaveFn = func() { fmt.Println("saved") }
+		panic("on purpose")
+	},
+	"waits for a program": func() error {
+		program := exec.Command("sleep", "60")
+		if err := procgroup.Start(program); err != nil {
+			return err
+		}
+		fmt.Println(program.Process.Pid)
+		return program.Wait()
+	},
+}
+
+// runAsCLI does what main does.
 func runAsCLI() {
-	if err := Execute(); err != nil {
+	run := childPrograms[os.Getenv(childEnv)]
+	if run == nil {
+		run = Execute
+	}
+	if err := RunWithPanicRecovery(run); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		var exit *ExitCodeError
+		if errors.As(err, &exit) {
+			exit.Exit()
+		}
 		os.Exit(1)
 	}
 	os.Exit(0)
@@ -46,10 +73,11 @@ func scriptedProvider(t *testing.T) string {
 			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"fake-model","object":"model"}]}`))
 			return
 		}
-		ask := ""
+		ask, last := "", ""
 		for _, m := range req.Messages {
 			if m.Role == "user" {
-				ask += fmt.Sprint(m.Content)
+				last = fmt.Sprint(m.Content)
+				ask += last
 			}
 		}
 		if strings.Contains(ask, "FAIL") {
@@ -62,14 +90,59 @@ func scriptedProvider(t *testing.T) string {
 		case strings.Contains(ask, "LOOP"):
 			finish = "tool_calls"
 			delta = fmt.Sprintf(`{"tool_calls":[{"index":0,"id":"c%d","type":"function","function":{"name":"Read","arguments":"{\"file_path\":\"note.txt\"}"}}]}`, len(req.Messages))
+		case strings.Contains(last, "SLEEP") && req.Messages[len(req.Messages)-1].Role != "tool":
+			finish = "tool_calls"
+			delta = `{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"Bash","arguments":"{\"command\":\"echo $$ > pid; sleep 60; touch late\"}"}}]}`
 		case strings.Contains(ask, "CUT"):
 			finish = "length"
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		if strings.Contains(last, "SLOW") {
+			_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":null}]}\n\n", delta)
+			_ = http.NewResponseController(w).Flush()
+			<-r.Context().Done()
+			return
+		}
 		_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":%q}]}\n\ndata: [DONE]\n\n", delta, finish)
 	}))
 	t.Cleanup(server.Close)
 	return server.URL
+}
+
+// cliProject makes a trusted project with a home of its own, where provider is
+// the model. The function it returns runs the test binary as the CLI in there.
+func cliProject(t *testing.T, provider string) func(ctx context.Context, args ...string) *exec.Cmd {
+	t.Helper()
+	home := t.TempDir()
+	dirs := map[string]string{}
+	for _, name := range []string{"config", "state", "cache", "project"} {
+		dirs[name] = filepath.Join(home, name)
+		if err := os.Mkdir(dirs[name], 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings := fmt.Sprintf(`{"custom_providers":[{"name":"fake","base_url":"%s/v1","model":"fake-model","tools":true}]}`, provider)
+	if err := os.WriteFile(filepath.Join(dirs["config"], "settings.json"), []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirs["project"], "note.txt"), []byte("a note"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := func(ctx context.Context, args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, os.Args[0], args...)
+		cmd.Dir = dirs["project"]
+		// Nothing is inherited: no real keys, no real settings.
+		cmd.Env = []string{
+			childEnv + "=1", "PATH=" + os.Getenv("PATH"), "HOME=" + home,
+			"REFLECT_CONFIG_DIR=" + dirs["config"], "REFLECT_STATE_DIR=" + dirs["state"], "REFLECT_CACHE_DIR=" + dirs["cache"],
+			"RELAY_STATE_DIR=" + dirs["state"], "REFLECT_AUTO_REFRESH_CATALOG=0", "DBUS_SESSION_BUS_ADDRESS=disabled:",
+		}
+		return cmd
+	}
+	if out, err := command(t.Context(), "trust", "add", dirs["project"]).CombinedOutput(); err != nil {
+		t.Fatalf("trust: %v\n%s", err, out)
+	}
+	return command
 }
 
 // A script that checks the exit code must not take a failed or unfinished run
@@ -89,44 +162,27 @@ func TestHeadlessExitCodeTellsWhetherTheTaskFinished(t *testing.T) {
 		{"print", "All done.", true, []string{"-p", "say done"}},
 		{"print, turn limit", "turn limit", false, []string{"-p", "--output-format", "json", "--max-turns", "2", "LOOP please"}},
 		{"print, provider failure", "invalid key", false, []string{"-p", "--output-format", "json", "FAIL please"}},
+		{"print json, provider failure", `"is_error":true`, false, []string{"-p", "--output-format", "json", "FAIL please"}},
+		{"print, time is up", "time budget exhausted", false, []string{"-p", "--timeout", "8s", "SLOW please"}},
+		{"print json, time is up", `"is_error":true`, false, []string{"-p", "--output-format", "json", "--timeout", "8s", "SLOW please"}},
+		{"repl, last line", "All done.", true, []string{"--repl"}},
+		{"repl, cut off", `"is_error":true`, true, []string{"--repl", "--output-format", "json"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			home := t.TempDir()
-			dirs := map[string]string{}
-			for _, name := range []string{"config", "state", "cache", "project"} {
-				dirs[name] = filepath.Join(home, name)
-				if err := os.Mkdir(dirs[name], 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			settings := fmt.Sprintf(`{"custom_providers":[{"name":"fake","base_url":"%s/v1","model":"fake-model","tools":true}]}`, provider)
-			if err := os.WriteFile(filepath.Join(dirs["config"], "settings.json"), []byte(settings), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dirs["project"], "note.txt"), []byte("a note"), 0o600); err != nil {
-				t.Fatal(err)
-			}
 			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 			defer cancel()
-			run := func(args ...string) (string, error) {
-				cmd := exec.CommandContext(ctx, os.Args[0], args...)
-				cmd.Dir = dirs["project"]
-				// Nothing is inherited: no real keys, no real settings.
-				cmd.Env = []string{
-					childEnv + "=1", "PATH=" + os.Getenv("PATH"), "HOME=" + home,
-					"REFLECT_CONFIG_DIR=" + dirs["config"], "REFLECT_STATE_DIR=" + dirs["state"], "REFLECT_CACHE_DIR=" + dirs["cache"],
-					"RELAY_STATE_DIR=" + dirs["state"], "REFLECT_AUTO_REFRESH_CATALOG=0", "DBUS_SESSION_BUS_ADDRESS=disabled:",
-				}
-				out, err := cmd.CombinedOutput()
-				return string(out), err
+			cmd := cliProject(t, provider)(ctx, tc.args...)
+			if tc.args[0] == "--repl" {
+				cmd.Stdin = strings.NewReader("CUT please")
 			}
-			if out, err := run("trust", "add", dirs["project"]); err != nil {
-				t.Fatalf("trust: %v\n%s", err, out)
-			}
-			out, err := run(tc.args...)
+			output, err := cmd.CombinedOutput()
+			out := string(output)
 			if (err == nil) != tc.ok || !strings.Contains(out, tc.want) {
-				t.Fatalf("err = %v, want success = %v and %q in:\n%s", err, tc.ok, tc.want, out)
+				t.Errorf("err = %v, want success = %v and %q in:\n%s", err, tc.ok, tc.want, out)
+			}
+			if saved, _ := filepath.Glob(filepath.Join(cmd.Dir, "..", "state", "sessions", "*.jsonl")); len(saved) != 1 {
+				t.Errorf("the session cannot be continued, saved: %v", saved)
 			}
 		})
 	}
@@ -140,6 +196,9 @@ func TestCollectPlanningRejectsAPartialPlan(t *testing.T) {
 	}{
 		{"complete", engine.StreamEvent{Type: "done", StopReason: engine.StopEndTurn}, true},
 		{"cut off", engine.StreamEvent{Type: "done", StopReason: engine.StopMaxTokens}, false},
+		{"out of time", engine.StreamEvent{Type: "done", StopReason: engine.StopTimeout}, false},
+		{"declined", engine.StreamEvent{Type: "done", StopReason: engine.StopRefusal}, false},
+		{"its only turn", engine.StreamEvent{Type: "done", StopReason: engine.StopTurnLimit}, true},
 		{"failed", engine.StreamEvent{Type: "error", Content: "no key"}, false},
 	} {
 		events := make(chan engine.StreamEvent, 2)

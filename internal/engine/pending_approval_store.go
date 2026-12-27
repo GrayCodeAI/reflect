@@ -35,9 +35,6 @@ import (
 // inside securitylog. When ChainDir is empty, binding falls back to the
 // record's own SHA-256 RecordHash over canonical JSON only.
 
-// PendingApprovalFileNameSuffix names the per-session sidecar file.
-const PendingApprovalFileNameSuffix = ".pending-approvals.json"
-
 type pendingApprovalFile struct {
 	SchemaVersion int                      `json:"schema_version"`
 	Records       []safety.PendingApproval `json:"records"`
@@ -74,7 +71,7 @@ func (st *FilePendingApprovalStore) path(sessionID string) (string, error) {
 	if err := session.ValidateID(sessionID); err != nil {
 		return "", err
 	}
-	return filepath.Join(st.dir(), sessionID+PendingApprovalFileNameSuffix), nil
+	return filepath.Join(st.dir(), sessionID+session.PendingApprovalsSuffix), nil
 }
 
 func (st *FilePendingApprovalStore) loadLocked(sessionID string) ([]safety.PendingApproval, error) {

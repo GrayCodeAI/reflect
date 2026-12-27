@@ -23,6 +23,16 @@ func NewHintsLoader() *HintsLoader {
 // LoadHints scans a directory for hint files and returns their combined content.
 // Tracks which directories have been loaded to avoid re-reading.
 func (h *HintsLoader) LoadHints(dir string) string {
+	return h.load(dir, HintsFilenames)
+}
+
+// LoadAdditionalHints avoids re-injecting AGENTS.md in hosts which already
+// assemble the project instruction hierarchy.
+func (h *HintsLoader) LoadAdditionalHints(dir string) string {
+	return h.load(dir, []string{".reflecthints"})
+}
+
+func (h *HintsLoader) load(dir string, names []string) string {
 	dir, _ = filepath.Abs(dir)
 	if h.loaded[dir] {
 		return ""
@@ -30,7 +40,7 @@ func (h *HintsLoader) LoadHints(dir string) string {
 	h.loaded[dir] = true
 
 	var hints []string
-	for _, name := range HintsFilenames {
+	for _, name := range names {
 		path := filepath.Join(dir, name)
 		data, err := os.ReadFile(path) // #nosec G304 -- path provided by caller via tool/task parameters, inherent to this dev CLI's file operations
 		if err != nil {

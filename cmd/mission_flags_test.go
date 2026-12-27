@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GrayCodeAI/reflect/internal/engine"
 	mission "github.com/GrayCodeAI/reflect/internal/multiagent"
 )
 
@@ -298,5 +299,43 @@ func TestMissionFixFunc_NoHandoffUsesBaseBranch(t *testing.T) {
 	}
 	if seenCfg.BaseBranch != "main" {
 		t.Errorf("fix BaseBranch = %q, want the configured base branch", seenCfg.BaseBranch)
+	}
+}
+
+func TestMissionVerifyCommandRejectsFalseGreenAndRedacts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture")
+	}
+	for _, output := range []string{"1 failed", "no tests ran in 0.02s"} {
+		handoff := &mission.Handoff{RepoPath: t.TempDir(), TestsPassed: true}
+		ok, result, err := missionRunVerifyCommand(context.Background(), "echo password=fixture-value; echo "+output, "", &mission.Feature{}, handoff)
+		if err != nil || ok || handoff.TestsPassed || strings.Contains(result, "fixture-value") || !strings.Contains(result, "REDACTED") {
+			t.Errorf("%s: passed=%v result=%q err=%v", output, ok, result, err)
+		}
+	}
+}
+
+func TestMissionRejectsMisleadingValidation(t *testing.T) {
+	for _, s := range []string{"BYPASS", "NOT PASS", "PASS\ncriterion 2: failed", "PASS\nSKIPPED", "PASS\n" + strings.Repeat("checked ", 350) + "\nFAIL"} {
+		if missionVerdictPassed(s) {
+			t.Errorf("misleading verdict accepted: %.30q", s)
+		}
+	}
+}
+
+func TestMissionRejectsInterruptedAndErroredPlan(t *testing.T) {
+	for _, events := range [][]engine.StreamEvent{
+		{{Type: "content", Content: "partial"}},
+		{{Type: "error", Content: "failed"}, {Type: "done"}},
+		{{Type: "tool_use"}, {Type: "done", StopReason: engine.StopTurnLimit}},
+	} {
+		ch := make(chan engine.StreamEvent, len(events))
+		for _, ev := range events {
+			ch <- ev
+		}
+		close(ch)
+		if _, err := collectPlanning(ch); err == nil {
+			t.Errorf("accepted incomplete plan: %v", events)
+		}
 	}
 }

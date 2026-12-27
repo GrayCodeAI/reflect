@@ -49,6 +49,15 @@ func RenameInDir(dir, oldID, newID string) error {
 		return err
 	}
 	if !sqlite {
+		if oldID != newID {
+			for _, ext := range []string{".json", ".jsonl", ".jsonl.zstd", ".wal"} {
+				if _, err := os.Lstat(filepath.Join(dir, newID+ext)); err == nil {
+					return fmt.Errorf("session %s already exists", newID)
+				} else if !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+			}
+		}
 		// Rename every representation so a shadowed file cannot reintroduce
 		// the old ID. Keep the historical filesystem rename behavior.
 		var moved []string

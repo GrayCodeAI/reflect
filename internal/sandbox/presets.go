@@ -296,7 +296,9 @@ func bwrapArgs(cfg Config, workdir, command string) ([]string, error) {
 	default: // full: historical backend default
 		args = append(args, "--bind", workdir, workdir)
 	}
-	args = append(args, "--dev", "/dev", "--proc", "/proc", "--unshare-net")
+	// Processes of its own: a command can neither see nor stop the user's other
+	// programs, and what it leaves running ends with it.
+	args = append(args, "--dev", "/dev", "--proc", "/proc", "--unshare-net", "--unshare-pid", "--die-with-parent")
 	args = append(args, "--chdir", workdir, "sh", "-c", command)
 	return args, nil
 }

@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -53,7 +54,9 @@ func BackupFile(path string) (string, error) {
 	return backupPath, nil
 }
 
-// RestoreFromBackup restores the most recent backup of a file.
+// RestoreFromBackup restores the most recent backup of a file. The version it
+// replaces may have changes made by hand. It becomes the most recent backup, so
+// that restoring once more brings it back.
 func RestoreFromBackup(path string) error {
 	backupDir := backupDirFor(path)
 	entries, err := os.ReadDir(backupDir)
@@ -86,6 +89,13 @@ func RestoreFromBackup(path string) error {
 	data, err := readPinnedFile(latest)
 	if err != nil {
 		return err
+	}
+	replaced, err := BackupFile(path)
+	if err != nil {
+		return fmt.Errorf("could not keep the current version of %s: %w", path, err)
+	}
+	if _, err := os.Stat(path); replaced == "" && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("could not keep the current version of %s", path)
 	}
 	return writePinnedFile(path, data, 0o600)
 }

@@ -67,6 +67,39 @@ removed. The artifact parent defaults to the system temporary directory.
 `--timeout` sets the deadline for each trial. An ad hoc `--prompt` produces a
 transcript and an ungraded result.
 
+### Choose a model from your own evaluations
+
+Evaluate two models on the same tasks using one configured provider.
+These evaluation runs send the benchmark prompts to the provider and can
+incur charges. Each run writes a new directory, even if a task fails.
+
+```sh
+reflect eval loop --task all --model MODEL_A --artifacts-dir ./runs/a
+reflect eval loop --task all --model MODEL_B --artifacts-dir ./runs/b
+reflect models compare ./runs/a/*/summary.json ./runs/b/*/summary.json
+reflect exec --auto-model ./runs/a/*/summary.json --auto-model ./runs/b/*/summary.json "Fix the failing tests"
+```
+
+Use one trusted summary per model. The example assumes each directory
+holds one run. For repeated evaluations, use exact paths. The offline
+comparison reads the summaries and checks task IDs, hashes, verdict totals,
+provider and recorded Reflect revision. It rejects incomplete runs, ungraded
+prompts, scripted smoke trials and comparisons with no passing model.
+It does not regrade submissions or authenticate the files.
+
+More passes win. Ties go to fewer errors, then lower estimated cost,
+shorter total agent time excluding grading, then model ID. Supply
+`--prefer-latency` on both commands to prioritize time over cost.
+If any trial lacks known pricing or reports estimated tokens, Reflect skips
+cost across all models. Use `models compare --json` for a ranked table
+without prompts or transcripts.
+
+`exec` explains the choice on stderr and uses it for that run only.
+Automatic selection requires a fresh single Relay session. It refuses a
+conflicting explicit model, a provider mismatch or a built-in route with
+multiple configured deployments. A custom gateway uses its configured
+endpoint. Normal model preferences stay in place for later sessions.
+
 ### Adding a task
 
 Copy one of the [built-in case files](../../internal/features/evalloop/cases/).

@@ -16,6 +16,7 @@ func TestCreateWorktreeCleansUpOnFailure(t *testing.T) {
 	// We need a git repo to make git worktree add fail in a realistic way.
 	// Use a temp dir with a git init, then pass a nonexistent base branch
 	// so git worktree add fails.
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
 	tmpRepo, err := os.MkdirTemp("", "reflect-worktree-test-*")
 	if err != nil {
 		t.Fatal(err)
@@ -73,6 +74,7 @@ func TestCreateWorktreeCleansUpOnFailure(t *testing.T) {
 // removeWorktreeDetached uses its own context (not the cancelled caller
 // context) so cleanup actually runs (C4 fix).
 func TestRemoveWorktreeDetachedSurvivesCancellation(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
 	tmpRepo, err := os.MkdirTemp("", "reflect-worktree-cleanup-test-*")
 	if err != nil {
 		t.Fatal(err)
@@ -149,11 +151,8 @@ func TestRemoveWorktreeDetachedSurvivesCancellation(t *testing.T) {
 	}
 }
 
-// TestCreateWorktreeChecksOutExistingBranch verifies the H9 fallback: when the
-// branch already exists (retry after failed cleanup, or a validation worker
-// reusing an implementation branch), createWorktree checks it out instead of
-// failing.
-func TestCreateWorktreeChecksOutExistingBranch(t *testing.T) {
+func TestCreateWorktreePreservesExistingBranch(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
 	tmpRepo, err := os.MkdirTemp("", "reflect-worktree-existing-*")
 	if err != nil {
 		t.Fatal(err)
@@ -189,22 +188,18 @@ func TestCreateWorktreeChecksOutExistingBranch(t *testing.T) {
 		t.Fatalf("git branch failed: %v\n%s", err, out)
 	}
 
-	// createWorktree with an existing-but-unchecked-out branch must fall
-	// back to checking it out instead of failing.
-	wt, err := createWorktree(context.Background(), tmpRepo, "main", "leaked-branch")
-	if err != nil {
-		t.Fatalf("createWorktree with existing branch failed (H9 fallback): %v", err)
+	if _, err := createWorktree(t.Context(), tmpRepo, "main", "leaked-branch"); err == nil {
+		t.Fatal("borrowed an existing branch")
 	}
-	defer removeWorktreeDetached(tmpRepo, wt, "leaked-branch")
-
-	if _, err := os.Stat(wt); err != nil {
-		t.Errorf("worktree path %s does not exist: %v", wt, err)
+	if err := exec.Command("git", "-C", tmpRepo, "rev-parse", "--verify", "leaked-branch").Run(); err != nil {
+		t.Fatal("lost the original branch")
 	}
 }
 
 // TestMissionCleanupRemovesTempDir verifies that Mission.Cleanup() removes
 // the mission's temporary directory (C6 fix).
 func TestMissionCleanupRemovesTempDir(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
 	m := &Mission{
 		ID: "test-cleanup-mission",
 	}
@@ -245,5 +240,25 @@ func TestMissionCleanupNoDirIsNoOp(t *testing.T) {
 	m := &Mission{ID: "test-no-dir"}
 	if err := m.Cleanup(); err != nil {
 		t.Errorf("Cleanup with empty Dir should return nil, got: %v", err)
+	}
+}
+
+func TestMissionCleanupRetainsOnlyCopyOnArchiveError(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("REFLECT_STATE_DIR", state)
+	if err := os.WriteFile(filepath.Join(state, "missions"), []byte("occupied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := New("retained", Config{})
+	m.Dir = t.TempDir()
+	if err := m.persistState(); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Cleanup(); err == nil {
+		t.Fatal("lost archive error")
+	}
+	loaded, err := LoadMission(m.Dir)
+	if err != nil || loaded.Prompt != "retained" {
+		t.Fatalf("lost mission: %v", err)
 	}
 }

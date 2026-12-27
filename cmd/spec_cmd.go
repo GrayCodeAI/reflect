@@ -117,8 +117,13 @@ func (o *specRunOptions) run(cmd *cobra.Command) error {
 		},
 	}
 
-	res, runErr := engine.RunSpecLoop(cmd.Context(), nil, cfg)
+	ctx, stop := interruptible(cmd.Context())
+	defer stop()
+	res, runErr := engine.RunSpecLoop(ctx, nil, cfg)
 	cmd.Println(formatSpecLoopSummary(res, runErr))
+	if interrupted := interruptedBy(ctx); interrupted != nil {
+		return interrupted
+	}
 	if runErr != nil {
 		return runErr
 	}

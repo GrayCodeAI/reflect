@@ -364,6 +364,12 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 		if base := s.operatorPrompt(); base != nil {
 			subSystemPrompt = *base + "\n\n" + subSystemPrompt
 		}
+	}
+	// Exploring needs no rules for changes.
+	if text := s.projectInstructions(); mode != engagent.SubAgentExplore && !strings.Contains(subSystemPrompt, text) {
+		subSystemPrompt += "\n\n" + text
+	}
+	if norm.Persona != "" {
 		subSystemPrompt += "\n\n" + persona.Prompt
 	}
 	sub, err := s.subSession(model, subSystemPrompt, registry, persona)
@@ -567,6 +573,9 @@ func (s *Session) spawnSubAgent(ctx context.Context, norm agentcontracts.Normali
 				fmt.Fprintf(&b, "\n\n[Sub-agent %s]", err)
 			}
 		}
+	}
+	if streamErr == nil {
+		streamErr = ctx.Err()
 	}
 
 	parentID := strings.TrimSpace(norm.ParentSession)

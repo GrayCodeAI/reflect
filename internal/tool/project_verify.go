@@ -12,6 +12,10 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
+	"github.com/GrayCodeAI/reflect/internal/testrunner"
+	"github.com/GrayCodeAI/reflect/internal/verifyloop"
 )
 
 // ProjectVerifyTool runs bounded, project-aware verification commands without
@@ -119,16 +123,22 @@ func (ProjectVerifyTool) Execute(ctx context.Context, input json.RawMessage) (st
 		return encodeJSON(stack)
 	}
 
-	commands := verificationCommands(stack, params.Action)
+	commands, err := verificationCommands(stack, params.Action)
+	if err != nil {
+		return "", err
+	}
 	if len(commands) == 0 {
 		return encodeJSON(map[string]interface{}{
 			"project": stack,
-			"results": []verificationResult{{Action: params.Action, Status: "skipped", Error: "no supported verification command detected"}},
+			"results": []verificationResult{{Action: params.Action, Status: "skipped", ExitCode: -1, Error: "no supported verification command detected"}},
 		})
 	}
 
 	results := make([]verificationResult, 0, len(commands))
 	for _, spec := range commands {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		result := runVerificationCommand(ctx, absRoot, spec, time.Duration(params.TimeoutSeconds)*time.Second)
 		results = append(results, result)
 		if result.Status == "failed" && params.Action != "all" {
@@ -177,7 +187,7 @@ func detectProjectStack(root string) projectStack {
 	return projectStack{Root: root, Markers: markers, Stacks: stackNames}
 }
 
-func verificationCommands(stack projectStack, action string) []verificationCommand {
+func verificationCommands(stack projectStack, action string) ([]verificationCommand, error) {
 	has := func(name string) bool {
 		for _, candidate := range stack.Stacks {
 			if candidate == name {
@@ -187,6 +197,14 @@ func verificationCommands(stack projectStack, action string) []verificationComma
 		return false
 	}
 	commands := make([]verificationCommand, 0, 4)
+	var scripts []testrunner.Check
+	if has("node") && !has("go") && (action == "test" || action == "build" || action == "all") {
+		var err error
+		scripts, err = testrunner.Detect(stack.Root)
+		if err != nil {
+			return nil, err
+		}
+	}
 	add := func(candidate verificationCommand) {
 		if _, err := exec.LookPath(candidate.bin); err == nil {
 			commands = append(commands, candidate)
@@ -223,9 +241,13 @@ func verificationCommands(stack projectStack, action string) []verificationComma
 			} else if phase == "lint" {
 				add(verificationCommand{action: phase, args: []string{".", "--no-ignore"}, label: "eslint . --no-ignore", bin: "eslint"})
 			} else {
-				// npm scripts are project-owned commands, so execution remains
-				// medium-risk and is still subject to the session approval gate.
-				add(verificationCommand{action: phase, args: []string{"run", phase, "--if-present"}, label: "npm run " + phase + " --if-present", bin: "npm"})
+				// Only run declared scripts. --if-present exits successfully
+				// for a missing script, which is not verification evidence.
+				for _, check := range scripts {
+					if string(check.Kind) == phase && (check.Framework == testrunner.FrameworkNode || check.Framework == testrunner.FrameworkBun) {
+						add(verificationCommand{action: phase, args: check.Command[1:], label: strings.Join(check.Command, " "), bin: check.Command[0]})
+					}
+				}
 			}
 		case has("python"):
 			if phase == "test" {
@@ -249,7 +271,7 @@ func verificationCommands(stack projectStack, action string) []verificationComma
 			add(verificationCommand{action: phase, args: args, label: label, bin: "cargo"})
 		}
 	}
-	return commands
+	return commands, nil
 }
 
 func projectSourceFiles(root, extension string) []string {
@@ -285,8 +307,8 @@ func runVerificationCommand(parent context.Context, root string, spec verificati
 	var output boundedCommandOutput
 	cmd.Stdout = &output
 	cmd.Stderr = &output
-	err := cmd.Run()
-	text := strings.TrimSpace(output.String())
+	err := procgroup.Run(cmd)
+	text := verifyloop.Redact(strings.TrimSpace(output.String()))
 	if output.Truncated() {
 		text += "\n[output truncated]"
 	}
@@ -301,8 +323,23 @@ func runVerificationCommand(parent context.Context, root string, spec verificati
 			result.Error = err.Error()
 		}
 	}
+	if result.Status == "passed" && spec.action == "test" {
+		check := testrunner.Check{Kind: testrunner.KindTest, Command: append([]string{spec.bin}, spec.args...)}
+		result.Error = testrunner.TestFailure(check, text, testrunner.ParseSummary(check, text, ""))
+		if result.Error != "" {
+			result.Status = "failed"
+		}
+	}
+	// gofmt -l returns zero even when it lists files that need formatting.
+	if result.Status == "passed" && spec.bin == "gofmt" && text != "" {
+		result.Status = "failed"
+		result.Error = "gofmt reported files requiring formatting"
+	}
 	if ctx.Err() != nil {
 		result.Status = "timeout"
+		if errors.Is(ctx.Err(), context.Canceled) {
+			result.Status = "cancelled"
+		}
 		result.Error = ctx.Err().Error()
 	}
 	return result

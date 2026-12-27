@@ -19,7 +19,7 @@ import (
 const autoInitContextFile = "AGENTS.md"
 
 // maybeAutoInit kicks off the one-time, gated auto-init pass for the current
-// project. It is intentionally additive and safe-by-default:
+// project only when the user has explicitly enabled it.
 //
 //   - It runs in a background goroutine so it never blocks chat startup.
 //   - It is a no-op unless the project has NO context file (AGENTS.md / REFLECT.md
@@ -27,11 +27,10 @@ const autoInitContextFile = "AGENTS.md"
 //     REFLECT_DISABLE_AUTO_INIT kill switch is unset — all enforced by
 //     autoinit.MaybeRun.
 //   - Any failure (analysis error, write error) is swallowed; startup proceeds.
-//
-// Wiring this changes nothing for existing projects (they already have a
-// context file or will after the first attempt), and the kill switch fully
-// opts out.
 func maybeAutoInit(ctx context.Context) {
+	if os.Getenv("REFLECT_AUTO_INIT") != "1" {
+		return
+	}
 	root, err := os.Getwd()
 	if err != nil || root == "" {
 		return
@@ -93,7 +92,19 @@ func autoInitRunner(ctx context.Context, root string) error {
 
 	content := autoInitContextContent(filepath.Base(root), summary)
 	// #nosec G306 -- starter context file is a project doc intended to be committed and normally readable
-	return os.WriteFile(out, []byte(content), 0o644)
+	file, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if os.IsExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = file.WriteString(content)
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	return closeErr
 }
 
 // autoInitContextContent renders the starter context file body.

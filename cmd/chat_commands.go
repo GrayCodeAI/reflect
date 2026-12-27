@@ -8,13 +8,11 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	tea "charm.land/bubbletea/v2"
 
 	commandfeature "github.com/GrayCodeAI/reflect/internal/features/commands"
 	parallelfeature "github.com/GrayCodeAI/reflect/internal/features/parallel"
-	"github.com/GrayCodeAI/reflect/internal/multiagent/parallel"
 	"github.com/GrayCodeAI/reflect/internal/plugin"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
@@ -302,110 +300,42 @@ func (m *chatModel) handleParallelCommand(parts []string, text string) (tea.Mode
 		m.messages = append(m.messages, displayMsg{role: role, content: err.Error()})
 		return m, nil
 	}
-	workers := request.Workers
-	taskDescs := request.Tasks
+	if m.session == nil || m.session.PermSvc() == nil || m.session.Tools() == nil {
+		m.messages = append(m.messages, displayMsg{role: "error", content: "Parallel tasks require an active session."})
+		return m, nil
+	}
+	root := m.session.WorkingDir()
+	if root == "" {
+		root, err = os.Getwd()
+		if err != nil {
+			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
+			return m, nil
+		}
+	}
 
-	// Get repo root for worktree pool
-	cwd, _ := os.Getwd()
-
-	// Create grid UI
-	grid := NewAgentGrid(taskDescs, m.width, m.height-10)
-	m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("%s Spawning %d parallel agents for %d tasks...", icons.Bolt(), workers, len(taskDescs))})
-
-	// Create a cancellable context for the parallel agents.
-	// This ensures agents are cancelled when the user quits.
-	// Cancel any prior parallel run first — only one runs at a time
-	// (concurrent runs would also clobber each other's grid display),
-	// and this prevents orphaning the previous run's agents on quit.
 	if m.parallelCancel != nil {
 		m.parallelCancel()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.parallelCancel = cancel
-
-	// Run parallel agents in background
-	go func() {
-		defer cancel() // Ensure cleanup when goroutine exits
-
-		pool := parallel.NewPool(cwd, "main", workers)
-		for _, desc := range taskDescs {
-			pool.AddTask(desc)
-		}
-
-		// Use atomic counter for task index to avoid race condition.
-		var taskIdx int32
-
-		// Update grid as agents run
-		err := pool.Run(ctx, func(ctx context.Context, worktreePath string, task *parallel.Task) (string, error) {
-			idx := int(atomic.AddInt32(&taskIdx, 1) - 1)
-
-			pane := grid.GetPane(fmt.Sprintf("%d", idx+1))
-			if pane != nil {
-				pane.SetState(AgentRunning)
-				pane.Append(fmt.Sprintf("Starting in worktree: %s", worktreePath))
-				m.ref.Send(streamChunkMsg(grid.Render()))
+	m.parallelID++
+	id, ref := m.parallelID, m.ref
+	m.messages = append(m.messages, displayMsg{
+		role: "system", summary: parallelEntry(id),
+		content: fmt.Sprintf("%s Starting %s from HEAD. Esc or Ctrl+C to stop.", icons.Bolt(), request.Summary()),
+	})
+	// Capture all UI-owned state before handing the command to Bubble Tea.
+	workers := parallelWorkers(m.session, m.registry)
+	grid := NewAgentGrid(request.Tasks, max(32, m.width-4), max(4+6*((len(request.Tasks)+1)/2), m.height-10))
+	return m, func() tea.Msg {
+		defer cancel()
+		result := runParallelTasks(ctx, root, request, grid, workers, func(content string) {
+			if ref != nil {
+				ref.Send(parallelUpdateMsg{id: id, content: content})
 			}
-
-			// Clone the engine-backed transport so parallel agents cannot bypass
-			// the parent session's resolved gateway policy.
-			agentSession := m.session.SubSession(
-				m.session.Model(),
-				"You are a coding agent working in an isolated git worktree. Complete the assigned task.",
-				m.registry,
-			)
-			agentSession.AddUser(fmt.Sprintf("Working in isolated worktree: %s\nTask: %s", worktreePath, task.Description))
-
-			// Stream the agent's work
-			ch, err := agentSession.Stream(ctx)
-			if err != nil {
-				if pane != nil {
-					pane.SetState(AgentFailed)
-					pane.Append(fmt.Sprintf("Error: %v", err))
-				}
-				return "", err
-			}
-
-			var result strings.Builder
-			for ev := range ch {
-				select {
-				case <-ctx.Done():
-					return result.String(), ctx.Err()
-				default:
-				}
-				switch ev.Type {
-				case "content":
-					result.WriteString(ev.Content)
-					if pane != nil {
-						pane.Append(ev.Content)
-					}
-				case "done":
-					if pane != nil {
-						pane.SetState(AgentDone)
-						pane.Append("Task completed")
-					}
-					return result.String(), nil
-				case "error":
-					if pane != nil {
-						pane.SetState(AgentFailed)
-						pane.Append(fmt.Sprintf("Error: %s", ev.Content))
-					}
-					return result.String(), fmt.Errorf("%s", ev.Content)
-				}
-			}
-			return result.String(), nil
 		})
-
-		// Send final grid state
-		m.ref.Send(streamChunkMsg(grid.Render()))
-
-		if err != nil {
-			m.ref.Send(streamErrMsg{err: err})
-		} else {
-			m.ref.Send(streamDoneMsg{})
-		}
-	}()
-
-	return m, nil
+		return parallelUpdateMsg{id: id, content: result, done: true}
+	}
 }
 
 // handleRefactorCommand runs agent-driven refactoring on the codebase.

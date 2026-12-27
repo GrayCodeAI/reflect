@@ -54,6 +54,30 @@ func (t Type) IsSurfaceEligible() bool {
 // bounds (only used for "replace"). sourceSeqs are the cited earlier event
 // seqs for replacement provenance.
 func (l *Log) AppendSurface(typ Type, data any, op string, start, end uint64, sourceSeqs []uint64) {
+	l.appendSurface(typ, data, op, start, end, sourceSeqs, false)
+}
+
+// AppendLiveAssistant binds a new response to the open turn and step under the
+// same lock that assigns its sequence. Imported history keeps its own bounds.
+func (l *Log) AppendLiveAssistant(msg Message) {
+	l.appendSurface(AssistantMsg, msg, "append", 0, 0, nil, true)
+}
+
+// openBoundary returns the most recent unmatched start. Caller holds l.mu.
+func (l *Log) openBoundary(start, end Type) BoundaryFact {
+	starts, ends := l.byType[start], l.byType[end]
+	if len(starts) == 0 {
+		return BoundaryFact{}
+	}
+	last := starts[len(starts)-1]
+	if len(ends) > 0 && ends[len(ends)-1].Seq >= last.Seq {
+		return BoundaryFact{}
+	}
+	fact, _ := last.Data.(BoundaryFact)
+	return fact
+}
+
+func (l *Log) appendSurface(typ Type, data any, op string, start, end uint64, sourceSeqs []uint64, live bool) {
 	if l == nil {
 		return
 	}
@@ -61,6 +85,17 @@ func (l *Log) AppendSurface(typ Type, data any, op string, start, end uint64, so
 		panic(fmt.Sprintf("eventlog: %q is not surface-eligible", typ))
 	}
 	l.mu.Lock()
+	if live {
+		msg, ok := data.(Message)
+		if !ok {
+			panic(fmt.Sprintf("eventlog: live surface data is %T, not a Message", data))
+		}
+		msg.Turn = l.openBoundary(TurnStart, TurnEnd).Turn
+		if step := l.openBoundary(StepStart, StepEnd); step.Turn == msg.Turn {
+			msg.Step = step.Step
+		}
+		data = msg
+	}
 	l.seq++
 	ev := Event{
 		Type:            typ,

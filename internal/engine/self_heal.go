@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
@@ -438,7 +439,7 @@ func (sh *SelfHealer) RunScript(ctx context.Context, path string) (stdout, stder
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 
-	runErr := cmd.Run()
+	runErr := procgroup.Run(cmd)
 	stdout = outBuf.String()
 	stderr = errBuf.String()
 
@@ -474,7 +475,7 @@ func (sh *SelfHealer) runCommand(ctx context.Context, command string) (stdout, s
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 
-	runErr := cmd.Run()
+	runErr := procgroup.Run(cmd)
 	stdout = outBuf.String()
 	stderr = errBuf.String()
 

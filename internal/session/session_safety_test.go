@@ -235,6 +235,30 @@ func TestList_UsesFileModTime(t *testing.T) {
 	}
 }
 
+func TestPendingApprovalsBelongToTheirSession(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := setTestSessionsDir(t, home)
+	if err := Save(&Session{ID: "asked", Messages: []Message{{Role: "user", Content: "go on"}}}); err != nil {
+		t.Fatal(err)
+	}
+	pending := filepath.Join(dir, "asked"+PendingApprovalsSuffix)
+	if err := os.WriteFile(pending, []byte(`{"records":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := List()
+	if err != nil || len(entries) != 1 || entries[0].ID != "asked" {
+		t.Errorf("listed %+v, %v; want only the session", entries, err)
+	}
+	if err := Delete("asked"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(pending); !os.IsNotExist(err) {
+		t.Errorf("the requests of a deleted session are still there: %v", err)
+	}
+}
+
 func TestCorruptedLineSkipped(t *testing.T) {
 	tmp := t.TempDir()
 	origHome := os.Getenv("HOME")

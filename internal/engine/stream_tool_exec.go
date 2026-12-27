@@ -53,6 +53,8 @@ type toolExecResult struct {
 	span   *oteltrace.Span
 	state  ToolState
 	reason ToolTerminalReason
+	// changes are the files the call changed.
+	changes []FileChange
 }
 
 // filePathArgKeys is the list of argument names that are conventionally

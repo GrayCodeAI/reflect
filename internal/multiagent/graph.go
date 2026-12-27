@@ -12,7 +12,14 @@ import (
 // feature IDs that may run in parallel. Later waves never start until the
 // current wave has joined, and remaining waves are left pending after a failure.
 func (m *Mission) RunWaves(ctx context.Context, waves [][]string, workerFn WorkerFunc) error {
+	return m.runWaves(ctx, waves, workerFn, nil)
+}
+
+func (m *Mission) runWaves(ctx context.Context, waves [][]string, workerFn WorkerFunc, verify func([]*Feature) error) error {
 	m.mu.Lock()
+	if m.ApprovalGate != nil {
+		m.Config.ApprovalGate = m.ApprovalGate
+	}
 	m.Status = StatusExecuting
 	m.mu.Unlock()
 
@@ -44,6 +51,10 @@ func (m *Mission) RunWaves(ctx context.Context, waves [][]string, workerFn Worke
 		if err := m.runFeatureSet(ctx, workerFn, missionDir, features); err != nil {
 			return err
 		}
+		var verifyErr error
+		if verify != nil {
+			verifyErr = verify(features)
+		}
 		remaining = subtractRemaining(remaining, waveIDs)
 
 		completed, failed := classifyWave(features)
@@ -54,23 +65,31 @@ func (m *Mission) RunWaves(ctx context.Context, waves [][]string, workerFn Worke
 			slices.Sort(failed)
 		}
 		blocked := []string(nil)
-		if len(failed) > 0 {
+		if verifyErr != nil || len(failed) > 0 {
 			blocked = append(blocked, remaining...)
 			slices.Sort(blocked)
 		}
 
+		summary := summarizeWaveJoin(waveIndex+1, waveIDs, completed, failed, blocked)
+		if verifyErr != nil {
+			summary += ", verification did not pass"
+		}
 		m.mu.Lock()
 		m.WaveJoins = append(m.WaveJoins, WaveJoin{
-			Wave:         waveIndex + 1,
-			FeatureIDs:   append([]string(nil), waveIDs...),
-			CompletedIDs: completed,
-			FailedIDs:    failed,
-			BlockedIDs:   blocked,
-			StartedAt:    startedAt,
-			CompletedAt:  time.Now(),
-			Summary:      summarizeWaveJoin(waveIndex+1, waveIDs, completed, failed, blocked),
+			Wave:               waveIndex + 1,
+			FeatureIDs:         append([]string(nil), waveIDs...),
+			CompletedIDs:       completed,
+			FailedIDs:          failed,
+			BlockedIDs:         blocked,
+			StartedAt:          startedAt,
+			CompletedAt:        time.Now(),
+			Summary:            summary,
+			VerificationFailed: verifyErr != nil,
 		})
 		m.mu.Unlock()
+		if verifyErr != nil {
+			return verifyErr
+		}
 		if err := m.persistState(); err != nil {
 			return err
 		}

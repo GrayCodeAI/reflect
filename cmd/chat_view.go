@@ -488,10 +488,9 @@ func (m chatModel) View() tea.View {
 
 	// Hunk review picker overlay (/hunks)
 	if m.hunkPicker != nil && m.hunkPicker.IsOpen() {
-		pickerView := lipgloss.NewStyle().Width(viewWidth).Render(m.hunkPicker.View())
-		frame.WriteByte('\n')
-		frame.WriteString(pickerView)
-		return m.terminalView(frame.String())
+		// Use the entire viewport. Appending to a full transcript can
+		// hide the selected patch and the rollback confirmation.
+		return m.terminalView(lipgloss.NewStyle().Width(viewWidth).Render(m.hunkPicker.View()))
 	}
 
 	// Autonomy tier picker overlay

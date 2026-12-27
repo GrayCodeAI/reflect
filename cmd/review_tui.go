@@ -35,7 +35,7 @@ type reviewTUIModel struct {
 
 type reviewsLoadedMsg []*ReviewRecord
 
-func runReviewTUI(_ *cobra.Command, _ []string) error {
+func runReviewTUI(cmd *cobra.Command, _ []string) error {
 	projectDir, _ := os.Getwd()
 	store, err := OpenReviewStore(projectDir)
 	if err != nil {
@@ -43,8 +43,9 @@ func runReviewTUI(_ *cobra.Command, _ []string) error {
 	}
 
 	m := reviewTUIModel{store: store}
-	p := tea.NewProgram(m)
-	_, err = p.Run()
+	_, stop := interruptible(cmd.Context()) // Bubble Tea quits by itself
+	defer stop()
+	_, err = tea.NewProgram(m).Run()
 	_ = store.Close()
 	return err
 }

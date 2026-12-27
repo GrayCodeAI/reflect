@@ -6,6 +6,30 @@ new session can reuse relevant context without you repeating yourself.
 
 ---
 
+## Workspace notes
+
+Save a short instruction for future requests in the current local workspace.
+
+```bash
+reflect notes set "Use make check before submitting changes"
+reflect notes show
+reflect notes clear
+```
+
+In a chat use `/notes set <text>`, `/notes show` or `/notes clear`.
+Setting notes replaces the previous text. Reflect stores up to 4,096 bytes
+under your user state for this exact directory. Separate checkouts have
+separate notes. The default local agent includes these notes in task
+requests sent to your chosen model. Profiles with project memory disabled,
+fixed system prompts and SSH workspaces skip this feature. Keep secrets
+out of the notes. Clearing removes future context and leaves existing
+conversation records intact.
+
+Project instructions shared with your team belong in `AGENTS.md`. Opening
+the terminal leaves this file alone by default. Use `/agents-init` to
+create one deliberately, or set `REFLECT_AUTO_INIT=1` for the one-time
+startup generator. `REFLECT_DISABLE_AUTO_INIT` still disables it.
+
 ## What Memory Is
 
 Without memory, each session starts fresh. With memory, Reflect can carry

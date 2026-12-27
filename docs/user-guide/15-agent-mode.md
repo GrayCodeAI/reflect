@@ -30,13 +30,15 @@ process and speaks ACP over stdin/stdout.
 
 Clients include:
 
+- [Rove](https://github.com/GrayCodeAI/rove), which finds an installed Reflect
+  by itself
 - IDE extensions (Zed, Neovim, Emacs)
 - Custom automation tools
 - ACP client libraries
 
-The model, provider, permissions, and hooks come from your normal Reflect
-configuration. Select them before starting the server, for example with
-`reflect config`, `reflect models`, or the corresponding settings file.
+New sessions start with the model, provider, permissions, and hooks of your
+normal Reflect configuration. Set them with `reflect config`, `reflect models`,
+or the settings file.
 
 ### Example: Zed
 
@@ -55,6 +57,35 @@ Register Reflect as an agent server in Zed's settings:
 
 Use an absolute path so the editor can find the binary even when it does not
 inherit your shell `PATH`.
+
+---
+
+## Session Options
+
+A client can change these for each session, also while Reflect is working:
+
+| Option | Values |
+|--------|--------|
+| Mode | Plan, Act, or Review |
+| Model | The models of your configured providers that can use tools |
+| Approvals | Manual, Semi-auto, or YOLO, up to the highest level your configuration allows |
+
+A model chosen during a turn is used from the next prompt on. It stays with the
+session: when the session is opened again and the model isn't available, Reflect
+says so and doesn't switch to another one. Sessions in which nobody chose a
+model follow your configuration. The approval level isn't stored.
+
+---
+
+## What Clients Can Show
+
+- **File changes** as diffs, before you approve an edit and after it is made
+- **Usage**: how full the context is after each request to the model, and what
+  the session cost. Clients see no cost when the price of a model isn't known.
+- **Questions** as forms, if the client supports them. Reflect waits for the
+  answer until the turn ends.
+- **Sessions**: list, open, rename, close, and delete them. Reflect saves a
+  session while it works, so most of a turn survives a crash.
 
 ---
 
@@ -78,7 +109,8 @@ from your workflow.
 
 ACP routes tool-permission prompts back to the client through
 `session/request_permission`. The client decides whether a tool call is allowed,
-so an IDE can present its own approval UI.
+so an IDE can present its own approval UI. A request stays open until it is
+answered or the turn ends.
 
 ---
 

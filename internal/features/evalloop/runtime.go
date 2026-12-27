@@ -48,6 +48,8 @@ type Result struct {
 	CachedTokens     int     `json:"cached_tokens,omitempty"`
 	CacheWriteTokens int     `json:"cache_write_tokens,omitempty"`
 	CostUSD          float64 `json:"cost_usd"`
+	// PriceKnown excludes the tier-based estimates used for unpriced models.
+	PriceKnown bool `json:"price_known"`
 	// Transcript is the snapshot of the session's raw messages, for offline
 	// replay of a failing run.
 	Transcript []byte `json:"-"`
