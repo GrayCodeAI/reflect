@@ -13,6 +13,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	sessionfeature "github.com/GrayCodeAI/reflect/internal/features/session"
 	workspacefeature "github.com/GrayCodeAI/reflect/internal/features/workspace"
+	"github.com/GrayCodeAI/reflect/internal/hunkreview"
 	"github.com/GrayCodeAI/reflect/internal/session"
 )
 
@@ -35,7 +36,15 @@ func (m *chatModel) applyResumedSessionContext(saved *session.Session) string {
 	if err != nil || !info.IsDir() {
 		return ""
 	}
-	m.session.SetWorkingDir(saved.CWD)
+	if m.session.WorkingDir() != saved.CWD {
+		if m.session.HunkTracker() != nil {
+			m.session.SetHunkTracker(hunkreview.NewTracker(saved.CWD, ""))
+			m.hunkPicker = nil
+		}
+		m.session.SetWorkingDir(saved.CWD)
+		// Rebuild workspace-scoped snapshots and memory on the next request.
+		m.sessionBootstrapDone = false
+	}
 	if perm := m.session.PermSvc(); perm != nil {
 		dirs := append([]string(nil), perm.AllowedDirs()...)
 		if !slices.Contains(dirs, saved.CWD) {
@@ -46,6 +55,90 @@ func (m *chatModel) applyResumedSessionContext(saved *session.Session) string {
 	m.statusLeftKey = saved.CWD
 	m.statusLeftVal = shortenHomePath(saved.CWD)
 	return saved.CWD
+}
+
+// continueSession leaves the current session for the saved one that load returns
+// for id. If that is not possible, the chat stays where it is.
+func (m *chatModel) continueSession(id string, load func(string) (*session.Session, error)) (saved *session.Session, dir string, err error) {
+	lock := m.sessionLock
+	if id != m.sessionID {
+		if lock, err = session.AcquireExistingLock(id); err != nil {
+			return nil, "", err
+		}
+		defer func() {
+			if err != nil {
+				lock.Release()
+			}
+		}()
+	}
+	if saved, err = load(id); err != nil {
+		return nil, "", err
+	}
+	if err = saved.CheckWorkspace(nil); err != nil {
+		return nil, "", err
+	}
+	if id != m.sessionID {
+		m.saveSession()
+	}
+	hydrated := sessionfeature.Hydrate(saved)
+	if err = m.session.RestoreConversation(hydrated.Runtime, saved.Events); err != nil {
+		return nil, "", err
+	}
+	m.useSession(id, lock)
+	dir = m.applyResumedSessionContext(saved)
+	m.invalidateViewportCache()
+	m.messages = []displayMsg{{role: "welcome", content: m.welcomeCache}}
+	m.toolResultExpanded = nil
+	for _, message := range hydrated.Display {
+		m.messages = append(m.messages, displayFromHydrated(message))
+	}
+	if warning := saved.RecoveryWarning(); warning != "" {
+		m.messages = append(m.messages, displayMsg{role: "system", content: warning})
+	}
+	return saved, dir, nil
+}
+
+// startSession gives the conversation, which the caller has emptied, a new ID.
+func (m *chatModel) startSession() {
+	id := genID()
+	lock, err := session.AcquireLock(id)
+	if err != nil {
+		m.recordWALError(err)
+	}
+	m.useSession(id, lock)
+}
+
+// renameSession changes the ID of the current session.
+func (m *chatModel) renameSession(id string) error {
+	if id == m.sessionID {
+		return nil
+	}
+	lock, err := session.AcquireLock(id)
+	if err != nil {
+		return err
+	}
+	m.saveSession()
+	if err := sessionfeature.Rename(m.sessionID, id); err != nil {
+		lock.Release()
+		return err
+	}
+	m.useSession(id, lock)
+	return nil
+}
+
+// useSession makes the chat save to session id, whose lock it gets, and gives
+// up the session it had.
+func (m *chatModel) useSession(id string, lock *session.LockFile) {
+	if lock != m.sessionLock {
+		m.sessionLock.Release()
+	}
+	if m.sessionID != id && m.session.HunkTracker() != nil {
+		m.session.SetHunkTracker(hunkreview.NewTracker(m.session.WorkingDir(), ""))
+		m.hunkPicker = nil
+	}
+	m.sessionID, m.sessionLock = id, lock
+	m.session.SetPersistID(id)
+	m.session.KeepWAL(id)
 }
 
 func formatResumedSessionBanner(saved *session.Session, resumedDir string) string {
@@ -65,13 +158,11 @@ func formatResumedSessionBanner(saved *session.Session, resumedDir string) strin
 	return note
 }
 
-type sessionSaveResultMsg struct {
-	id  string
-	seq uint64
-	err error
-}
+type sessionSaveResultMsg struct{ err error }
 
 func (m *chatModel) sessionSnapshot() sessionfeature.Snapshot {
+	wal := m.session.Persistence().WAL()
+	mark := wal.Mark()
 	usage := m.session.CostValue().Snapshot()
 	return sessionfeature.Snapshot{
 		ID: m.sessionID, Model: m.session.Model(), Provider: m.session.Provider(),
@@ -79,6 +170,7 @@ func (m *chatModel) sessionSnapshot() sessionfeature.Snapshot {
 		PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens,
 		CacheReadTokens: usage.CacheReadTokens, CacheWriteTokens: usage.CacheWriteTokens,
 		Messages: m.session.RawMessages(), Events: m.session.JournalWire(), Created: time.Now(), Arc: m.session.Arc(),
+		Lock: m.sessionLock, WAL: wal, Mark: mark,
 	}
 }
 
@@ -88,24 +180,13 @@ func (m *chatModel) saveSession() {
 	if len(snapshot.Messages) == 0 {
 		return
 	}
-	err := sessionfeature.Save(snapshot)
-	// On successful save, WAL is no longer needed (session file has everything)
-	if err == nil && m.wal != nil {
-		if removeErr := m.wal.Remove(); removeErr != nil {
-			m.recordWALError(removeErr)
-		} else {
-			m.wal = nil
-		}
-	} else if err != nil {
-		m.recordWALError(err)
-	}
+	m.recordWALError(sessionfeature.Save(snapshot))
 }
 
 // saveSessionCmd returns a background tea.Cmd that persists the session. It
 // captures the messages and metadata up front so the write happens off the UI
 // thread (large sessions would otherwise hitch the completion frame).
-// Atomic tmp+rename in session.Save makes backgrounding safe. The WAL is
-// removed only after a successful save, preserving the durability ordering.
+// Atomic tmp+rename in session.Save makes backgrounding safe.
 func (m *chatModel) saveSessionCmd() tea.Cmd {
 	if m == nil || m.session == nil || m.sessionID == "" {
 		return nil
@@ -114,9 +195,8 @@ func (m *chatModel) saveSessionCmd() tea.Cmd {
 	if len(snapshot.Messages) == 0 {
 		return nil
 	}
-	seq := m.walSeq
 	return func() tea.Msg {
-		return sessionSaveResultMsg{id: snapshot.ID, seq: seq, err: sessionfeature.Save(snapshot)}
+		return sessionSaveResultMsg{err: sessionfeature.Save(snapshot)}
 	}
 }
 
@@ -277,8 +357,7 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 			return m.cancelManualCompact("Compaction cancelled.")
 		}
 		sessionfeature.StopBackgroundWork(sessionfeature.CleanupHooks{LoopCancel: m.loopCancel, ParallelCancel: m.parallelCancel})
-		m.loopCancel = nil
-		m.parallelCancel = nil
+		m.forgetBackgroundRuns()
 		m.messages = []displayMsg{{role: "system", content: "Conversation cleared."}}
 		m.toolResultExpanded = nil
 		m.invalidateViewportCache()
@@ -331,32 +410,16 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 		return m, nil
 
 	case "/recover":
-		candidates := sessionfeature.RecoveryCandidates()
-		if len(candidates) == 0 {
-			m.messages = append(m.messages, displayMsg{role: "system", content: "No interrupted sessions found."})
-			return m, nil
-		}
 		if len(parts) >= 2 {
 			// Resume specific session
-			s, note, err := sessionfeature.Resume(parts[1])
-			if err == nil {
-				err = s.CheckWorkspace(nil)
-			}
+			var note string
+			s, resumedDir, err := m.continueSession(parts[1], func(id string) (s *session.Session, err error) {
+				s, note, err = sessionfeature.Resume(id)
+				return s, err
+			})
 			if err != nil {
 				m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 				return m, nil
-			}
-			hydrated := sessionfeature.Hydrate(s)
-			if err := m.session.RestoreConversation(hydrated.Runtime, s.Events); err != nil {
-				m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
-				return m, nil
-			}
-			resumedDir := m.applyResumedSessionContext(s)
-			m.invalidateViewportCache()
-			m.messages = []displayMsg{{role: "welcome", content: m.welcomeCache}}
-			m.toolResultExpanded = nil
-			for _, message := range hydrated.Display {
-				m.messages = append(m.messages, displayFromHydrated(message))
 			}
 			msgText := fmt.Sprintf("Recovered: %s\nSession %s ready (%d msgs)", note, s.ID, len(s.Messages))
 			if resumedDir != "" && s.ParentSessionID != "" {
@@ -367,7 +430,7 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 			m.autoScroll = false
 			return m, nil
 		}
-		m.messages = append(m.messages, displayMsg{role: "system", content: sessionfeature.RecoveryReport(candidates)})
+		m.messages = append(m.messages, displayMsg{role: "system", content: sessionfeature.RecoveryReport(sessionfeature.RecoveryCandidates())})
 		return m, nil
 
 	case "/resume":
@@ -375,25 +438,10 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 			m.messages = append(m.messages, displayMsg{role: "error", content: "Usage: /resume <session-id>"})
 			return m, nil
 		}
-		saved, err := sessionfeature.Load(parts[1])
-		if err == nil {
-			err = saved.CheckWorkspace(nil)
-		}
+		saved, resumedDir, err := m.continueSession(parts[1], sessionfeature.Load)
 		if err != nil {
 			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 			return m, nil
-		}
-		hydrated := sessionfeature.Hydrate(saved)
-		if err := m.session.RestoreConversation(hydrated.Runtime, saved.Events); err != nil {
-			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
-			return m, nil
-		}
-		resumedDir := m.applyResumedSessionContext(saved)
-		m.invalidateViewportCache()
-		m.messages = []displayMsg{{role: "welcome", content: m.welcomeCache}}
-		m.toolResultExpanded = nil
-		for _, message := range hydrated.Display {
-			m.messages = append(m.messages, displayFromHydrated(message))
 		}
 		m.messages = append(m.messages, displayMsg{role: "system", content: formatResumedSessionBanner(saved, resumedDir)})
 		m.viewDirty = true
@@ -540,10 +588,9 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 			m.messages = append(m.messages, displayMsg{role: "error", content: fmt.Sprintf("Invalid session name: %v", err)})
 			return m, nil
 		}
-		if err := sessionfeature.Rename(m.sessionID, newName); err != nil {
+		if err := m.renameSession(newName); err != nil {
 			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 		} else {
-			m.sessionID = newName
 			m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Session renamed to: %s", newName)})
 		}
 		return m, nil
@@ -607,8 +654,7 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 		sessionfeature.StopBackgroundWork(sessionfeature.CleanupHooks{
 			LoopCancel: m.loopCancel, ParallelCancel: m.parallelCancel, SleepCancel: m.sleepCancel,
 		})
-		m.loopCancel = nil
-		m.parallelCancel = nil
+		m.forgetBackgroundRuns()
 		m.sleepCancel = nil
 		// Drop the last N exchanges (user+assistant pairs) from context.
 		n, err := sessionfeature.ParsePositiveCount(parts[1:], 1)
@@ -620,15 +666,11 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 			m.messages = append(m.messages, displayMsg{role: "system", content: "Nothing to drop."})
 			return m, nil
 		}
-		dropped := 0
-		if m.session.MessageCount() > 2 {
-			if msgs, removed := sessionfeature.RemoveLastExchanges(m.session.RawMessages(), n); removed > 0 {
-				m.session.LoadMessages(msgs)
-				dropped = removed
-			}
-		}
-		for i := 0; i < dropped && len(m.messages) >= 2; i++ {
-			m.messages = m.messages[:len(m.messages)-2]
+		raw := m.session.RawMessages()
+		msgs, dropped := sessionfeature.RemoveLastExchanges(raw, n)
+		if dropped > 0 {
+			m.session.LoadMessages(msgs)
+			m.trimDisplayForRewind(sessionfeature.DisplayCountForMessages(raw[len(msgs):]))
 		}
 		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Dropped %d exchange(s).", dropped)})
 		m.invalidateViewportCache()
@@ -637,12 +679,13 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 
 	case "/retry":
 		if last, ok := m.history.Last(); ok {
-			if m.session.MessageCount() > 2 {
-				if msgs, removed := sessionfeature.RemoveLastExchanges(m.session.RawMessages(), 1); removed > 0 {
+			if m.queueBehindStoppedTurn(last, last) {
+				return m, nil
+			}
+			if raw := m.session.RawMessages(); len(raw) > 2 {
+				if msgs, removed := sessionfeature.RemoveLastExchanges(raw, 1); removed > 0 {
 					m.session.LoadMessages(msgs)
-				}
-				if len(m.messages) >= 2 {
-					m.messages = m.messages[:len(m.messages)-2]
+					m.trimDisplayForRewind(sessionfeature.DisplayCountForMessages(raw[len(msgs):]))
 				}
 			}
 			m.messages = append(m.messages, displayMsg{role: "user", content: last})
@@ -663,8 +706,7 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 			LoopCancel: m.loopCancel, ParallelCancel: m.parallelCancel,
 			SleepCancel: m.sleepCancel, WatcherStop: m.watcherStop,
 		})
-		m.loopCancel = nil
-		m.parallelCancel = nil
+		m.forgetBackgroundRuns()
 		m.sleepCancel = nil
 		m.watcherStop = nil
 		m.invalidateViewportCache()
@@ -673,12 +715,7 @@ func (m *chatModel) handleSessionCommand(cmd string, parts []string, text string
 			m.messages = append(m.messages, displayMsg{role: "error", content: err.Error()})
 			return m, nil
 		}
-		sid := genID()
-		m.sessionID = sid
-		m.session.SetPersistID(sid)
-		if wal, err := session.NewWAL(sid); err == nil {
-			m.wal = wal
-		}
+		m.startSession()
 		m.termCtx.Reset()
 		m.ghostText.Clear()
 		m.messages = append(m.messages, displayMsg{role: "system", content: "New session started."})

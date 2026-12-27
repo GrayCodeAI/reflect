@@ -1,6 +1,8 @@
 package session
 
 import (
+	"strings"
+
 	store "github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/types"
 )
@@ -31,7 +33,7 @@ func Hydrate(saved *store.Session) Hydrated {
 		if message.Role == "user" && len(message.ToolResults) == 0 {
 			clear(calls) // Providers may reuse an ID on a subsequent user turn.
 		}
-		if (message.Role == "user" || message.Role == "assistant") && (len(message.ToolUse) == 0 && len(message.ToolResults) == 0 || message.Content != "") {
+		if shownAsText(message.Role, message.Content, len(message.ToolUse), len(message.ToolResults)) {
 			result.Display = append(result.Display, HydratedDisplayMessage{Role: message.Role, Content: message.Content})
 		}
 		for _, call := range message.ToolUse {
@@ -53,4 +55,10 @@ func Hydrate(saved *store.Session) Hydrated {
 		}
 	}
 	return result
+}
+
+// shownAsText reports whether a stored message has text of its own. Content is
+// also the output of a tool, and a blank if the model only called tools.
+func shownAsText(role, content string, calls, results int) bool {
+	return (role == "user" || role == "assistant") && results == 0 && (calls == 0 || strings.TrimSpace(content) != "")
 }

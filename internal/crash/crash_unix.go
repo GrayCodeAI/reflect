@@ -21,8 +21,7 @@ import (
 // dump can still be produced.
 //
 // SIGTERM is intentionally NOT handled here: it is the graceful-termination
-// signal that Bubble Tea handles for a clean quit (session save, container
-// stop). Registering a dump handler would write a spurious "crash-signal-
+// signal on which the commands end what they run and save the session. Registering a dump handler would write a spurious "crash-signal-
 // SIGTERM" report on every normal `kill <pid>`.
 func installSignalHandlers() {
 	installDumpHandler(syscall.SIGQUIT)

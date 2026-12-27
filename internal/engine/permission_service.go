@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -410,6 +411,46 @@ func (s *PermissionService) PolicySnapshot() safety.PolicySnapshot {
 	snapshot := s.perm.Snapshot()
 	snapshot.AllowedDirs = append([]string(nil), s.allowedDirs...)
 	return snapshot
+}
+
+// BackgroundPolicy captures the launching session's rules for workers that
+// cannot prompt the user. Each gets its own directory and approval state.
+// Keep the high-risk gate, but never carry over prompts or cached consent.
+func (s *PermissionService) BackgroundPolicy() func(child *PermissionService, dir string) {
+	policy := s.PolicySnapshot()
+	profile := s.AutonomyProfile()
+	classifier, dangerous, _, enabled := s.ClassifierAutoConfig()
+	s.mu.RLock()
+	chain := s.extChain
+	var gate *ApprovalGate
+	if g := s.approval; g != nil && g.Enabled {
+		gate = &ApprovalGate{
+			Enabled: true, MaxAutoApprove: g.MaxAutoApprove,
+			Categories: maps.Clone(g.Categories), FlaggedTools: maps.Clone(g.FlaggedTools),
+		}
+	}
+	s.mu.RUnlock()
+	return func(child *PermissionService, dir string) {
+		snapshot := policy
+		snapshot.AllowedDirs = []string{dir}
+		snapshot.Unattended = true
+		child.ApplyPolicySnapshot(snapshot)
+		child.mu.Lock()
+		child.perm.Profile = profile.Clone()
+		child.mu.Unlock()
+		child.SetExtChain(chain)
+		child.SetPermissionFn(nil)
+		child.SetAskUserFn(nil)
+		if enabled && classifier != nil {
+			child.ConfigureClassifierAuto(classifier, dangerous, true)
+		}
+		if gate != nil {
+			child.SetApproval(&ApprovalGate{
+				Enabled: true, MaxAutoApprove: gate.MaxAutoApprove,
+				Categories: maps.Clone(gate.Categories), FlaggedTools: maps.Clone(gate.FlaggedTools),
+			})
+		}
+	}
 }
 
 // CheckToolSnapshot evaluates a request against a previously captured policy.
@@ -1018,6 +1059,19 @@ func (s *PermissionService) SetPermissionFn(fn func(safety.PermissionRequest)) {
 	s.perm.PromptFn = fn
 }
 
+// SetPromptTimeout sets how long a permission request waits for its answer
+// before it counts as denied; see safety.PermissionEngine.PromptTimeout.
+func (s *PermissionService) SetPromptTimeout(d time.Duration) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.perm != nil {
+		s.perm.PromptTimeout = d
+	}
+}
+
 // PermissionFn returns the configured approval callback for sub-agent
 // construction and legacy integrations.
 func (s *PermissionService) PermissionFn() func(safety.PermissionRequest) {
@@ -1057,12 +1111,11 @@ func (s *PermissionService) SpecStageDecision(ctx context.Context, tc safety.Too
 	if s == nil {
 		return safety.Decision{}, false
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.perm == nil {
+	perm := s.engineCopy()
+	if perm == nil {
 		return safety.Decision{}, false
 	}
-	return s.perm.SpecStageDecision(ctx, tc, toolName)
+	return perm.SpecStageDecision(ctx, tc, toolName)
 }
 
 // SpecPhaseProgress returns the current and total implementation phases.

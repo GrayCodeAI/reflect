@@ -2,6 +2,7 @@ package acp
 
 import (
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 
@@ -10,22 +11,27 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 )
 
-// ACP v1 pin: a v2-preview client is rejected gracefully at initialize
-// (JSON-RPC error), never silently served v1 shapes.
-func TestConformance_InitializeRejectsNonV1(t *testing.T) {
+// ACP: an agent that doesn't support the version the client asks for MUST
+// answer with the latest one it supports; the client then decides whether to
+// go on.
+func TestConformance_InitializeNamesTheSupportedVersion(t *testing.T) {
 	for _, version := range []string{"2", "0", "99"} {
 		msgs := runServer(t, testFactory, []string{
 			`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":` + version + `}}`,
 		})
-		if len(msgs) != 1 {
-			t.Fatalf("version %s: expected 1 response, got %d", version, len(msgs))
+		if len(msgs) != 1 || msgs[0].Error != nil {
+			t.Fatalf("version %s: want one reply without an error, got %+v", version, msgs)
 		}
-		if msgs[0].Error == nil || msgs[0].Error.Code != errCodeInvalidParams {
-			t.Fatalf("version %s: expected invalid-params error, got %+v", version, msgs[0])
+		var reply struct {
+			ProtocolVersion int `json:"protocolVersion"`
 		}
-		if !strings.Contains(msgs[0].Error.Message, "ACP v1") {
-			t.Fatalf("version %s: error should name the pinned version: %q", version, msgs[0].Error.Message)
+		if err := json.Unmarshal(msgs[0].Result, &reply); err != nil || reply.ProtocolVersion != 1 {
+			t.Fatalf("version %s: reply names version %d, want 1", version, reply.ProtocolVersion)
 		}
+	}
+	msgs := runServer(t, testFactory, []string{`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1"}}`})
+	if len(msgs) != 1 || msgs[0].Error == nil || msgs[0].Error.Code != errCodeInvalidParams {
+		t.Fatalf("a version that is no number got %+v, want invalid params", msgs)
 	}
 }
 
@@ -127,7 +133,7 @@ func TestConformance_ParseErrorHasNullID(t *testing.T) {
 
 func TestConformance_ToolCallKindAndStatus(t *testing.T) {
 	kinds := map[string]string{
-		"Read": "read", "Grep": "read", "Write": "edit", "Edit": "edit",
+		"Read": "read", "Grep": "search", "Write": "edit", "Edit": "edit",
 		"Delete": "delete", "Bash": "execute", "WebFetch": "fetch",
 		"mcp__srv__deploy": "other", "SomethingNew": "other",
 	}
@@ -152,17 +158,28 @@ func TestConformance_ToolCallKindAndStatus(t *testing.T) {
 // callback is bool-only; *_always records a session-scoped exact remembered
 // rule in permissionFnFor), and ACP outcome -> bool, fail-closed on cancel/error.
 func TestConformance_PermissionMapping(t *testing.T) {
-	params := permissionRequestParams("sess_1", safety.PermissionRequest{
+	sess, err := testFactory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(testFactory)
+	srv.w = io.Discard
+	req := safety.PermissionRequest{
 		PermissionRequest: contracts.PermissionRequest{
 			ToolName: "Bash", ToolID: "call_9", Summary: "run tests", Identity: "Bash:go test ./...",
 		},
-	})
+		Args: map[string]any{"command": "go test ./..."},
+	}
+	params := permissionRequestParams("sess_1", req, srv.permissionCall("sess_1", &acpSession{sess: sess}, req))
 	if params["sessionId"] != "sess_1" {
 		t.Fatalf("sessionId = %v", params["sessionId"])
 	}
 	tc, _ := params["toolCall"].(map[string]any)
 	if tc["toolCallId"] != "call_9" || tc["title"] != "run tests" || tc["kind"] != "execute" || tc["status"] != "pending" {
 		t.Fatalf("toolCall = %+v", tc)
+	}
+	if input, _ := tc["rawInput"].(map[string]any); input["command"] != "go test ./..." {
+		t.Fatalf("the request doesn't show the command: %+v", tc)
 	}
 	opts, _ := params["options"].([]any)
 	if len(opts) != 4 {

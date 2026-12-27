@@ -21,7 +21,7 @@ const (
 type Task struct {
 	ID           string
 	Description  string
-	Branch       string // auto-generated branch name: reflect-parallel/{ID}
+	Branch       string // reflect-parallel/{ID}, with a suffix when already taken
 	WorktreePath string // filesystem path to the worktree
 	Status       Status
 	Error        error
@@ -37,6 +37,7 @@ type Pool struct {
 	mu         sync.Mutex
 	gitMu      sync.Mutex
 	nextID     int
+	running    bool
 }
 
 // NewPool creates a parallel execution pool rooted at the given git repo.
@@ -70,19 +71,34 @@ func (p *Pool) AddTask(description string) *Task {
 	return t
 }
 
-// Run executes all queued tasks in parallel, each in its own git worktree.
+// Run executes pending tasks in parallel, each in its own git worktree.
+// Later calls leave earlier results and recovery paths intact.
 // workFn receives the worktree path and task, and returns a result summary.
 // Tasks that fail do not prevent other tasks from completing; the returned
 // error aggregates every failed task so callers are not left with silent
 // failures.
 func (p *Pool) Run(ctx context.Context, workFn func(ctx context.Context, worktreePath string, task *Task) (string, error)) error {
 	p.mu.Lock()
-	tasks := make([]*Task, len(p.tasks))
-	copy(tasks, p.tasks)
+	if p.running {
+		p.mu.Unlock()
+		return errors.New("parallel pool is already running")
+	}
+	p.running = true
+	var tasks []*Task
+	for _, task := range p.tasks {
+		if task.Status == StatusPending {
+			tasks = append(tasks, task)
+		}
+	}
 	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		p.running = false
+		p.mu.Unlock()
+	}()
 
 	if len(tasks) == 0 {
-		return nil
+		return ctx.Err()
 	}
 
 	// Determine effective concurrency: min(len(tasks), maxWorkers).
@@ -118,24 +134,34 @@ func (p *Pool) Run(ctx context.Context, workFn func(ctx context.Context, worktre
 			// Create worktree. Git serializes updates to shared worktree metadata,
 			// so avoid racing branch/worktree creation across workers.
 			p.gitMu.Lock()
-			wtPath, err := createWorktree(p.repoDir, p.baseBranch, task.Branch)
-			p.gitMu.Unlock()
-			if err != nil {
-				p.mu.Lock()
-				task.Status = StatusFailed
-				task.Error = fmt.Errorf("create worktree: %w", err)
-				p.mu.Unlock()
-				return
+			branch := task.Branch
+			wtPath, err := createWorktreeContext(ctx, p.repoDir, p.baseBranch, branch)
+			// Another pool may still own this task's default branch. Retry
+			// only a confirmed collision, never a partially created checkout.
+			if err != nil && wtPath == "" && ctx.Err() == nil && branch == "reflect-parallel/"+task.ID && branchExists(ctx, p.repoDir, branch) {
+				branch += "-" + generateID()
+				wtPath, err = createWorktreeContext(ctx, p.repoDir, p.baseBranch, branch)
 			}
+			p.gitMu.Unlock()
 
 			p.mu.Lock()
+			task.Branch = branch
 			task.WorktreePath = wtPath
 			p.mu.Unlock()
 
-			// Execute the work function.
-			result, err := workFn(ctx, wtPath, task)
+			var result string
+			if err != nil {
+				err = fmt.Errorf("create worktree: %w", err)
+			} else if ctx.Err() == nil {
+				result, err = workFn(ctx, wtPath, task)
+			}
 
 			p.mu.Lock()
+			if err == nil {
+				err = ctx.Err()
+			} else if stopped := ctx.Err(); stopped != nil && !errors.Is(err, stopped) {
+				err = errors.Join(err, stopped)
+			}
 			if err != nil {
 				task.Status = StatusFailed
 				task.Error = err
@@ -149,22 +175,16 @@ func (p *Pool) Run(ctx context.Context, workFn func(ctx context.Context, worktre
 
 	wg.Wait()
 
-	// Aggregate failures instead of returning nil unconditionally, so a run
-	// where every task failed is distinguishable from a fully successful run.
-	var failed []*Task
+	var errs []error
 	for _, t := range tasks {
 		if t.Status == StatusFailed {
-			failed = append(failed, t)
-		}
-	}
-	if len(failed) > 0 {
-		errs := make([]error, 0, len(failed))
-		for _, t := range failed {
 			errs = append(errs, fmt.Errorf("task %q failed: %w", t.Description, t.Error))
 		}
+	}
+	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
-	return nil
+	return ctx.Err()
 }
 
 // Results returns all tasks (completed, failed, or pending).
@@ -177,25 +197,25 @@ func (p *Pool) Results() []*Task {
 	return out
 }
 
-// Cleanup removes all worktrees created by this pool. It is idempotent.
+// Cleanup removes clean worktrees, retaining paths when Git refuses removal.
+// It is idempotent and can be retried after saving outstanding work.
 func (p *Pool) Cleanup() error {
 	p.mu.Lock()
-	tasks := make([]*Task, len(p.tasks))
-	copy(tasks, p.tasks)
-	p.mu.Unlock()
+	defer p.mu.Unlock()
+	if p.running {
+		return errors.New("cannot remove worktrees while the parallel pool is running")
+	}
 
-	var firstErr error
-	for _, t := range tasks {
+	var errs []error
+	for _, t := range p.tasks {
 		if t.WorktreePath == "" {
 			continue
 		}
-		if err := removeWorktree(p.repoDir, t.WorktreePath); err != nil && firstErr == nil {
-			firstErr = err
+		if err := removeWorktree(p.repoDir, t.WorktreePath); err != nil {
+			errs = append(errs, err)
+			continue
 		}
-		// Clear the path so repeated Cleanup calls are safe.
-		p.mu.Lock()
 		t.WorktreePath = ""
-		p.mu.Unlock()
 	}
-	return firstErr
+	return errors.Join(errs...)
 }

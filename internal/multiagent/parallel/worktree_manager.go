@@ -115,16 +115,8 @@ func (wm *WorktreeManager) Remove(id string) error {
 		return fmt.Errorf("worktree %q not found", id)
 	}
 
-	// #nosec G204 -- binary is the fixed string "git"; wt.Path comes from the manager's own tracked Worktree state, not raw external input
-	cmd := exec.CommandContext(context.Background(), "git", "worktree", "remove", "--force", wt.Path)
-	cmd.Dir = wm.BaseDir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		outStr := strings.TrimSpace(string(out))
-		if !strings.Contains(outStr, "is not a working tree") &&
-			!strings.Contains(outStr, "No such file or directory") {
-			return fmt.Errorf("git worktree remove: %s: %w", outStr, err)
-		}
+	if err := removeCheckout(wm.BaseDir, wt.Path); err != nil {
+		return err
 	}
 
 	delete(wm.Worktrees, id)

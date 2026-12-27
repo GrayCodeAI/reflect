@@ -11,20 +11,7 @@ import (
 // switch in Update keeps only the one-line call.
 
 func (m chatModel) updateSessionSaveResult(msg sessionSaveResultMsg) (tea.Model, tea.Cmd) {
-	if msg.err != nil {
-		m.recordWALError(msg.err)
-		return m, nil
-	}
-	// Remove the WAL only when no append happened after the snapshot.
-	// Doing this in the background save closure could race with a new
-	// submission and lose messages that were not in the saved session.
-	if msg.id == m.sessionID && msg.seq == m.walSeq && m.wal != nil {
-		if err := m.wal.Remove(); err != nil {
-			m.recordWALError(err)
-		} else {
-			m.wal = nil
-		}
-	}
+	m.recordWALError(msg.err)
 	return m, nil
 }
 

@@ -5,16 +5,19 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/GrayCodeAI/reflect/internal/engine/safety"
-
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/engine/safety"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
+	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/textutil"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
+	"github.com/GrayCodeAI/reflect/internal/verifyloop"
 	"github.com/GrayCodeAI/reflect/internal/workspace"
 )
 
@@ -37,7 +40,7 @@ func (cfg Config) newWorkerSession(ctx context.Context, provider, model, prompt,
 		selection := reflectconfig.EffectiveSelection(ctx, reflectconfig.SelectionOptions{ProviderOverride: provider, ModelOverride: model})
 		sess = engine.NewReflectSession(ctx, selection, provider, model, prompt, tool.NewRegistry(allowed...))
 	}
-	sess.Tools().SetWorkingDir(workDir)
+	sess.SetWorkingDir(workDir)
 	sess.SetAllowedDirs([]string{workDir})
 	// P1-11/G17: draw the per-worker budget from the mission's UsageLimits
 	// settings (mapped into Config by the cmd layer). No-op when unset.
@@ -89,19 +92,41 @@ func workerUsageAttribution(cfg Config, subagentID, workDir string) engine.Usage
 // EngineWorker returns a WorkerFunc that runs an actual engine session
 // in an isolated git worktree for each feature.
 func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
-	return func(ctx context.Context, feature *Feature, missionDir string, cfg Config) (*Handoff, error) {
-		// Create worktree for isolation
+	return func(ctx context.Context, feature *Feature, missionDir string, cfg Config) (result *Handoff, failure error) {
+		// Different attempts must never consume the preceding repair's transcript.
+		tpath := TranscriptPath(missionDir, feature.Branch)
+		if saved := checkExistingTranscript(tpath); saved != nil {
+			return saved, nil
+		}
 		wtPath, err := createWorktree(ctx, cfg.RepoDir, cfg.BaseBranch, feature.Branch)
 		if err != nil {
 			return nil, fmt.Errorf("worktree: %w", err)
 		}
-		// Use a detached context for cleanup so that cancellation of the
-		// mission context (Ctrl-C, timeout) does not kill the cleanup
-		// command. Without this, git worktree remove is killed before it
-		// runs and the worktree leaks on disk permanently (C4 fix). The
-		// feature branch is deleted alongside so retries (H9) never collide
-		// with the previous attempt's branch.
-		defer removeWorktreeDetached(cfg.RepoDir, wtPath, feature.Branch)
+		// Remove only a clean checkout. Keep the branch for review, including
+		// on failure. A failed worker must not lose its partial edits.
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if result == nil {
+				result = &Handoff{CommitID: getLastCommit(cleanup, wtPath)}
+			}
+			result.RepoPath = wtPath
+			if failure != nil {
+				return
+			}
+			cmd := exec.CommandContext(cleanup, "git", "-C", cfg.RepoDir, "worktree", "remove", wtPath)
+			if err := procgroup.Run(cmd); err != nil {
+				failure = fmt.Errorf("checkout retained for review at %s: %w", wtPath, err)
+				return
+			}
+			result.RepoPath = ""
+		}()
+
+		if cfg.trackCheckout != nil {
+			if err := cfg.trackCheckout(feature.ID, feature.Branch, cfg.BaseBranch, wtPath); err != nil {
+				return nil, fmt.Errorf("save recovery location: %w", err)
+			}
+		}
 
 		// Worktree setup hook (.reflect/worktree.setup.sh, P1-6): run in the
 		// fresh worktree (copy env, install deps). Timeout-bounded inside;
@@ -113,7 +138,7 @@ func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
 			}
 			fmt.Fprintf(os.Stderr, "warning: worktree setup hook %s: %s (continuing)\n", setupRes.Outcome, detail)
 			if setupRes.Output != "" {
-				fmt.Fprintf(os.Stderr, "--- setup hook output ---\n%s\n--- end setup hook output ---\n", setupRes.Output)
+				fmt.Fprintf(os.Stderr, "--- setup hook output ---\n%s\n--- end setup hook output ---\n", verifyloop.Snippet(setupRes.Output, 1500))
 			}
 		}
 
@@ -125,14 +150,6 @@ func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
 			feature.ID, feature.Description, feature.ExpectedBehavior, wtPath,
 		)
 
-		// Transcript resume: check for an existing transcript for this feature.
-		tpath := TranscriptPath(missionDir, feature.ID)
-		existingHandoff := checkExistingTranscript(tpath)
-		if existingHandoff != nil {
-			// Already completed in a previous run — reuse the handoff.
-			return existingHandoff, nil
-		}
-
 		// Create engine session with tools
 		sess, err := cfg.newWorkerSession(ctx, provider, model, systemPrompt, wtPath, baseWorkerTools())
 		if err != nil {
@@ -143,35 +160,11 @@ func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
 		// canonical project key rather than the ephemeral worktree.
 		sess.SetUsageAttribution(workerUsageAttribution(cfg, "worker:"+feature.ID, wtPath))
 
-		// Configure for autonomous operation
-		level := safety.AutonomyLevel(cfg.AutonomyLevel)
-		if level < safety.AutonomyFull {
-			level = safety.AutonomyFull
-		}
-		sess.PermSvc().SetAutonomy(level)
-		// DSH 2.4: Pin child approval policy to never (deny interactive asks deterministically).
-		sess.PermSvc().SetAskUserFn(func(question string) (string, error) {
-			return "", fmt.Errorf("delegated worker cannot prompt user for interactive input")
-		})
+		defer sess.Close()
+		configureWorkerPermissions(ctx, sess, cfg)
 		if setErr := sess.SetMaxTurns(30); setErr != nil {
 			return nil, fmt.Errorf("set max turns: %w", setErr)
 		}
-
-		// Auto-approve everything in mission workers unless a human approval
-		// gate is configured: risky calls (network, destructive file ops)
-		// block until the operator responds. The gate's Await uses the worker
-		// ctx, so mission cancellation still unblocks it.
-		sess.SetPermissionFn(func(req safety.PermissionRequest) {
-			if cfg.ApprovalGate != nil && req.Response != nil {
-				if err := cfg.ApprovalGate.Check(ctx, req.ToolName, req.Summary); err != nil {
-					req.Response <- false
-					return
-				}
-			}
-			if req.Response != nil {
-				req.Response <- true
-			}
-		})
 
 		// Transcript resume: if an incomplete transcript exists, load its
 		// messages so the session continues from where it left off.
@@ -198,11 +191,17 @@ func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
 		// Collect output and persist assistant content as it streams.
 		var response strings.Builder
 		var streamErr error
+		var finished bool
 		for ev := range events {
 			switch ev.Type {
 			case "error":
 				streamErr = fmt.Errorf("worker model turn: %s", ev.Content)
+			case "tool_result":
+				if ev.ToolReason == engine.ToolReasonPermission || ev.ToolReason == engine.ToolReasonApproval {
+					streamErr = fmt.Errorf("%s blocked by policy", ev.ToolName)
+				}
 			case "done":
+				finished = true
 				if err := ev.Incomplete(); err != nil {
 					streamErr = fmt.Errorf("worker model turn: %w", err)
 				}
@@ -217,33 +216,49 @@ func EngineWorker(provider, model, systemPrompt string) WorkerFunc {
 			}
 		}
 
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if streamErr != nil {
 			return nil, streamErr
 		}
+		if !finished {
+			return nil, fmt.Errorf("worker stopped before a completion event")
+		}
 
-		// Check for commit
 		commitID := getLastCommit(ctx, wtPath)
-		filesChanged := getChangedFiles(ctx, wtPath, cfg.BaseBranch)
-		testsPassed := runTests(ctx, wtPath)
-
+		if commitID == "" {
+			return nil, fmt.Errorf("cannot resolve worker commit")
+		}
+		if err := checkWorkerCommit(ctx, wtPath, feature.Branch, commitID); err != nil {
+			return nil, err
+		}
+		base := cfg.BaseBranch
+		if cfg.ReviewBase != "" {
+			base = cfg.ReviewBase
+		}
+		filesChanged := getChangedFiles(ctx, wtPath, base)
+		testsPassed := !cfg.EnableVerifyPhase && runTests(ctx, wtPath)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		handoff := &Handoff{
-			CommitID:     commitID,
-			RepoPath:     wtPath,
-			Summary:      truncate(response.String(), 500),
-			FilesChanged: filesChanged,
-			TestsPassed:  testsPassed,
+			CommitID: commitID, Summary: verifyloop.Snippet(response.String(), 500),
+			FilesChanged: filesChanged, TestsPassed: testsPassed,
 		}
 
 		// Reflexion (arXiv 2303.11366): persist a structured failure record so
 		// a later retry or reviewer knows what went wrong and what to try next.
 		// Recording is best-effort and never fails the worker.
-		if !testsPassed {
+		if !cfg.EnableVerifyPhase && !testsPassed {
 			store := NewReflexionStore(missionDir)
 			_ = store.Record(Reflect(feature, handoff, attemptFromBranch(feature.Branch)))
 		}
 
 		// Mark the transcript complete with the handoff result.
-		_ = writer.MarkComplete(handoff)
+		if err := writer.MarkComplete(handoff); err != nil {
+			return nil, fmt.Errorf("save worker handoff: %w", err)
+		}
 		return handoff, nil
 	}
 }
@@ -311,22 +326,17 @@ func readOnlyWorkerTools() []tool.Tool {
 // the agent that writes the code is never the agent that signs off on it.
 func ReadOnlyValidationWorker(provider, model, systemPrompt string) WorkerFunc {
 	return func(ctx context.Context, feature *Feature, missionDir string, cfg Config) (*Handoff, error) {
-		wtPath, err := createWorktree(ctx, cfg.RepoDir, cfg.BaseBranch, feature.Branch)
+		wtPath, err := createWorktree(ctx, cfg.RepoDir, cfg.BaseBranch, "")
 		if err != nil {
 			return nil, fmt.Errorf("worktree: %w", err)
 		}
-		// Detached-context cleanup (M6): the old `defer removeWorktree(ctx,...)`
-		// used the caller's cancellable context, so a cancelled mission killed
-		// `git worktree remove` before it ran and the worktree leaked on disk
-		// permanently. Also delete the branch so a subsequent validation or
-		// retry cannot collide with it.
-		defer removeWorktreeDetached(cfg.RepoDir, wtPath, feature.Branch)
+		defer removeWorktreeDetached(cfg.RepoDir, wtPath, "")
 
 		validationPrompt := fmt.Sprintf(
 			"You are validating the implementation of feature: %s\n\nDescription: %s\n\n"+
 				"Expected behavior: %s\n\nWorking directory: %s\n\n"+
 				"You are READ-ONLY: you can read, search, and list files but cannot modify, "+
-				"write, or run shell commands. Inspect the code against the expected behavior "+
+				"write, or run shell commands. Use Read or Grep to inspect the code against the expected behavior "+
 				"and report, for each acceptance criterion, a concrete PASS or FAIL with the "+
 				"file:line evidence you based it on. Do not assume — cite what you actually read.",
 			feature.ID, feature.Description, feature.ExpectedBehavior, wtPath,
@@ -341,19 +351,11 @@ func ReadOnlyValidationWorker(provider, model, systemPrompt string) WorkerFunc {
 		// to the canonical project key rather than the ephemeral worktree.
 		sess.SetUsageAttribution(workerUsageAttribution(cfg, "validator:"+feature.ID, wtPath))
 
-		level := safety.AutonomyLevel(cfg.AutonomyLevel)
-		if level < safety.AutonomyFull {
-			level = safety.AutonomyFull
-		}
-		sess.PermSvc().SetAutonomy(level)
+		defer sess.Close()
+		configureWorkerPermissions(ctx, sess, cfg)
 		if setErr := sess.SetMaxTurns(30); setErr != nil {
 			return nil, fmt.Errorf("set max turns: %w", setErr)
 		}
-		sess.SetPermissionFn(func(req safety.PermissionRequest) {
-			if req.Response != nil {
-				req.Response <- true
-			}
-		})
 
 		sess.AddUser(validationPrompt)
 
@@ -364,93 +366,121 @@ func ReadOnlyValidationWorker(provider, model, systemPrompt string) WorkerFunc {
 
 		var response strings.Builder
 		var streamErr error
+		var finished, inspected bool
 		for ev := range events {
 			switch ev.Type {
 			case "content":
 				response.WriteString(ev.Content)
 			case "error":
 				streamErr = fmt.Errorf("validation model turn: %s", ev.Content)
+			case "tool_result":
+				if ev.ToolState == engine.ToolStateCompleted && (ev.ToolName == "Read" || ev.ToolName == "Grep") {
+					inspected = true
+				}
+				if ev.ToolReason == engine.ToolReasonPermission || ev.ToolReason == engine.ToolReasonApproval {
+					streamErr = fmt.Errorf("%s blocked by policy", ev.ToolName)
+				}
 			case "done":
+				finished = true
 				if err := ev.Incomplete(); err != nil {
 					streamErr = fmt.Errorf("validation model turn: %w", err)
 				}
 			}
 		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if streamErr != nil {
 			return nil, streamErr
 		}
+		if !finished {
+			return nil, fmt.Errorf("worker stopped before a completion event")
+		}
 
+		if !inspected {
+			return nil, fmt.Errorf("validator returned no file inspection evidence")
+		}
 		return &Handoff{
-			RepoPath: wtPath,
-			Summary:  truncate(response.String(), 500),
+			// Evaluate the whole report. A late FAIL must not be clipped.
+			Summary: response.String(),
 		}, nil
 	}
 }
 
+func configureWorkerPermissions(ctx context.Context, sess *engine.Session, cfg Config) {
+	sess.PermSvc().SetBoundedAutonomy(safety.AutonomyLevel(cfg.AutonomyLevel))
+	sess.PermSvc().SetAskUserFn(func(string) (string, error) {
+		return "", fmt.Errorf("mission workers cannot prompt for input")
+	})
+	// Background workers have no terminal. An interactive request needs
+	// an actual operator decision, never an implicit approval.
+	sess.SetPermissionFn(nil)
+	if gate := cfg.ApprovalGate; gate != nil && gate.OnRequest != nil {
+		sess.SetPermissionFn(func(req safety.PermissionRequest) {
+			if req.Response == nil {
+				return
+			}
+			_, risky := classifyMissionAction(req.ToolName, req.Summary)
+			allowed := risky && gate.Check(ctx, req.ToolName, req.Summary) == nil
+			select {
+			case req.Response <- allowed:
+			case <-ctx.Done():
+			}
+		})
+	}
+}
+
+func checkWorkerCommit(ctx context.Context, dir, branch, commit string) error {
+	ref, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--verify", "refs/heads/"+branch).Output()
+	if err != nil || strings.TrimSpace(string(ref)) != commit {
+		return fmt.Errorf("worker left its assigned branch")
+	}
+	dirty, err := exec.CommandContext(ctx, "git", "-C", dir, "status", "--porcelain", "--untracked-files=normal").Output()
+	if err != nil || len(dirty) != 0 {
+		return fmt.Errorf("worker checkout has uncommitted changes or unreadable status")
+	}
+	return nil
+}
+
+// Empty branch selects an isolated, detached validation checkout. Never
+// borrow an existing branch when Git rejects a create request.
 func createWorktree(ctx context.Context, repoDir, baseBranch, branch string) (string, error) {
-	dir, err := exec.CommandContext(ctx, "mktemp", "-d").Output()
+	parent := ""
+	if branch != "" {
+		parent = filepath.Join(storage.StateDir(), "mission-worktrees")
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			return "", err
+		}
+	}
+	dir, err := os.MkdirTemp(parent, "reflect-worker-")
 	if err != nil {
 		return "", err
 	}
-	wtPath := strings.TrimSpace(string(dir))
-
-	// #nosec G204 -- binary is the fixed string "git"; branch/wtPath/baseBranch come from internal mission state, not raw external input
-	cmd := exec.CommandContext(ctx, "git", "worktree", "add", "-b", branch, wtPath, baseBranch)
-	cmd.Dir = repoDir
-	if out, err := cmd.CombinedOutput(); err != nil {
-		// The branch already exists (retry with leaked branch, or a
-		// validation worker on the implementation worker's branch): fall
-		// back to checking out the existing branch instead of failing (H9).
-		if strings.Contains(string(out), "already exists") {
-			// #nosec G204 -- binary is the fixed string "git"; wtPath/branch come from internal mission state, not raw external input
-			fallback := exec.CommandContext(ctx, "git", "worktree", "add", wtPath, branch)
-			fallback.Dir = repoDir
-			if fout, ferr := fallback.CombinedOutput(); ferr == nil {
-				return wtPath, nil
-			} else if !strings.Contains(string(fout), "already") {
-				_ = os.RemoveAll(wtPath)
-				return "", fmt.Errorf("%s: %w", strings.TrimSpace(string(fout)), ferr)
-			}
-		}
-		// Clean up the temp directory created by mktemp so it doesn't
-		// leak on disk when git worktree add fails (C5 fix).
-		_ = os.RemoveAll(wtPath)
-		return "", fmt.Errorf("%s: %w", strings.TrimSpace(string(out)), err)
+	args := []string{"--no-replace-objects", "worktree", "add"}
+	if branch == "" {
+		args = append(args, "--detach")
+	} else {
+		args = append(args, "-b", branch)
 	}
-	return wtPath, nil
+	cmd := exec.CommandContext(ctx, "git", append(args, "--", dir, baseBranch)...)
+	cmd.Dir = repoDir
+	if out, err := procgroup.CombinedOutput(cmd); err != nil {
+		_ = os.Remove(dir) // An interrupted checkout may contain files.
+		return "", fmt.Errorf("git worktree add at %s: %s: %w", dir, strings.TrimSpace(string(out)), err)
+	}
+	return dir, nil
 }
 
-// removeWorktreeDetached removes a git worktree using a fresh, non-cancellable
-// context with a generous timeout. This ensures cleanup runs even when the
-// mission context was cancelled (C4 fix). The worktree's branch is deleted
-// afterwards (best-effort) so retries never collide with a leaked branch (H9).
-// The original removeWorktree used the caller's context, which meant a
-// cancelled mission would kill the cleanup command before it could run,
-// leaking the worktree directory permanently.
 func removeWorktreeDetached(repoDir, wtPath, branch string) {
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	removeWorktree(cleanupCtx, repoDir, wtPath)
-	if branch == "" {
+	cmd := exec.CommandContext(cleanupCtx, "git", "-C", repoDir, "worktree", "remove", wtPath)
+	if err := procgroup.Run(cmd); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: checkout kept at %s: %v\n", wtPath, err)
 		return
 	}
-	// #nosec G204 -- binary is the fixed string "git"; branch comes from internal mission state
-	del := exec.CommandContext(cleanupCtx, "git", "branch", "-D", branch)
-	del.Dir = repoDir
-	if out, err := del.CombinedOutput(); err != nil && !strings.Contains(string(out), "not found") {
-		fmt.Fprintf(os.Stderr, "warning: failed to delete mission branch %s: %v\n", branch, err)
-	}
-}
-
-func removeWorktree(ctx context.Context, repoDir, wtPath string) {
-	cmd := exec.CommandContext(ctx, "git", "worktree", "remove", "--force", wtPath) // #nosec G204 -- fixed git executable
-	cmd.Dir = repoDir
-	if err := cmd.Run(); err != nil {
-		// Best-effort: if git worktree remove fails (e.g. the worktree
-		// metadata is already gone), still try to remove the directory
-		// itself so we don't leak the temp dir from mktemp.
-		_ = os.RemoveAll(wtPath)
-		fmt.Fprintf(os.Stderr, "warning: failed to remove worktree %s: %v\n", wtPath, err)
+	if branch != "" {
+		_ = exec.CommandContext(cleanupCtx, "git", "-C", repoDir, "branch", "-d", branch).Run()
 	}
 }
 
@@ -482,7 +512,7 @@ func getChangedFiles(ctx context.Context, dir, baseBranch string) []string {
 func runTests(ctx context.Context, dir string) bool {
 	cmd := exec.CommandContext(ctx, "go", "test", "./...", "-timeout", "60s")
 	cmd.Dir = dir
-	return cmd.Run() == nil
+	return procgroup.Run(cmd) == nil
 }
 
 func truncate(s string, max int) string {

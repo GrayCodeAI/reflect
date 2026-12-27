@@ -63,6 +63,7 @@ type Trial struct {
 	CachedTokens     int     `json:"cached_tokens,omitempty"`
 	CacheWriteTokens int     `json:"cache_write_tokens,omitempty"`
 	CostUSD          float64 `json:"cost_usd"`
+	PriceKnown       bool    `json:"price_known"`
 	Duration         string  `json:"duration"` // agent time, excluding grading
 	GradeDuration    string  `json:"grade_duration,omitempty"`
 	TranscriptPath   string  `json:"transcript_path,omitempty"`

@@ -12,10 +12,10 @@ func RecoveryCandidates() []store.RecoveryCandidate {
 	return store.ScanForRecovery()
 }
 
-// Resume recovers a session from its durable record or WAL and returns the
-// recovery note for the UI.
+// Resume reads the record after the UI has acquired the session lock and
+// recovered any outstanding journal.
 func Resume(id string) (*store.Session, string, error) {
-	return store.ResumeSession(id)
+	return store.LoadRecovered(id)
 }
 
 // ForkAtMessage creates a legacy message-index fork. Conversation-graph forks

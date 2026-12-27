@@ -32,29 +32,30 @@ func (co *councilSubcommand) Handle(m *chatModel, args []string, text string) (t
 		Models:   engine.DefaultCouncilModels(),
 		Chairman: m.session.Model(),
 	}
-	m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("%s Council convened: %s (chairman: %s)", icons.Robot(), strings.Join(cfg.Models, ", "), cfg.Chairman)})
-	m.messages = append(m.messages, displayMsg{role: "system", content: "Stage 1: Querying all models..."})
+	sess := m.session
+	label := fmt.Sprintf("%s Council · %s · chaired by %s", icons.Robot(), strings.Join(cfg.Models, ", "), cfg.Chairman)
+	return m.startLocalOperation(label, func(ctx context.Context) ([]displayMsg, error) {
+		result, err := engine.RunCouncil(ctx, query, cfg, sess)
+		if err != nil {
+			return nil, fmt.Errorf("council: %w", err)
+		}
+		var messages []displayMsg
+		for _, r := range result.Responses {
+			preview := truncateWithEllipsis(r.Response, 203)
+			messages = append(messages, displayMsg{role: "system", content: fmt.Sprintf("  [%s] %s", r.Model, preview)})
+		}
 
-	result, err := engine.RunCouncil(context.Background(), query, cfg, m.session)
-	if err != nil {
-		m.messages = append(m.messages, displayMsg{role: "error", content: "Council failed: " + err.Error()})
-		return m, nil
-	}
+		messages = append(messages, displayMsg{role: "system", content: "Rankings"})
+		for _, r := range result.Rankings {
+			preview := truncateWithEllipsis(r.Ranking, 203)
+			messages = append(messages, displayMsg{role: "system", content: fmt.Sprintf("  [%s] %s", r.Model, preview)})
+		}
 
-	for _, r := range result.Responses {
-		preview := truncateWithEllipsis(r.Response, 203)
-		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("  [%s] %s", r.Model, preview)})
-	}
+		messages = append(messages, displayMsg{role: "system", content: "Synthesis"})
+		messages = append(messages, displayMsg{role: "assistant", content: result.Synthesis})
+		return messages, nil
+	})
 
-	m.messages = append(m.messages, displayMsg{role: "system", content: "Stage 2: Ranking responses..."})
-	for _, r := range result.Rankings {
-		preview := truncateWithEllipsis(r.Ranking, 203)
-		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("  [%s] %s", r.Model, preview)})
-	}
-
-	m.messages = append(m.messages, displayMsg{role: "system", content: "Stage 3: Chairman synthesizing..."})
-	m.messages = append(m.messages, displayMsg{role: "assistant", content: result.Synthesis})
-	return m, nil
 }
 
 func init() {

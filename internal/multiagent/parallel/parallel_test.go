@@ -2,6 +2,7 @@ package parallel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,6 +18,7 @@ import (
 // returns its path. The caller should defer os.RemoveAll on the returned path.
 func initTestRepo(t *testing.T) string {
 	t.Helper()
+	t.Setenv("TMPDIR", t.TempDir())
 
 	dir, err := os.MkdirTemp("", "reflect-parallel-test-*")
 	if err != nil {
@@ -382,6 +384,182 @@ func TestMergeWorktree(t *testing.T) {
 	merged := filepath.Join(repo, "new.txt")
 	if _, err := os.Stat(merged); err != nil {
 		t.Fatalf("new.txt not found after merge: %v", err)
+	}
+}
+
+func TestPoolRejectsCancelledWorkEvenWhenWorkerReportsSuccess(t *testing.T) {
+	for _, when := range []string{"before start", "during work"} {
+		t.Run(when, func(t *testing.T) {
+			repo := initTestRepo(t)
+			defer os.RemoveAll(repo)
+			pool := NewPool(repo, "HEAD", 1)
+			task := pool.AddTask("cancelled task")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if when == "before start" {
+				cancel()
+			}
+			var called bool
+			err := pool.Run(ctx, func(context.Context, string, *Task) (string, error) {
+				called = true
+				cancel()
+				return "false success", nil
+			})
+			if !errors.Is(err, context.Canceled) || !errors.Is(task.Error, context.Canceled) || task.Status != StatusFailed || task.Result != "" {
+				t.Fatalf("task=%+v, err=%v", task, err)
+			}
+			if called != (when == "during work") || called != (task.WorktreePath != "") {
+				t.Fatalf("called=%v, path=%q", called, task.WorktreePath)
+			}
+			if err := pool.Cleanup(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestPoolCancellationDuringCheckoutKeepsPartialWork(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("requires shell hooks")
+	}
+	repo := initTestRepo(t)
+	defer os.RemoveAll(repo)
+	hooks := t.TempDir()
+	runGitIn(t, repo, "config", "core.hooksPath", hooks)
+	ready := filepath.Join(hooks, "ready")
+	t.Setenv("CHECKOUT_READY", ready)
+	hook := "#!/bin/sh\nset -e\necho draft > draft.txt\ntouch \"$CHECKOUT_READY\"\nexec sleep 30\n"
+	if err := os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte(hook), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pool := NewPool(repo, "HEAD", 1)
+	pool.AddTask("checkout")
+	pool.AddTask("queued")
+	var calls atomic.Int32
+	done := make(chan error, 1)
+	go func() {
+		done <- pool.Run(ctx, func(context.Context, string, *Task) (string, error) {
+			calls.Add(1)
+			return "unexpected", nil
+		})
+	}()
+	deadline := time.After(15 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("checkout hook never started")
+		case err := <-done:
+			t.Fatalf("checkout ended early: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) || calls.Load() != 0 {
+			t.Fatalf("err=%v calls=%d", err, calls.Load())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelling the run did not stop the checkout hook")
+	}
+	var task *Task
+	for _, result := range pool.Results() {
+		if result.Status != StatusFailed || !errors.Is(result.Error, context.Canceled) {
+			t.Fatalf("cancelled task: %+v", result)
+		}
+		if result.WorktreePath != "" {
+			if task != nil {
+				t.Fatalf("queued task also created a checkout: %q and %q", task.WorktreePath, result.WorktreePath)
+			}
+			task = result
+		}
+	}
+	if task == nil {
+		t.Fatal("lost the in-progress checkout")
+	}
+	path := task.WorktreePath
+	if err := pool.Cleanup(); err == nil || task.WorktreePath != path || !strings.Contains(err.Error(), path) {
+		t.Fatalf("missing recovery information: task=%+v err=%v", task, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(task.WorktreePath, "draft.txt")); err != nil || string(got) != "draft\n" {
+		t.Fatalf("partial work lost: %q, %v", got, err)
+	}
+}
+
+func TestPoolRejectsCleanupAndReentryWhileWorking(t *testing.T) {
+	repo := initTestRepo(t)
+	defer os.RemoveAll(repo)
+	pool := NewPool(repo, "HEAD", 1)
+	pool.AddTask("running")
+	err := pool.Run(t.Context(), func(ctx context.Context, path string, task *Task) (string, error) {
+		if err := pool.Cleanup(); err == nil || task.WorktreePath != path {
+			return "", errors.New("cleanup accepted a running checkout")
+		}
+		if err := pool.Run(ctx, nil); err == nil {
+			return "", errors.New("concurrent run accepted")
+		}
+		_, err := os.Stat(filepath.Join(path, "README.md"))
+		return "done", err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.Cleanup(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPoolsPreserveEarlierTasksAndBranches(t *testing.T) {
+	repo := initTestRepo(t)
+	defer os.RemoveAll(repo)
+	first := NewPool(repo, "HEAD", 1)
+	original := first.AddTask("first")
+	verifyBranch := func(ctx context.Context, path string, task *Task) (string, error) {
+		out, err := exec.CommandContext(ctx, "git", "-C", path, "branch", "--show-current").Output()
+		if err != nil || strings.TrimSpace(string(out)) != task.Branch {
+			return "", fmt.Errorf("checkout branch %q, expected %q: %v", out, task.Branch, err)
+		}
+		return task.Description, nil
+	}
+	if err := first.Run(t.Context(), verifyBranch); err != nil {
+		t.Fatal(err)
+	}
+	path := original.WorktreePath
+	draft := filepath.Join(path, "draft")
+	if err := os.WriteFile(draft, []byte("keep me"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	second := NewPool(repo, "HEAD", 1)
+	next := second.AddTask("next")
+	if err := second.Run(t.Context(), verifyBranch); err != nil {
+		t.Fatal(err)
+	}
+	if next.ID != original.ID || next.Branch == original.Branch || next.WorktreePath == path {
+		t.Fatalf("colliding checkouts: %+v vs %+v", original, next)
+	}
+	if err := second.Cleanup(); err != nil {
+		t.Fatal(err)
+	}
+	first.AddTask("later")
+	if err := first.Run(t.Context(), verifyBranch); err != nil || original.WorktreePath != path {
+		t.Fatalf("lost an earlier result: %+v, %v", original, err)
+	}
+	if err := first.Cleanup(); err == nil || original.WorktreePath != path {
+		t.Fatalf("dirty checkout was not retained: %+v, %v", original, err)
+	}
+	if got, err := os.ReadFile(draft); err != nil || string(got) != "keep me" {
+		t.Fatalf("draft=%q, err=%v", got, err)
+	}
+	if err := os.Remove(draft); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Cleanup(); err != nil || original.WorktreePath != "" {
+		t.Fatalf("cleanup retry failed: %+v, %v", original, err)
 	}
 }
 

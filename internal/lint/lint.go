@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 )
 
 // defaultTimeout bounds how long a single linter invocation may run.
@@ -136,6 +138,6 @@ func toolAvailable(name string) bool {
 
 // runCmd executes cmd, returning trimmed combined output and the exit error.
 func runCmd(cmd *exec.Cmd) (string, error) {
-	out, err := cmd.CombinedOutput()
+	out, err := procgroup.CombinedOutput(cmd)
 	return strings.TrimSpace(string(out)), err
 }

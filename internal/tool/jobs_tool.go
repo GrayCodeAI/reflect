@@ -13,6 +13,7 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/env"
 	"github.com/GrayCodeAI/reflect/internal/jobs"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 )
 
 // jobsRegistry is the process-wide background-job registry backing the
@@ -134,6 +135,9 @@ func (JobsTool) Execute(ctx context.Context, input json.RawMessage) (string, err
 		if err := validateShellCommand(ctx, p.Command); err != nil {
 			return "", err
 		}
+		if err := requireHostShell(ctx); err != nil {
+			return "", err
+		}
 		label := p.Label
 		if label == "" {
 			label = p.Command
@@ -198,7 +202,6 @@ func bashJobRun(ctx context.Context, command string, outputLimit int) func() job
 		lw := &limitedWriter{maxBytes: outputLimit}
 		cmd := exec.CommandContext(context.Background(), "bash", "-c", command) // #nosec G204 -- model-issued command, same surface as Bash
 		cmd.Env = env.SubprocessEnv()
-		setCmdProcessGroup(cmd)
 		if tc := GetToolContext(ctx); tc != nil && tc.WorkingDir != "" {
 			cmd.Dir = tc.WorkingDir
 		}
@@ -209,13 +212,13 @@ func bashJobRun(ctx context.Context, command string, outputLimit int) func() job
 		var once sync.Once
 		settle := func(o jobs.Outcome) { once.Do(func() { done <- o }) }
 
-		if err := cmd.Start(); err != nil {
+		if err := procgroup.Start(cmd); err != nil {
 			// Start failure: settle failed immediately.
 			settle(jobs.Outcome{Status: jobs.StatusFailed, Detail: fmt.Sprintf("start: %v", err)})
 			return jobs.Hooks{
 				Cancel:     func(string) {},
 				Done:       done,
-				ReadOutput: func() string { return lw.buf.String() },
+				ReadOutput: lw.String,
 			}
 		}
 
@@ -234,11 +237,11 @@ func bashJobRun(ctx context.Context, command string, outputLimit int) func() job
 		return jobs.Hooks{
 			Cancel: func(reason string) {
 				if cmd.Process != nil {
-					_ = killProcessGroup(cmd.Process)
+					_ = procgroup.Kill(cmd.Process)
 				}
 			},
 			Done:       done,
-			ReadOutput: func() string { return lw.buf.String() },
+			ReadOutput: lw.String,
 		}
 	}
 }

@@ -8,7 +8,7 @@ import (
 
 // Instruction inventory for /context-style inspection. The inventory is
 // built from exactly the loader calls the startup prompt makes
-// (BuildDeferredContextWithDirs), so what the inspector claims is
+// (BuildInstructionContext), so what the inspector claims is
 // loaded is what was actually injected — and paths-scoped files are
 // reported as deferred/on-demand instead of startup-loaded.
 
@@ -41,7 +41,7 @@ type InstructionInventory struct {
 	// PrimaryScoped reports whether PrimaryPath carries `paths:` and
 	// is therefore deferred instead of startup-loaded.
 	PrimaryScoped bool
-	// GlobalRules is the same result BuildDeferredContextWithDirs
+	// GlobalRules is the same result BuildInstructionContext
 	// appends at startup: unscoped .reflect/rules/*.md files, with
 	// Text re-rendered from the files surviving the unified 32 KiB
 	// budget (dropped files are excluded from Text but remain in

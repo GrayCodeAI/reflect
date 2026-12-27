@@ -79,21 +79,13 @@ func init() {
 	subcommandRegistry.Register(&commitSubcommand{})
 }
 
-// shipTrackerForModel returns the session hunk tracker, re-scoping it to
-// the chat session ID when the chat session changed (/new, /resume).
+// The tracker has its own private directory ID. The chat ID belongs
+// in the commit trailer, never in a filesystem path or a lookup key.
 func shipTrackerForModel(m *chatModel) *hunkreview.Tracker {
 	if m == nil || m.session == nil {
 		return nil
 	}
-	tr := m.session.HunkTracker()
-	if tr == nil {
-		return nil
-	}
-	if m.sessionID != "" && tr.SessionID() != m.sessionID {
-		tr = hunkreview.NewTracker(tr.Root(), m.sessionID)
-		m.session.SetHunkTracker(tr)
-	}
-	return tr
+	return m.session.HunkTracker()
 }
 
 func shipSessionID(m *chatModel, tr *hunkreview.Tracker) string {

@@ -8,8 +8,11 @@ package testrunner
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -49,6 +52,7 @@ type Check struct {
 // Summary is the structured test result parsed from runner output.
 type Summary struct {
 	Framework Framework `json:"framework"`
+	Unit      string    `json:"unit,omitempty"`
 	Total     int       `json:"total,omitempty"`
 	Passed    int       `json:"passed,omitempty"`
 	Failed    int       `json:"failed,omitempty"`
@@ -86,9 +90,13 @@ var (
 	bunSkipPattern     = regexp.MustCompile(`^\(skip\)\s+(.+?)(?:\s+\[.*)?$`)
 	nodePassPattern    = regexp.MustCompile(`^ok\s+\d+(?:\s+-\s+(.+))?$`)
 	nodeFailPattern    = regexp.MustCompile(`^not ok\s+\d+(?:\s+-\s+(.+))?$`)
+	tapCountPattern    = regexp.MustCompile(`^# (pass|fail|skipped)\s+(\d+)$`)
+	tapSkipPattern     = regexp.MustCompile(`(?i)\s+#\s*SKIP\b`)
 	pytestFailureLine  = regexp.MustCompile(`^FAILED\s+(\S+)(?:\s+-\s*(.*))?$`)
 	cargoTestLine      = regexp.MustCompile(`^test\s+(.+)\s+\.\.\.\s+(ok|FAILED|ignored)$`)
-	summaryCountPrefix = regexp.MustCompile(`(?i)(\d+)\s+(pass|passes|passed|fail|fails|failed|skip|skips|skipped|ignored)\b`)
+	summaryLine        = regexp.MustCompile(`(?i)^(?:=+\s*|tests?\s*:?\s*|test result: (?:ok|FAILED)\.\s*)?\d+\s+(?:passes|passed|pass|fails|failed|fail|skips|skipped|skip|ignored|errors?)\b`)
+	summaryCountPrefix = regexp.MustCompile(`(?i)(\d+)\s+(pass|passes|passed|fail|fails|failed|skip|skips|skipped|ignored|errors?)\b`)
+	noTestsPattern     = regexp.MustCompile(`(?im)^\s*(?:=+\s*)?(?:no tests? (?:found|ran|collected)\b|collected 0 items?\b|(?:ran )?0 tests?\b|1\.\.0\s*$|# tests 0\s*$|(?:tests?\s*:?\s*)?0 (?:pass|passed|total)\b|test result: ok\. 0 passed; 0 failed)`)
 )
 
 // Detect discovers common test and verification commands in root.
@@ -120,12 +128,24 @@ func Detect(root string) ([]Check, error) {
 			Framework: FrameworkGo,
 		})
 	}
-	checks = append(checks, detectPackageChecks(resolvedRoot)...)
-	if detectsPytest(resolvedRoot) {
+	pkgChecks, err := detectPackageChecks(resolvedRoot)
+	if err != nil {
+		return nil, err
+	}
+	checks = append(checks, pkgChecks...)
+	pytest, err := detectsPytest(resolvedRoot)
+	if err != nil {
+		return nil, err
+	}
+	if pytest {
+		python := "python"
+		if _, err := exec.LookPath(python); errors.Is(err, exec.ErrNotFound) {
+			python = "python3"
+		}
 		checks = append(checks, Check{
 			ID:        "python.pytest",
 			Name:      "Python pytest",
-			Command:   []string{"python", "-m", "pytest"},
+			Command:   []string{python, "-m", "pytest"},
 			Kind:      KindTest,
 			Framework: FrameworkPytest,
 		})
@@ -166,10 +186,47 @@ func ParseSummary(check Check, stdout string, stderr string) *Summary {
 	}
 }
 
-func detectPackageChecks(root string) []Check {
-	pkg, ok := readPackageJSON(filepath.Join(root, "package.json"))
-	if !ok {
-		return nil
+// NoTests reports affirmative runner evidence of an empty test suite.
+// Silent or unfamiliar runners are left to their exit-code contract.
+func NoTests(check Check, output string, summary *Summary) bool {
+	if check.Kind != KindTest {
+		return false
+	}
+	if summary != nil && summary.Total > 0 {
+		return summary.Total == summary.Skipped
+	}
+	if check.Framework == FrameworkGo || (check.Framework == "" && inferFramework(check.Command) == FrameworkGo) {
+		return strings.Contains(output, "[no test files]") || strings.Contains(output, "[no tests to run]") || strings.Contains(output, "matched no packages")
+	}
+	return noTestsPattern.MatchString(output)
+}
+
+// TestFailure catches wrappers that swallow the runner's exit status. Preserve
+// the process exit code separately so the reported evidence stays accurate.
+func TestFailure(check Check, output string, summary *Summary) string {
+	if check.Kind != KindTest {
+		return ""
+	}
+	if summary != nil && summary.Failed > 0 {
+		return fmt.Sprintf("runner reported failures (%d)", summary.Failed)
+	}
+	if NoTests(check, output, summary) {
+		return "runner reported no tests executed"
+	}
+	return ""
+}
+
+func detectPackageChecks(root string) ([]Check, error) {
+	data, err := readManifest(filepath.Join(root, "package.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read package.json: %w", err)
+	}
+	var pkg packageJSON
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		return nil, fmt.Errorf("parse package.json: %w", err)
 	}
 	manager := detectPackageManager(root, pkg.PackageManager)
 	checks := []Check{}
@@ -194,50 +251,49 @@ func detectPackageChecks(root string) []Check {
 			Framework: manager.Framework,
 		})
 	}
-	return checks
-}
-
-func readPackageJSON(path string) (packageJSON, bool) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return packageJSON{}, false
-	}
-	var pkg packageJSON
-	if err := json.Unmarshal(data, &pkg); err != nil {
-		return packageJSON{}, false
-	}
-	return pkg, true
+	return checks, nil
 }
 
 func detectPackageManager(root string, declared string) packageManager {
 	declaredName := strings.ToLower(strings.TrimSpace(strings.Split(declared, "@")[0]))
-	switch {
-	case fileExists(filepath.Join(root, "bun.lock")) || fileExists(filepath.Join(root, "bun.lockb")) || declaredName == "bun":
+	// The project can pin a manager while old lockfiles still exist.
+	switch declaredName {
+	case "bun":
 		return packageManager{Name: "bun", IDPrefix: "bun", Framework: FrameworkBun}
-	case fileExists(filepath.Join(root, "pnpm-lock.yaml")) || declaredName == "pnpm":
+	case "npm", "yarn", "pnpm":
+		return packageManager{Name: declaredName, IDPrefix: declaredName, Framework: FrameworkNode}
+	}
+	switch {
+	case fileExists(filepath.Join(root, "bun.lock")) || fileExists(filepath.Join(root, "bun.lockb")):
+		return packageManager{Name: "bun", IDPrefix: "bun", Framework: FrameworkBun}
+	case fileExists(filepath.Join(root, "pnpm-lock.yaml")):
 		return packageManager{Name: "pnpm", IDPrefix: "pnpm", Framework: FrameworkNode}
-	case fileExists(filepath.Join(root, "yarn.lock")) || declaredName == "yarn":
+	case fileExists(filepath.Join(root, "yarn.lock")):
 		return packageManager{Name: "yarn", IDPrefix: "yarn", Framework: FrameworkNode}
-	case fileExists(filepath.Join(root, "package-lock.json")) || declaredName == "npm":
-		return packageManager{Name: "npm", IDPrefix: "npm", Framework: FrameworkNode}
 	default:
 		return packageManager{Name: "npm", IDPrefix: "npm", Framework: FrameworkNode}
 	}
 }
 
-func detectsPytest(root string) bool {
+func detectsPytest(root string) (bool, error) {
 	for _, name := range []string{"pytest.ini", "tox.ini"} {
 		if fileExists(filepath.Join(root, name)) {
-			return true
+			return true, nil
 		}
 	}
-	if fileContains(filepath.Join(root, "pyproject.toml"), "pytest") {
-		return true
+	for _, name := range []string{"pyproject.toml", "setup.cfg"} {
+		data, err := readManifest(filepath.Join(root, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("read %s: %w", name, err)
+		}
+		if strings.Contains(strings.ToLower(string(data)), "pytest") {
+			return true, nil
+		}
 	}
-	if fileContains(filepath.Join(root, "setup.cfg"), "pytest") {
-		return true
-	}
-	return false
+	return false, nil
 }
 
 func parseGoSummary(output string) *Summary {
@@ -269,11 +325,14 @@ func parseGoSummary(output string) *Summary {
 				}
 			}
 			failureByName[name] = appendFailure(&summary.Failures, failure)
-		case goPackageOK.MatchString(line):
+		case goPackageOK.MatchString(line) && !strings.Contains(line, "[no tests to run]"):
 			packagePasses++
 		}
 	}
-	if !sawVerbosePerTestOutput {
+	if !sawVerbosePerTestOutput && summary.Failed == 0 {
+		if packagePasses > 0 {
+			summary.Unit = "packages"
+		}
 		summary.Passed += packagePasses
 	}
 	for index, line := range lines {
@@ -318,8 +377,17 @@ func parseNodeSummary(output string) *Summary {
 	summary := &Summary{Framework: FrameworkNode}
 	for _, line := range splitLines(output) {
 		switch {
+		case tapCountPattern.MatchString(line):
+			// A TAP summary may appear on its own or repeat earlier
+			// individual records. Do not count the same tests twice.
+			match := tapCountPattern.FindStringSubmatch(line)
+			mergeSummaryCounts(summary, match[2]+" "+match[1])
 		case nodePassPattern.MatchString(line):
-			summary.Passed++
+			if tapSkipPattern.MatchString(line) {
+				summary.Skipped++
+			} else {
+				summary.Passed++
+			}
 		case nodeFailPattern.MatchString(line):
 			summary.Failed++
 			match := nodeFailPattern.FindStringSubmatch(line)
@@ -374,6 +442,10 @@ func parseCargoSummary(output string) *Summary {
 }
 
 func mergeSummaryCounts(summary *Summary, line string) {
+	// A test name or log line may itself mention a failed attempt.
+	if !summaryLine.MatchString(line) {
+		return
+	}
 	for _, match := range summaryCountPrefix.FindAllStringSubmatch(line, -1) {
 		count, err := strconv.Atoi(safeSubmatch(match, 1))
 		if err != nil {
@@ -382,7 +454,7 @@ func mergeSummaryCounts(summary *Summary, line string) {
 		switch strings.ToLower(safeSubmatch(match, 2)) {
 		case "pass", "passes", "passed":
 			summary.Passed = maxInt(summary.Passed, count)
-		case "fail", "fails", "failed":
+		case "fail", "fails", "failed", "error", "errors":
 			summary.Failed = maxInt(summary.Failed, count)
 		case "skip", "skips", "skipped", "ignored":
 			summary.Skipped = maxInt(summary.Skipped, count)
@@ -457,9 +529,30 @@ func fileExists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-func fileContains(path string, needle string) bool {
-	data, err := os.ReadFile(path)
-	return err == nil && strings.Contains(strings.ToLower(string(data)), strings.ToLower(needle))
+// Discovery happens before a runner's timeout. Never wait for a writer on
+// a pipe or read an unbounded device or oversized manifest into memory.
+func readManifest(path string) ([]byte, error) {
+	const limit = 4 << 20
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("expected a regular file")
+	}
+	if info.Size() > limit {
+		return nil, errors.New("manifest exceeds 4 MiB")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if len(data) > limit {
+		return nil, errors.New("manifest exceeds 4 MiB")
+	}
+	return data, err
 }
 
 func resolveRoot(root string) (string, error) {

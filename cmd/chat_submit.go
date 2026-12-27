@@ -3,7 +3,6 @@ package cmd
 import (
 	"fmt"
 	"math/rand"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -15,7 +14,6 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/engine/streaming"
 	"github.com/GrayCodeAI/reflect/internal/features/shellmode"
-	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
@@ -87,21 +85,9 @@ func (m chatModel) submitUserMessage() (chatModel, tea.Cmd) {
 			return m, cmd
 		}
 	}
-	if strings.HasPrefix(text, "!") {
-		m.termCtx.MarkCommand(text[1:])
-		result, cmd := m.handleShellEscape(text[1:])
-		if cm, ok := result.(chatModel); ok {
-			return cm, cmd
-		}
-		return m, cmd
-	}
-	classification := m.modeManager.ClassifyWithMode(text)
-	if classification == shellmode.ClassShell && !strings.HasPrefix(text, "!") {
-		m.termCtx.MarkCommand(text)
-		result, cmd := m.handleShellEscape(text)
-		if cm, ok := result.(chatModel); ok {
-			return cm, cmd
-		}
+	explicit := strings.HasPrefix(text, "!")
+	if explicit || m.modeManager.ClassifyWithMode(text) == shellmode.ClassShell {
+		_, cmd := m.handleShellEscape(strings.TrimPrefix(text, "!"), !explicit && m.modeManager.Current() == shellmode.ModeAuto)
 		return m, cmd
 	}
 	if setup := activeModelSetup(); setup.NeedsSetup {
@@ -121,20 +107,23 @@ func (m chatModel) submitUserMessage() (chatModel, tea.Cmd) {
 		return m, nil
 	}
 	text = m.handleMentions(text)
+	if m.queueBehindStoppedTurn(text, text) {
+		return m, nil
+	}
 	userDisplay := text
 	text = m.termCtx.BuildContext(text)
-	scale := engine.ClassifyScale(text)
-	behavior := engine.GetBehavior(scale)
-	_ = behavior
-	if lessons := m.selfImprover.ForPrompt(5); lessons != "" {
-		m.session.AppendSystemContext(lessons)
-	}
-	if soul := m.codingSoul.ForPrompt(); soul != "" {
-		m.session.AppendSystemContext(soul)
-	}
-	cwd, _ := os.Getwd()
-	if hints := m.hintsLoader.LoadHints(cwd); hints != "" {
-		m.session.AppendSystemContext(hints)
+	// Keep stable personal context out of the per-message transcript.
+	// The shared instruction loader already supplies AGENTS.md.
+	if plan := mountedHarness.Load(); plan == nil || !fixedSystemPrompt(*plan) {
+		if lessons := m.selfImprover.ForPrompt(5); lessons != "" {
+			m.session.ReplaceSystemContextSection("## Lessons Learned (avoid repeating these mistakes)\n", lessons)
+		}
+		if soul := m.codingSoul.ForPrompt(); soul != "" && !strings.Contains(m.session.Persistence().System(), soul) {
+			m.session.AppendSystemContext(soul)
+		}
+		if hints := m.hintsLoader.LoadAdditionalHints(m.session.WorkingDir()); hints != "" {
+			m.session.AppendSystemContext(hints)
+		}
 	}
 	m.messages = append(m.messages, displayMsg{role: "user", content: userDisplay})
 
@@ -159,11 +148,7 @@ func (m chatModel) submitUserMessage() (chatModel, tea.Cmd) {
 	} else {
 		m.session.AddUser(text)
 	}
-	m.ensureWAL()
-	if m.wal != nil {
-		m.walSeq++
-		m.recordWALError(m.wal.Append(session.Message{Role: "user", Content: text}))
-	}
+	m.checkWAL()
 	m.turn.Reset()
 	m.waiting = true
 	m.autoScroll = true

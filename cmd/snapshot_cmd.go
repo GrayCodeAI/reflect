@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -15,127 +16,124 @@ var snapshotJSON bool
 
 func (m chatModel) handleSnapshot(text string) (tea.Model, tea.Cmd) {
 	parts := strings.Fields(text)
-	if len(parts) < 2 {
-		return m.showSnapshotList()
+	op, arg := "list", ""
+	if len(parts) > 1 {
+		op = parts[1]
 	}
+	if len(parts) > 2 {
+		arg = strings.Join(parts[2:], " ")
+	}
+	dir := m.session.WorkingDir()
+	if dir == "" {
+		dir, _ = os.Getwd()
+	}
+	if plan := mountedHarness.Load(); plan != nil && plan.Choice("tools") == "tools.ssh" {
+		m.messages = append(m.messages, displayMsg{role: "error", content: "File snapshots are available in local workspaces only."})
+		return m, nil
+	}
+	return m.startLocalOperation("Snapshot · "+op, func(ctx context.Context) ([]displayMsg, error) {
+		result, err := fileSnapshot(ctx, dir, op, arg)
+		return []displayMsg{{role: "system", content: result}}, err
+	})
+}
 
-	sub := parts[1]
-	switch sub {
+func fileSnapshot(ctx context.Context, dir, op, arg string) (string, error) {
+	t := snapshot.New(dir)
+	if err := t.InitCtx(ctx); err != nil {
+		return "", err
+	}
+	switch op {
+	case "create", "save":
+		if arg == "" {
+			arg = "manual checkpoint"
+		}
+		hash, err := t.TrackCtx(ctx, arg)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("File checkpoint %s · /snapshot diff %s · /snapshot restore %s\nIgnored files and external effects are outside this checkpoint.", hash, hash, hash), nil
 	case "list", "ls":
-		return m.showSnapshotList()
+		history, err := t.HistoryCtx(ctx, 15)
+		if err != nil {
+			return "", err
+		}
+		if len(history) == 0 {
+			return "No file snapshots yet. Use /checkpoint before your next task.", nil
+		}
+		var b strings.Builder
+		b.WriteString("Recent file snapshots\n")
+		for _, entry := range history {
+			fmt.Fprintf(&b, "  %s  %s  %s\n", entry.Hash, entry.Timestamp.Format("2006-01-02 15:04"), entry.Message)
+		}
+		b.WriteString("/snapshot diff <hash> · /snapshot restore <hash>")
+		return b.String(), nil
 	case "restore":
-		if len(parts) < 3 {
-			m.messages = append(m.messages, displayMsg{role: "error", content: "Usage: /snapshot restore <hash>"})
-			return m, nil
+		backup, err := t.RestoreCtx(ctx, arg)
+		if err != nil {
+			return "", err
 		}
-		return m.restoreSnapshot(parts[2])
+		return fmt.Sprintf("Restored %s. To undo this restore, run /snapshot restore %s.", arg, backup), nil
 	case "diff":
-		if len(parts) < 3 {
-			m.messages = append(m.messages, displayMsg{role: "error", content: "Usage: /snapshot diff <hash>"})
-			return m, nil
+		changes, err := t.ChangesCtx(ctx, arg)
+		if err != nil {
+			return "", err
 		}
-		return m.diffSnapshot(parts[2])
+		if len(changes) == 0 {
+			return "No changes since " + arg + ".", nil
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "Changes since %s\n", arg)
+		for _, d := range changes {
+			fmt.Fprintf(&b, "  %s  +%d -%d  %s\n", d.Status, d.Additions, d.Deletions, d.File)
+		}
+		return b.String(), nil
 	default:
-		m.messages = append(m.messages, displayMsg{role: "error", content: "Usage: /snapshot [list|restore <hash>|diff <hash>]"})
-		return m, nil
+		return "", fmt.Errorf("usage: /snapshot [create [label]|list|diff <hash>|restore <hash>]")
 	}
-}
-
-func (m chatModel) showSnapshotList() (tea.Model, tea.Cmd) {
-	cwd, _ := os.Getwd()
-	t := snapshot.New(cwd)
-	if err := t.Init(); err != nil {
-		m.messages = append(m.messages, displayMsg{role: "error", content: "snapshot init: " + err.Error()})
-		return m, nil
-	}
-
-	history, err := t.History(15)
-	if err != nil || len(history) == 0 {
-		m.messages = append(m.messages, displayMsg{role: "system", content: "No snapshots yet. Snapshots are created automatically when reflect modifies files."})
-		return m, nil
-	}
-
-	var sb strings.Builder
-	sb.WriteString("Recent snapshots:\n\n")
-	for _, p := range history {
-		ts := p.Timestamp.Format("15:04:05")
-		sb.WriteString(fmt.Sprintf("  %s  %s  %s\n", p.Hash, ts, p.Message))
-	}
-	sb.WriteString("\nUse /snapshot restore <hash> to roll back.")
-	m.messages = append(m.messages, displayMsg{role: "system", content: sb.String()})
-	return m, nil
-}
-
-func (m chatModel) restoreSnapshot(hash string) (tea.Model, tea.Cmd) {
-	cwd, _ := os.Getwd()
-	t := snapshot.New(cwd)
-	if err := t.Init(); err != nil {
-		m.messages = append(m.messages, displayMsg{role: "error", content: "snapshot init: " + err.Error()})
-		return m, nil
-	}
-
-	if err := t.Restore(hash); err != nil {
-		m.messages = append(m.messages, displayMsg{role: "error", content: "restore failed: " + err.Error()})
-		return m, nil
-	}
-
-	m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Restored snapshot %q — file changes reverted.", hash)})
-	return m, nil
-}
-
-func (m chatModel) diffSnapshot(hash string) (tea.Model, tea.Cmd) {
-	cwd, _ := os.Getwd()
-	t := snapshot.New(cwd)
-	if err := t.Init(); err != nil {
-		m.messages = append(m.messages, displayMsg{role: "error", content: "snapshot init: " + err.Error()})
-		return m, nil
-	}
-
-	// Get current HEAD
-	history, _ := t.History(1)
-	if len(history) == 0 {
-		m.messages = append(m.messages, displayMsg{role: "error", content: "no snapshots to diff against"})
-		return m, nil
-	}
-
-	diffs, err := t.Diff(hash, history[0].Hash)
-	if err != nil {
-		m.messages = append(m.messages, displayMsg{role: "error", content: "diff failed: " + err.Error()})
-		return m, nil
-	}
-
-	if len(diffs) == 0 {
-		m.messages = append(m.messages, displayMsg{role: "system", content: "No changes between " + hash + " and current."})
-		return m, nil
-	}
-
-	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Changes since %s:\n\n", hash))
-	for _, d := range diffs {
-		sb.WriteString(fmt.Sprintf("  %s  +%d -%d  %s\n", d.Status[:1], d.Additions, d.Deletions, d.File))
-	}
-	m.messages = append(m.messages, displayMsg{role: "system", content: sb.String()})
-	return m, nil
 }
 
 // CLI subcommand
 
 var snapshotCmd = &cobra.Command{
 	Use:   "snapshot",
-	Short: "Manage file snapshots (undo any change)",
-	Long:  "View, restore, and diff file snapshots. Reflect automatically snapshots every file modification.",
+	Short: "Manage local file checkpoints",
+	Long:  "Create, compare and restore local file snapshots. Ignored files and external effects are outside these checkpoints.",
+}
+
+var snapshotCreateCmd = &cobra.Command{
+	Use: "create [label]", Short: "Save a local file checkpoint without calling a model",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		ctx, stop := interruptible(cmd.Context())
+		defer stop()
+		t := snapshot.New(cwd)
+		if err := t.InitCtx(ctx); err != nil {
+			return err
+		}
+		hash, err := t.TrackCtx(ctx, strings.Join(args, " "))
+		if err != nil {
+			return err
+		}
+		cmd.Println(hash)
+		return nil
+	},
 }
 
 var snapshotListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List recent snapshots",
-	RunE: func(_ *cobra.Command, _ []string) error {
+	RunE: func(command *cobra.Command, _ []string) error {
 		cwd, _ := os.Getwd()
 		t := snapshot.New(cwd)
-		if err := t.Init(); err != nil {
+		ctx, stop := interruptible(command.Context())
+		defer stop()
+		if err := t.InitCtx(ctx); err != nil {
 			return err
 		}
-		history, err := t.History(20)
+		history, err := t.HistoryCtx(ctx, 20)
 		if err != nil {
 			return err
 		}
@@ -166,16 +164,19 @@ var snapshotRestoreCmd = &cobra.Command{
 	Use:   "restore <hash>",
 	Short: "Restore files to a snapshot",
 	Args:  cobra.ExactArgs(1),
-	RunE: func(_ *cobra.Command, args []string) error {
+	RunE: func(command *cobra.Command, args []string) error {
 		cwd, _ := os.Getwd()
 		t := snapshot.New(cwd)
-		if err := t.Init(); err != nil {
+		ctx, stop := interruptible(command.Context())
+		defer stop()
+		if err := t.InitCtx(ctx); err != nil {
 			return err
 		}
-		if err := t.Restore(args[0]); err != nil {
+		backup, err := t.RestoreCtx(ctx, args[0])
+		if err != nil {
 			return err
 		}
-		fmt.Printf("%s\n", auditTint("Restored to snapshot ", doneGreen)+auditTint(args[0], textPrimary))
+		fmt.Printf("%s\n%s\n", auditTint("Restored to snapshot ", doneGreen)+auditTint(args[0], textPrimary), auditTint("Undo with reflect snapshot restore "+backup, textMuted))
 		return nil
 	},
 }
@@ -184,22 +185,15 @@ var snapshotDiffCmd = &cobra.Command{
 	Use:   "diff <hash>",
 	Short: "Show changes since a snapshot",
 	Args:  cobra.ExactArgs(1),
-	RunE: func(_ *cobra.Command, args []string) error {
+	RunE: func(command *cobra.Command, args []string) error {
 		cwd, _ := os.Getwd()
 		t := snapshot.New(cwd)
-		if err := t.Init(); err != nil {
+		ctx, stop := interruptible(command.Context())
+		defer stop()
+		if err := t.InitCtx(ctx); err != nil {
 			return err
 		}
-		history, _ := t.History(1)
-		if len(history) == 0 {
-			if snapshotJSON {
-				fmt.Println("[]")
-			} else {
-				fmt.Println(auditTint("No snapshots to diff against.", textMuted))
-			}
-			return nil
-		}
-		diffs, err := t.Diff(args[0], history[0].Hash)
+		diffs, err := t.ChangesCtx(ctx, args[0])
 		if err != nil {
 			return err
 		}
@@ -234,7 +228,7 @@ var snapshotDiffCmd = &cobra.Command{
 }
 
 func init() {
-	snapshotCmd.AddCommand(snapshotListCmd)
+	snapshotCmd.AddCommand(snapshotCreateCmd, snapshotListCmd)
 	snapshotCmd.AddCommand(snapshotRestoreCmd)
 	snapshotCmd.AddCommand(snapshotDiffCmd)
 	snapshotListCmd.Flags().BoolVar(&snapshotJSON, "json", false, "output as JSON")

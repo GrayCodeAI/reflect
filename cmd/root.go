@@ -219,6 +219,8 @@ Run reflect and use /config to set up your first provider.`, registeredProviderC
 				c := candidates[0]
 				fmt.Printf("%s\n", auditTint("Found interrupted session ", warnAmber)+auditTint(c.SessionID, textPrimary)+auditTint(fmt.Sprintf(" (%s, %d msgs)", c.Interruption, c.MessageCount), textMuted))
 				resumeID = c.SessionID
+			} else {
+				fmt.Println(auditTint("No session was interrupted. This is a new one; --continue opens the latest.", textMuted))
 			}
 		}
 
@@ -359,6 +361,8 @@ func groupRootCommands() {
 	groups := map[string]string{
 		// Core: the primary product surfaces.
 		"exec":    groupCore,
+		"tour":    groupCore,
+		"notes":   groupContext,
 		"daemon":  groupCore,
 		"web":     groupCore,
 		"agent":   groupCore,

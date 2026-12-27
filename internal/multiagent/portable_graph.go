@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -14,6 +13,7 @@ import (
 
 	graphcontracts "github.com/GrayCodeAI/reflect/internal/contracts/graph"
 	"github.com/GrayCodeAI/reflect/internal/executiongraph"
+	"github.com/GrayCodeAI/reflect/internal/installtxn"
 )
 
 const portableGraphFilename = "mission-graph.json"
@@ -30,7 +30,7 @@ func (m *Mission) persistPortableGraph() error {
 	if err != nil {
 		return fmt.Errorf("marshal mission graph: %w", err)
 	}
-	return os.WriteFile(filepath.Join(m.Dir, portableGraphFilename), data, 0o600)
+	return installtxn.WriteFileAtomically(filepath.Join(m.Dir, portableGraphFilename), data, 0o600)
 }
 
 func (m *Mission) buildPortableGraph(generatedAt time.Time) (executiongraph.Export, error) {
@@ -69,6 +69,13 @@ func (m *Mission) buildPortableGraph(generatedAt time.Time) (executiongraph.Expo
 			"wave_count":          strconv.Itoa(len(m.WaveJoins)),
 			"prompt_sha256":       portableDigest(m.Prompt),
 		},
+	}
+	if n := len(m.Reviews); n > 0 {
+		review := m.Reviews[n-1]
+		missionNode.Attributes["review_status"] = review.Status
+		if review.CommitID != "" {
+			missionNode.Attributes["review_commit"] = review.CommitID
+		}
 	}
 	if err := portableAddNode(&export, missionNode); err != nil {
 		return executiongraph.Export{}, err
@@ -251,7 +258,7 @@ func portableWaveNodeID(missionID string, wave int) string {
 }
 
 func portableWaveStatus(join WaveJoin) string {
-	if len(join.FailedIDs) > 0 {
+	if join.VerificationFailed || len(join.FailedIDs) > 0 {
 		return "failed"
 	}
 	if len(join.BlockedIDs) > 0 {

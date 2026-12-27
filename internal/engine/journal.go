@@ -2,6 +2,8 @@ package engine
 
 import (
 	"fmt"
+	"log/slog"
+	"os"
 	"reflect"
 
 	"github.com/GrayCodeAI/reflect/internal/eventlog"
@@ -71,12 +73,86 @@ func (s *PersistenceService) FlushWriteBehind() error {
 	return wb.Flush()
 }
 
+// KeepWAL makes the session write each message to the WAL of session id, so that
+// a crash does not lose what the host has not saved yet. The host holds the lock
+// of that session, and after a save it calls RemoveSaved on the WAL.
+func (s *Session) KeepWAL(id string) {
+	p := s.Persistence()
+	if p == nil {
+		return
+	}
+	cwd := s.WorkingDir()
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	wal := session.NewSessionWAL(id, s.Model(), s.Provider(), cwd)
+	p.stateMu.Lock()
+	p.wal = wal
+	p.stateMu.Unlock()
+}
+
+// WAL returns what KeepWAL made, or nil.
+func (s *PersistenceService) WAL() *session.BatchedWAL {
+	if s == nil {
+		return nil
+	}
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.wal
+}
+
+// logUnsaved flushes each message before the turn advances. A completed tool
+// result must survive a crash while the next model request is in flight.
+func (s *PersistenceService) logUnsaved(msg types.RelayMessage) {
+	wal := s.WAL()
+	if wal == nil {
+		return
+	}
+	err := wal.Append(session.FromRuntimeMessages([]types.RelayMessage{msg})[0])
+	if err == nil {
+		err = wal.Flush()
+	}
+	if err != nil {
+		slog.Warn("a message would not survive a crash", "error", err)
+	}
+}
+
 // AppendUserJournaled journals a user message and appends it to the transcript.
 // Safe on a nil receiver.
 func (s *PersistenceService) AppendUserJournaled(msg types.RelayMessage) {
 	if s == nil {
 		return
 	}
+	// A crash can leave an unanswered tool call. Preserve the original record
+	// on inspection, then close only the missing calls before a new prompt.
+	// Providers require one result per call. Never rerun the tool to get it.
+	if msg.Role == "user" && len(msg.ToolResults) == 0 {
+		for _, call := range s.pendingCalls() {
+			const interrupted = "Interrupted before a result was recorded. The outcome is unknown. Inspect the effects before retrying."
+			s.appendUser(types.RelayMessage{
+				Role: "user", Content: interrupted,
+				ToolResults: []types.ToolResult{{ToolUseID: call.ID, Content: interrupted, IsError: true}},
+			})
+		}
+	}
+	s.appendUser(msg)
+}
+
+func (s *PersistenceService) pendingCalls() []types.ToolCall {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	i := len(s.messages) - 1
+	for i >= 0 && len(s.messages[i].ToolResults) != 0 {
+		i--
+	}
+	if i < 0 || len(s.messages[i].ToolUse) == 0 {
+		return nil
+	}
+	return session.PendingCalls(session.FromRuntimeMessages(s.messages[i:]))
+}
+
+func (s *PersistenceService) appendUser(msg types.RelayMessage) {
+	s.logUnsaved(msg)
 	if j := s.Journal(); j != nil {
 		j.AppendSurface(eventlog.UserMessage, toJournalMessage(msg), "append", 0, 0, nil)
 	}
@@ -91,8 +167,9 @@ func (s *PersistenceService) AppendAssistantJournaled(msg types.RelayMessage) {
 	if s == nil {
 		return
 	}
+	s.logUnsaved(msg)
 	if j := s.Journal(); j != nil {
-		j.AppendSurface(eventlog.AssistantMsg, toJournalMessage(msg), "append", 0, 0, nil)
+		j.AppendLiveAssistant(toJournalMessage(msg))
 	}
 	s.mu.Lock()
 	s.messages = append(s.messages, cloneSingleMessage(msg))
@@ -111,8 +188,8 @@ func (s *PersistenceService) JournalTitle() string {
 	return eventlog.TitleFromMessages(eventlog.ProjectMessages(s.Journal().Snapshot()))
 }
 
-// JournalTitle returns the deterministic, provider-free session title derived from
-// event spine. It is the reference projection the invariant checks against
+// JournalProjection rebuilds the conversation from the event log, omitting
+// request context stored separately. The invariant checks it against
 // Messages(); compactions and other non-append transcript edits are not yet
 // represented as journal events, so consistency is only expected for transcripts
 // built exclusively through the journaled append methods.
@@ -124,7 +201,7 @@ func (s *PersistenceService) JournalProjection() []types.RelayMessage {
 	if j == nil {
 		return nil
 	}
-	msgs := eventlog.ProjectMessages(j.Snapshot())
+	msgs := eventlog.ProjectTranscript(j.Snapshot())
 	out := make([]types.RelayMessage, len(msgs))
 	for i, m := range msgs {
 		out[i] = fromJournalMessage(m)

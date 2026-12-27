@@ -18,6 +18,11 @@ func Suggestions(input string, commandNames []string, descriptions, aliases map[
 	seen := map[string]bool{}
 	for _, command := range commandNames {
 		command = strings.ToLower(command)
+		// A complete command is ready for Enter, even when the catalog
+		// has no description or a longer command shares its prefix.
+		if command == v {
+			return nil
+		}
 		if strings.HasPrefix(command, v) {
 			seen[command] = true
 			if desc := descriptions[command]; desc != "" {

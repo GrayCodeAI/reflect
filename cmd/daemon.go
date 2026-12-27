@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -234,10 +233,9 @@ func runDaemonStart(_ *cobra.Command, _ []string) error {
 
 	fmt.Println("Press Ctrl+C to stop.")
 
-	// Wait for interrupt
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-	<-sig
+	told, stop := interruptible(context.Background())
+	defer stop()
+	<-told.Done()
 
 	fmt.Println("\nShutting down...")
 	// Clean up the API key file to avoid leaving secrets on disk.

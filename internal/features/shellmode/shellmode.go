@@ -3,7 +3,6 @@
 package shellmode
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/toolsafety"
 )
 
@@ -68,6 +68,21 @@ func ExtractCommand(input string) string {
 	return strings.TrimSpace(strings.TrimPrefix(trimmed, "!"))
 }
 
+// Keep both ends of noisy commands while draining their pipes. Limiting
+// only the rendered lines still lets a single long line exhaust memory.
+type shellOutput struct{ *toolsafety.TextRetainer }
+
+func newShellOutput() shellOutput {
+	const endBytes = 8 << 10
+	retainer, _ := toolsafety.NewTextRetainer(toolsafety.RetainHeadTail, endBytes, endBytes)
+	return shellOutput{retainer}
+}
+
+func (out shellOutput) Write(p []byte) (int, error) {
+	out.Push(p)
+	return len(p), nil
+}
+
 // ExecuteShell runs a command directly in the user's shell.
 func ExecuteShell(ctx context.Context, cmdStr string) Result {
 	return ExecuteShellWithTimeout(ctx, cmdStr, DefaultTimeout)
@@ -83,16 +98,16 @@ func ExecuteShellWithTimeout(ctx context.Context, cmdStr string, timeout time.Du
 	shell, flag := shellAndFlag()
 	cmd := exec.CommandContext(ctx, shell, flag, cmdStr) // #nosec G204 -- cmdStr is user-typed shell input; this feature's purpose is to run it directly
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout, stderr := newShellOutput(), newShellOutput()
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
-	err := cmd.Run()
+	err := procgroup.Run(cmd)
 	duration := time.Since(start)
 
 	result := Result{
-		Stdout:   stdout.String(),
-		Stderr:   stderr.String(),
+		Stdout:   stdout.Finish().Text,
+		Stderr:   stderr.Finish().Text,
 		ExitCode: 0,
 		Duration: duration,
 		Command:  cmdStr,

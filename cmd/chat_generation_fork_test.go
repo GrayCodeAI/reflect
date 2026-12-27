@@ -53,14 +53,14 @@ func TestChatGenerationForkEntrypoints(t *testing.T) {
 
 	resumeID, continueFlag, sessionIDFlag, forkSessionFlag = m.sessionID, false, "named-child", true
 	live := engine.NewSession("test", "model", "system", nil)
-	id, durable, err := prepareSession(live)
+	id, durable, lock, err := prepareSession(live)
 	if err != nil || id != sessionIDFlag || durable.ID != id || len(live.RawMessages()) != 2 ||
 		live.WorkMode() != engine.WorkModeReview || live.SpentUSD() != .5 {
 		t.Fatalf("named resume fork: id %s, record %+v, error %v", id, durable, err)
 	}
 	live.AddUser("child-only turn")
 	childModel := newTestChatModel()
-	childModel.session, childModel.sessionID = live, id
+	childModel.session, childModel.sessionID, childModel.sessionLock = live, id, lock
 	cmd := childModel.saveSessionCmd()
 	if cmd == nil {
 		t.Fatal("missing chat save")
@@ -72,7 +72,8 @@ func TestChatGenerationForkEntrypoints(t *testing.T) {
 	if err != nil || len(named.Messages) != 3 || named.WorkMode != "review" || named.SpentUSD != .5 || named.Name != durable.Name || !named.CreatedAt.Equal(durable.CreatedAt) {
 		t.Fatalf("saved fork: %+v %v", named, err)
 	}
-	if _, _, err := prepareSession(live); err == nil {
+	lock.Release()
+	if _, _, _, err := prepareSession(live); err == nil {
 		t.Fatal("overwrote an already used fork ID")
 	}
 	source, err := session.Load(m.sessionID)

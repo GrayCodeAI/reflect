@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"fmt"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -24,16 +23,7 @@ func (r *runSubcommand) Handle(m *chatModel, args []string, text string) (tea.Mo
 		return m, nil
 	}
 	cmdStr := strings.TrimSpace(strings.TrimPrefix(text, "/run"))
-	result, isErr := runSlashShellCommand(m, cmdStr)
-	role := "system"
-	if isErr {
-		role = "error"
-	}
-	m.messages = append(m.messages, displayMsg{role: role, content: fmt.Sprintf("$ %s\n%s", cmdStr, result)})
-	if !isErr {
-		m.session.AddUser(fmt.Sprintf("[Command output: %s]\n```\n%s\n```", cmdStr, result))
-	}
-	return m, nil
+	return m.startShell("run", cmdStr)
 }
 
 func init() {

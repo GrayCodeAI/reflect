@@ -8,11 +8,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/storage"
 )
 
 // initManagerTestRepo creates a temporary git repo suitable for WorktreeManager tests.
 func initManagerTestRepo(t *testing.T) string {
 	t.Helper()
+	storage.SetTestDirs(t, t.TempDir())
 
 	dir, err := os.MkdirTemp("", "reflect-wm-test-*")
 	if err != nil {
@@ -413,6 +416,27 @@ func TestIsClean(t *testing.T) {
 	_, err = wm.IsClean("nonexistent")
 	if err == nil {
 		t.Error("IsClean should error for unknown ID")
+	}
+}
+
+func TestManagerCleanupPreservesFailedWork(t *testing.T) {
+	repo := initManagerTestRepo(t)
+	defer os.RemoveAll(repo)
+	wm := NewWorktreeManager(repo)
+	wt, err := wm.Create("failed-work", "main", "retain dirty files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(wt.Path, "README.md")
+	if err := os.WriteFile(file, []byte("draft"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	wt.Status = WorktreeFailed
+	if err := wm.Cleanup(); err == nil || wm.Get(wt.ID) == nil {
+		t.Fatalf("cleanup lost the failed worktree: %v", err)
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != "draft" {
+		t.Fatalf("draft = %q, err=%v", got, err)
 	}
 }
 

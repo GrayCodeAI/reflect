@@ -63,17 +63,17 @@ func init() {
 		},
 	})
 
-	// /undo — undo last exchange (file edits via tool.UndoLatest)
+	// /undo — take back the last change of a file (tool.UndoLatest)
 	subcommandRegistry.Register(&delegatingCommand{
 		name:        "undo",
-		description: "undo the last exchange (file edits)",
+		description: "take back the last change the agent made to a file",
 		usage:       "",
 		handler: func(m *chatModel, args []string, text string) (tea.Model, tea.Cmd) {
 			restored, err := tool.UndoLatest()
 			if err != nil {
-				m.messages = append(m.messages, displayMsg{role: "system", content: "No file changes to undo"})
+				m.messages = append(m.messages, displayMsg{role: "system", content: "Nothing was undone: " + err.Error()})
 			} else {
-				m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Undid %s", restored)})
+				m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Undid %s\n/undo again brings back the version it replaced.", restored)})
 			}
 			return m, nil
 		},
@@ -1195,7 +1195,7 @@ func init() {
 				return m, nil
 			}
 			interval, err := time.ParseDuration(args[0])
-			if err != nil {
+			if err != nil || interval <= 0 {
 				m.messages = append(m.messages, displayMsg{role: "error", content: fmt.Sprintf("Invalid interval %q: %v", args[0], err)})
 				return m, nil
 			}
@@ -1205,7 +1205,10 @@ func init() {
 			}
 			loopCtx, loopCancel := context.WithCancel(context.Background())
 			m.loopCancel = loopCancel
-			m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Loop started: %s every %s (stop with /clear)", loopCmd, interval)})
+			m.loopID++
+			m.loopIsSpec = false
+			id, ref := m.loopID, m.ref
+			m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("Running %s every %s. Press Esc to stop background work.", loopCmd, interval)})
 			go func() {
 				ticker := time.NewTicker(interval)
 				defer ticker.Stop()
@@ -1214,7 +1217,7 @@ func init() {
 					case <-loopCtx.Done():
 						return
 					case <-ticker.C:
-						m.ref.Send(loopTickMsg{command: loopCmd})
+						ref.Send(loopTickMsg{id: id, command: loopCmd})
 					}
 				}
 			}()

@@ -98,21 +98,22 @@ type Manifest struct {
 // Tracker is the per-session agent patch-set tracker. It is safe for
 // concurrent use by parallel tool calls.
 type Tracker struct {
-	mu            sync.Mutex
-	root          string // abs repo root (discovered at BeginTurn if unset)
-	sessionID     string
-	shadowRoot    string // <StateDir>/shadow/<sessionID>
-	turn          int
-	head          string
-	preDirty      map[string]bool
-	agentFiles    map[string]bool
-	absentBefore  map[string]bool
-	baselineDone  map[string]bool // baseline copy taken (or determined absent)
-	decisions     map[string]string
-	skipped       []SkippedFile
-	bytesCopied   int64
-	maxFileBytes  int64
-	maxTotalBytes int64
+	mu                      sync.Mutex
+	root                    string // abs repo root (discovered at BeginTurn if unset)
+	sessionID               string
+	shadowRoot              string // <StateDir>/shadow/<sessionID>
+	turn                    int
+	head                    string
+	preDirty                map[string]bool
+	agentFiles              map[string]bool
+	absentBefore            map[string]bool
+	baselineDone            map[string]bool // baseline copy taken (or determined absent)
+	direct, deleted, unsafe map[string]bool
+	decisions               map[string]string
+	skipped                 []SkippedFile
+	bytesCopied             int64
+	maxFileBytes            int64
+	maxTotalBytes           int64
 	// closed is set terminally by Close: later hooks are no-ops so a
 	// racing goroutine cannot recreate the shadow tree after removal.
 	closed bool
@@ -154,13 +155,14 @@ func NewTrackerWithShadow(root, sessionID, shadowRoot string) *Tracker {
 
 func makeTracker(root, sessionID, shadowRoot string) *Tracker {
 	return &Tracker{
-		root:          root,
-		sessionID:     sessionID,
-		shadowRoot:    shadowRoot,
-		preDirty:      map[string]bool{},
-		agentFiles:    map[string]bool{},
-		absentBefore:  map[string]bool{},
-		baselineDone:  map[string]bool{},
+		root:         root,
+		sessionID:    sessionID,
+		shadowRoot:   shadowRoot,
+		preDirty:     map[string]bool{},
+		agentFiles:   map[string]bool{},
+		absentBefore: map[string]bool{},
+		baselineDone: map[string]bool{},
+		direct:       map[string]bool{}, deleted: map[string]bool{}, unsafe: map[string]bool{},
 		decisions:     map[string]string{},
 		maxFileBytes:  DefaultMaxFileBytes,
 		maxTotalBytes: DefaultMaxTotalBytes,
@@ -279,6 +281,7 @@ func (t *Tracker) BeginTurn(ctx context.Context) error {
 	t.agentFiles = map[string]bool{}
 	t.absentBefore = map[string]bool{}
 	t.baselineDone = map[string]bool{}
+	t.direct, t.deleted, t.unsafe = map[string]bool{}, map[string]bool{}, map[string]bool{}
 	t.decisions = map[string]string{}
 	t.skipped = nil
 	t.bytesCopied = 0
@@ -610,8 +613,8 @@ func (t *Tracker) copyCapped(src, dst, rel string) bool {
 	case info.Mode()&os.ModeSymlink != 0:
 		t.skipped = append(t.skipped, SkippedFile{rel, "symlink skipped"})
 		return false
-	case info.IsDir():
-		t.skipped = append(t.skipped, SkippedFile{rel, "directory skipped"})
+	case !info.Mode().IsRegular():
+		t.skipped = append(t.skipped, SkippedFile{rel, "non-regular file skipped"})
 		return false
 	case info.Size() > t.maxFileBytes:
 		t.skipped = append(t.skipped, SkippedFile{rel, fmt.Sprintf("file too large for shadow (%d > %d bytes)", info.Size(), t.maxFileBytes)})
@@ -630,6 +633,7 @@ func (t *Tracker) copyCapped(src, dst, rel string) bool {
 	if err := safewrite.WriteFile(dst, data); err != nil {
 		return false
 	}
+	_ = os.Chmod(dst, info.Mode().Perm()) // for RestoreBaseline
 	t.bytesCopied += info.Size()
 	return true
 }
@@ -652,7 +656,14 @@ func (t *Tracker) captureBaselineLockedInner(abs string) bool {
 		return t.baselineDone[rel]
 	}
 	t.baselineDone[rel] = true
+	if err := safePath(t.root, rel); err != nil {
+		t.skipped = append(t.skipped, SkippedFile{rel, err.Error()})
+		return false
+	}
 	if _, err := os.Lstat(abs); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
 		t.absentBefore[rel] = true
 		return true
 	}
@@ -675,8 +686,18 @@ func (t *Tracker) BeforeMutate(path string) {
 	if rel == "" {
 		return
 	}
+	if !t.agentFiles[rel] {
+		// The user may have saved again since BeginTurn.
+		delete(t.baselineDone, rel)
+		delete(t.absentBefore, rel)
+		t.direct[rel] = true
+		if !t.captureBaselineLockedInner(path) {
+			t.unsafe[rel] = true
+		}
+	} else if safePath(t.root, rel) != nil || !t.matchesAfter(rel) {
+		t.unsafe[rel] = true
+	}
 	t.agentFiles[rel] = true
-	t.captureBaselineLockedInner(path)
 	_ = t.saveManifestLocked()
 }
 
@@ -696,30 +717,17 @@ func (t *Tracker) AfterMutate(path string) {
 		return
 	}
 	t.agentFiles[rel] = true
-	if _, err := os.Lstat(path); err == nil {
-		t.copyCapped(path, t.afterPath(rel), rel)
-	}
-	_ = t.saveManifestLocked()
-}
-
-// SnapshotAfterTool refreshes after/ copies for all files the agent has
-// touched this turn. Called after each tool use (e.g. Bash, whose file side
-// effects cannot be attributed — see BlindSpotNotice).
-func (t *Tracker) SnapshotAfterTool() {
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.closed {
-		return
-	}
-	for rel := range t.agentFiles {
-		abs := filepath.Join(t.root, filepath.FromSlash(rel))
-		if _, err := os.Lstat(abs); err == nil {
-			t.copyCapped(abs, t.afterPath(rel), rel)
+	if err := safePath(t.root, rel); err != nil {
+		t.unsafe[rel] = true
+	} else if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		t.deleted[rel] = true
+	} else {
+		t.deleted[rel] = false
+		if !t.copyCapped(path, t.afterPath(rel), rel) {
+			t.unsafe[rel] = true
 		}
 	}
+	_ = t.saveManifestLocked()
 }
 
 // MutatingTools is the canonical set (lowercased, separators stripped) of
@@ -760,16 +768,12 @@ func PathFromArgs(args map[string]any) string {
 // Before/AfterMutate file-tool hooks. On first sight of a file this turn it
 // reconstructs the baseline from HEAD (exact for files that were clean at
 // turn start; for pre-dirty files the BeginTurn baseline, when captured,
-// wins). Bash results only refresh the shadow snapshot.
+// wins). Shell commands never refresh after-images of earlier edits.
 func (t *Tracker) RecordToolResult(ctx context.Context, toolName string, args map[string]any, isErr bool) {
 	if t == nil || isErr {
 		return
 	}
 	norm := normalizeToolName(toolName)
-	if norm == "bash" || norm == "powershell" || norm == "shell" {
-		t.SnapshotAfterTool()
-		return
-	}
 	if !MutatingTools[norm] {
 		return
 	}
@@ -788,6 +792,10 @@ func (t *Tracker) RecordToolResult(ctx context.Context, toolName string, args ma
 	if rel == "" {
 		t.mu.Unlock()
 		return
+	}
+	if t.direct[rel] {
+		t.mu.Unlock()
+		return // Already captured by the tool, before any later hooks.
 	}
 	t.agentFiles[rel] = true
 	needBaseline := !t.baselineDone[rel]
@@ -858,7 +866,7 @@ func (t *Tracker) saveManifestLocked() error {
 		CreatedAt:    time.Now(),
 	}
 	dir := t.turnDir()
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(m, "", "  ")
@@ -888,25 +896,6 @@ func gitOutput(ctx context.Context, dir string, args ...string) (string, error) 
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err
-	}
-	return string(out), nil
-}
-
-// gitDiffOutput runs a git diff whose exit code 1 simply means "differences
-// found" (the output is still valid). Callers pass --no-ext-diff so the
-// hardened diff.external= override in gitcmd cannot kill the diff with
-// exit 128 (same seam as gitNoIndexDiff).
-func gitDiffOutput(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := gitcmd.Command(ctx, args...)
-	if dir != "" {
-		cmd.Dir = dir
-	}
-	out, err := cmd.Output()
-	if err != nil {
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
-			return "", fmt.Errorf("git diff: %w", err)
-		}
 	}
 	return string(out), nil
 }
@@ -980,9 +969,9 @@ func ParseDiff(diff string) []Hunk {
 				}
 				body = append(body, l)
 				switch {
-				case strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++"):
+				case strings.HasPrefix(l, "+"):
 					added++
-				case strings.HasPrefix(l, "-") && !strings.HasPrefix(l, "---"):
+				case strings.HasPrefix(l, "-"):
 					removed++
 				}
 			}
@@ -1040,76 +1029,54 @@ func parseRange(s string) (start, count int) {
 	return start, 1
 }
 
-// Hunks computes the current agent patch set: baseline→working-tree diffs
+// IncompleteFiles names touched paths that cannot be safely restored.
+func (t *Tracker) IncompleteFiles() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return sortedKeys(t.unsafe)
+}
+
+// Hunks compares the baseline to the recorded tool after-image, never
+// including edits the user made after the tool finished. See IncompleteFiles
 // for every file the agent touched this turn. Decisions from Accept/Reject
 // are annotated onto the returned hunks.
 func (t *Tracker) Hunks(ctx context.Context) ([]Hunk, error) {
 	t.mu.Lock()
-	root := t.root
-	files := sortedKeys(t.agentFiles)
-	absent := make(map[string]bool, len(t.absentBefore))
-	for k, v := range t.absentBefore {
-		absent[k] = v
-	}
-	done := make(map[string]bool, len(t.baselineDone))
-	for k, v := range t.baselineDone {
-		done[k] = v
-	}
-	decisions := make(map[string]string, len(t.decisions))
-	for k, v := range t.decisions {
-		decisions[k] = v
-	}
-	t.mu.Unlock()
-
+	defer t.mu.Unlock()
 	var all []Hunk
-	for _, rel := range files {
-		abs := filepath.Join(root, filepath.FromSlash(rel))
-		var diff string
-		switch {
-		case absent[rel]:
-			// An agent-created file that no longer exists (e.g. removed by
-			// RestoreBaseline) matches its absent baseline: no hunk. Without
-			// this, git diff --no-index on a missing path errors and the
-			// whole patch set fails to recompute after a reject-all.
-			if _, err := os.Lstat(abs); errors.Is(err, os.ErrNotExist) {
-				diff = ""
-				break
-			}
-			d, err := gitNoIndexDiff(ctx, "/dev/null", abs, rel)
-			if err != nil {
-				return nil, err
-			}
-			diff = d
-		case done[rel]:
-			base := t.baselinePath(rel)
-			if _, err := os.Lstat(base); err == nil {
-				oldArg := base
-				newArg := abs
-				if _, err := os.Lstat(abs); err != nil {
-					newArg = "/dev/null"
-				}
-				d, err := gitNoIndexDiff(ctx, oldArg, newArg, rel)
-				if err != nil {
-					return nil, err
-				}
-				diff = d
-			} else {
-				// Baseline skipped (cap/symlink): fall back to HEAD diff.
-				d, err := gitDiffOutput(ctx, root, "diff", "--no-color", "--no-ext-diff", "HEAD", "--", rel)
-				if err != nil {
-					return nil, err
-				}
-				diff = d
-			}
-		default:
-			d, err := gitDiffOutput(ctx, root, "diff", "--no-color", "--no-ext-diff", "HEAD", "--", rel)
-			if err != nil {
-				return nil, err
-			}
-			diff = d
+	for _, rel := range sortedKeys(t.agentFiles) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := safePath(t.root, rel); err != nil {
+			return nil, err
+		}
+		if t.unsafe[rel] {
+			continue
+		}
+		if t.absentBefore[rel] && t.deleted[rel] {
+			continue
+		}
+		oldPath, newPath := t.baselinePath(rel), t.afterPath(rel)
+		if t.absentBefore[rel] {
+			oldPath = "/dev/null"
+		}
+		if t.deleted[rel] {
+			newPath = "/dev/null"
+		}
+		diff, err := gitNoIndexDiff(ctx, oldPath, newPath, rel)
+		if err != nil {
+			return nil, fmt.Errorf("cannot compare %q: %w", rel, err)
 		}
 		for _, h := range ParseDiff(diff) {
-			if dec, ok := decisions[h.ID]; ok {
+			h.File = rel
+			// Reversing a sibling hunk changes the file index hash and may
+			// shift new line numbers. The baseline coordinate and the patch
+			// body still identify an accepted change.
+			_, body, _ := strings.Cut(h.Patch, h.Header+"\n")
+			key := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d\x00%s", rel, h.OldStart, strings.TrimRight(body, "\n"))))
+			h.ID = fmt.Sprintf("%x", key[:8])
+			if dec, ok := t.decisions[h.ID]; ok {
 				h.Decision = dec
 			}
 			all = append(all, h)
@@ -1141,15 +1108,18 @@ func gitNoIndexDiff(ctx context.Context, oldPath, newPath, rel string) (string, 
 	}
 	lines := strings.Split(string(out), "\n")
 	for i, l := range lines {
+		if strings.HasPrefix(l, "@@ ") {
+			break // content follows: there "--- x" is a removed line "-- x"
+		}
 		switch {
 		case strings.HasPrefix(l, "diff --git "):
 			lines[i] = "diff --git a/" + rel + " b/" + rel
 		case strings.HasPrefix(l, "--- "):
-			if !strings.HasSuffix(strings.TrimSpace(l), "/dev/null") {
+			if oldPath != "/dev/null" {
 				lines[i] = "--- a/" + rel
 			}
 		case strings.HasPrefix(l, "+++ "):
-			if !strings.HasSuffix(strings.TrimSpace(l), "/dev/null") {
+			if newPath != "/dev/null" {
 				lines[i] = "+++ b/" + rel
 			}
 		}
@@ -1189,6 +1159,12 @@ func (t *Tracker) RejectHunk(ctx context.Context, id string) error {
 	if target == nil {
 		return fmt.Errorf("hunk %q not found in agent patch set", id)
 	}
+	t.mu.Lock()
+	err = t.checkRestoreLocked(ctx, target.File)
+	t.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	cmd := gitcmd.Command(ctx, "apply", "--reverse", "--whitespace=nowarn")
 	cmd.Dir = t.Root()
 	cmd.Stdin = strings.NewReader(target.Patch)
@@ -1210,17 +1186,32 @@ func (t *Tracker) RejectHunk(ctx context.Context, id string) error {
 func (t *Tracker) RestoreBaseline(ctx context.Context) error {
 	t.mu.Lock()
 	root := t.root
-	files := sortedKeys(t.agentFiles)
-	absent := make(map[string]bool, len(t.absentBefore))
-	for k, v := range t.absentBefore {
-		absent[k] = v
+	var files, problems []string
+	// Preflight every restorable file. Files known to have no checkpoint
+	// are reported separately from a later edit in a checkpointed file.
+	for _, rel := range sortedKeys(t.agentFiles) {
+		if t.unsafe[rel] {
+			problems = append(problems, rel+": no baseline or no reliable after-image, skipped")
+			continue
+		}
+		files = append(files, rel)
+		if err := t.checkRestoreLocked(ctx, rel); err != nil {
+			t.mu.Unlock()
+			return err
+		}
 	}
 	t.mu.Unlock()
 
-	var problems []string
 	for _, rel := range files {
 		abs := filepath.Join(root, filepath.FromSlash(rel))
-		if absent[rel] {
+		t.mu.Lock()
+		err := t.checkRestoreLocked(ctx, rel)
+		absent := t.absentBefore[rel]
+		t.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		if absent {
 			if info, err := os.Lstat(abs); err == nil {
 				if info.Mode()&os.ModeSymlink != 0 {
 					problems = append(problems, rel+": symlink, skipped")
@@ -1228,6 +1219,8 @@ func (t *Tracker) RestoreBaseline(ctx context.Context) error {
 				}
 				if err := os.Remove(abs); err != nil {
 					problems = append(problems, fmt.Sprintf("%s: %v", rel, err))
+				} else {
+					t.AfterMutate(abs)
 				}
 			}
 			continue
@@ -1248,7 +1241,14 @@ func (t *Tracker) RestoreBaseline(ctx context.Context) error {
 		}
 		if err := safewrite.WriteFile(abs, data); err != nil {
 			problems = append(problems, fmt.Sprintf("%s: %v", rel, err))
+			continue
 		}
+		if info, err := os.Stat(base); err == nil {
+			if err := os.Chmod(abs, info.Mode().Perm()); err != nil {
+				problems = append(problems, fmt.Sprintf("%s: %v", rel, err))
+			}
+		}
+		t.AfterMutate(abs)
 	}
 	if len(problems) > 0 {
 		return fmt.Errorf("shadow restore incomplete: %s", strings.Join(problems, "; "))

@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/attachment"
@@ -97,7 +95,7 @@ func runWeb(cmd *cobra.Command, _ []string) (runErr error) {
 		MaxAutonomySet:        true,
 	}, factory)
 	srv.SetReadyFn(daemonReadyProbe(factory))
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptible(cmd.Context())
 	defer stop()
 	addr, err := srv.Start()
 	if err != nil {

@@ -10,21 +10,28 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/installtxn"
 	"github.com/GrayCodeAI/reflect/internal/storage"
+	"github.com/GrayCodeAI/reflect/internal/verifyloop"
 	"github.com/google/uuid"
 )
 
 // Mission represents a multi-agent orchestration run.
 type Mission struct {
-	ID          string     `json:"id"`
-	Prompt      string     `json:"prompt"`
-	Dir         string     `json:"dir"`
-	Features    []Feature  `json:"features"`
-	WaveJoins   []WaveJoin `json:"wave_joins,omitempty"`
-	Status      Status     `json:"status"`
-	StartedAt   time.Time  `json:"started_at"`
-	CompletedAt time.Time  `json:"completed_at,omitempty"`
-	Config      Config     `json:"config"`
+	Checking    string `json:"checking,omitempty"`
+	journal     *missionJournal
+	Open        bool               `json:"open,omitempty"`
+	Active      map[string]Attempt `json:"active,omitempty"`
+	Reviews     []Review           `json:"reviews,omitempty"`
+	ID          string             `json:"id"`
+	Prompt      string             `json:"prompt"`
+	Dir         string             `json:"dir"`
+	Features    []Feature          `json:"features"`
+	WaveJoins   []WaveJoin         `json:"wave_joins,omitempty"`
+	Status      Status             `json:"status"`
+	StartedAt   time.Time          `json:"started_at"`
+	CompletedAt time.Time          `json:"completed_at,omitempty"`
+	Config      Config             `json:"config"`
 
 	// ApprovalGate is an optional typed human-in-the-loop gate that intercepts
 	// tool calls matching a flagged risk category before they execute.
@@ -48,10 +55,12 @@ type Mission struct {
 
 // Config controls mission orchestration behavior.
 type Config struct {
+	trackCheckout    func(id, branch, base, dir string) error
 	MaxWorkers       int           `json:"max_workers"`
 	WorkerModel      string        `json:"worker_model"`
 	ValidatorModel   string        `json:"validator_model"`
 	RepoDir          string        `json:"repo_dir"`
+	ReviewBase       string        `json:"-"` // Original revision for cumulative file lists on repair branches.
 	BaseBranch       string        `json:"base_branch"`
 	AutonomyLevel    int           `json:"autonomy_level"`
 	SkipValidation   bool          `json:"skip_validation"`
@@ -132,12 +141,35 @@ const (
 	StatusFixing      Status = "fixing"
 	StatusValidating  Status = "validating"
 	StatusCompleted   Status = "completed"
+	StatusInterrupted Status = "interrupted"
 	StatusFailed      Status = "failed"
 	StatusPartial     Status = "partial"
 )
 
+// Attempt records what remains accessible even when the worker fails.
+type Attempt struct {
+	Base         string `json:"base,omitempty"`
+	Branch       string `json:"branch"`
+	CommitID     string `json:"commit_id,omitempty"`
+	RepoPath     string `json:"repo_path,omitempty"`
+	Failure      string `json:"failure,omitempty"`
+	Verification string `json:"verification,omitempty"`
+}
+
+func (f *Feature) recordAttempt(base string, h *Handoff, err error) {
+	a := Attempt{Branch: f.Branch, Base: base}
+	if h != nil {
+		a.CommitID, a.RepoPath = h.CommitID, h.RepoPath
+	}
+	if err != nil {
+		a.Failure = verifyloop.Snippet(err.Error(), 500)
+	}
+	f.Attempts = append(f.Attempts, a)
+}
+
 // Feature is a discrete unit of work assigned to a worker.
 type Feature struct {
+	Attempts           []Attempt     `json:"attempts,omitempty"`
 	ID                 string        `json:"id"`
 	Description        string        `json:"description"`
 	ExpectedBehavior   string        `json:"expected_behavior"`
@@ -193,14 +225,15 @@ type Handoff struct {
 
 // WaveJoin is the deterministic join record for one scheduling wave.
 type WaveJoin struct {
-	Wave         int       `json:"wave"`
-	FeatureIDs   []string  `json:"feature_ids"`
-	CompletedIDs []string  `json:"completed_ids,omitempty"`
-	FailedIDs    []string  `json:"failed_ids,omitempty"`
-	BlockedIDs   []string  `json:"blocked_ids,omitempty"`
-	StartedAt    time.Time `json:"started_at"`
-	CompletedAt  time.Time `json:"completed_at"`
-	Summary      string    `json:"summary"`
+	VerificationFailed bool      `json:"verification_failed,omitempty"`
+	Wave               int       `json:"wave"`
+	FeatureIDs         []string  `json:"feature_ids"`
+	CompletedIDs       []string  `json:"completed_ids,omitempty"`
+	FailedIDs          []string  `json:"failed_ids,omitempty"`
+	BlockedIDs         []string  `json:"blocked_ids,omitempty"`
+	StartedAt          time.Time `json:"started_at"`
+	CompletedAt        time.Time `json:"completed_at"`
+	Summary            string    `json:"summary"`
 }
 
 // WorkerFunc is the function type that the orchestrator calls for each feature.
@@ -345,6 +378,13 @@ func (m *Mission) preclaimDeclaredPaths(features []*Feature) {
 	}
 }
 
+func (m *Mission) workerContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if m.Config.PerWorkerTimeout > 0 {
+		return context.WithTimeout(ctx, m.Config.PerWorkerTimeout)
+	}
+	return ctx, func() {}
+}
+
 func (m *Mission) runFeatureSet(ctx context.Context, workerFn WorkerFunc, missionDir string, features []*Feature) error {
 	// Stamp the mission identity into the worker config before any worker
 	// forks so every worker copy carries it for usage-ledger attribution.
@@ -358,6 +398,8 @@ func (m *Mission) runFeatureSet(ctx context.Context, workerFn WorkerFunc, missio
 	// colliding at merge. Features without declared paths are unaffected.
 	m.registerFamily(features)
 	m.preclaimDeclaredPaths(features)
+	workerCfg := m.Config
+	workerCfg.BaseBranch = m.workerBase()
 	sem := make(chan struct{}, m.Config.MaxWorkers)
 	var wg sync.WaitGroup
 
@@ -404,17 +446,18 @@ func (m *Mission) runFeatureSet(ctx context.Context, workerFn WorkerFunc, missio
 				// not remove the branch ref, so `git worktree add -b` on
 				// retry 2+ failed with "already exists" — every retry was
 				// guaranteed to fail and leaked the branch. Attempt-suffixed
-				// names make retries fresh; cleanup deletes the branch.
+				// names keep retries separate and preserve earlier commits.
 				m.mu.Lock()
 				feat.Branch = fmt.Sprintf("reflect-mission/%s/%s/attempt-%d", m.ID, feat.ID, attempt+1)
 				m.mu.Unlock()
 
-				workerCtx := ctx
-				cancel := func() {}
-				if m.Config.PerWorkerTimeout > 0 {
-					workerCtx, cancel = context.WithTimeout(ctx, m.Config.PerWorkerTimeout)
+				workerCtx, cancel := m.workerContext(ctx)
+				handoff, err = workerFn(workerCtx, feat, missionDir, workerCfg)
+				if workerCtx.Err() != nil {
+					err = workerCtx.Err()
+				} else if err == nil && handoff == nil {
+					err = errors.New("worker returned no handoff")
 				}
-				handoff, err = workerFn(workerCtx, feat, missionDir, m.Config)
 				cancel()
 				m.mu.Lock()
 				feat.RetryCount = attempt
@@ -425,10 +468,15 @@ func (m *Mission) runFeatureSet(ctx context.Context, workerFn WorkerFunc, missio
 				if err == nil && m.Config.OutputValidator != nil && handoff != nil {
 					if vErr := m.Config.OutputValidator(handoff); vErr != nil {
 						err = fmt.Errorf("output validation: %w", vErr)
-						handoff = nil
 					}
 				}
-				if err == nil {
+				m.mu.Lock()
+				feat.recordAttempt(workerCfg.BaseBranch, handoff, err)
+				delete(m.Active, feat.ID)
+				m.mu.Unlock()
+				// An implementation may already have side effects. A retained
+				// checkout needs review, not an automatic repeat of the task.
+				if err == nil || ctx.Err() != nil || (handoff != nil && handoff.RepoPath != "") {
 					break
 				}
 				if attempt < maxRetries {
@@ -472,7 +520,7 @@ func (m *Mission) runFeatureSet(ctx context.Context, workerFn WorkerFunc, missio
 
 			// Family-messenger lifecycle notices (best-effort).
 			if err != nil {
-				m.notifyParent(feat.ID, fmt.Sprintf("failed: feature %s err=%v", feat.ID, err))
+				m.notifyParent(feat.ID, fmt.Sprintf("failed: feature %s err=%v", feat.ID, verifyloop.Snippet(err.Error(), 500)))
 			} else {
 				summary := ""
 				if handoff != nil {
@@ -541,32 +589,70 @@ func (m *Mission) GeneratePRD(ctx context.Context, prdFn PRDFunc) error {
 // Verify runs the verify phase: validates each completed feature.
 // Features that fail verification are marked FeatureFailed and their result recorded.
 func (m *Mission) Verify(ctx context.Context, verifyFn VerifyFunc) error {
+	return m.verifyFeatures(ctx, m.featurePointers(), verifyFn)
+}
+
+func (m *Mission) verifyFeatures(ctx context.Context, features []*Feature, verifyFn VerifyFunc) error {
 	m.mu.Lock()
 	m.Status = StatusVerifying
+	m.CompletedAt = time.Time{}
 	m.mu.Unlock()
 
-	for i := range m.Features {
-		feat := &m.Features[i]
+	for _, feat := range features {
 		if feat.Status != FeatureCompleted {
 			continue
 		}
-		passed, result, err := verifyFn(ctx, feat, feat.Handoff)
-		if err != nil {
-			return fmt.Errorf("verification failed for %s: %w", feat.ID, err)
+		if err := m.verifyAttempt(ctx, feat, verifyFn); err != nil {
+			return err
 		}
-		m.mu.Lock()
-		feat.VerificationResult = result
-		if !passed {
-			feat.Status = FeatureFailed
-		}
-		m.mu.Unlock()
 	}
 	return m.persistState()
+}
+
+func (m *Mission) verifyAttempt(ctx context.Context, feat *Feature, verifyFn VerifyFunc) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.Checking = feat.ID
+	if err := m.persistState(); err != nil {
+		return err
+	}
+	checkCtx, cancel := m.workerContext(ctx)
+	defer cancel()
+	passed, result, err := verifyFn(checkCtx, feat, feat.Handoff)
+	if checkCtx.Err() != nil {
+		err = checkCtx.Err()
+	}
+	if err != nil {
+		result = verifyloop.Snippet(err.Error(), 500)
+	} else if !passed && result == "" {
+		result = "verification failed"
+	}
+	m.mu.Lock()
+	m.Checking = ""
+	feat.VerificationResult = result
+	if n := len(feat.Attempts); n > 0 {
+		feat.Attempts[n-1].Verification = result
+	}
+	if err != nil || !passed {
+		feat.Status = FeatureFailed
+	} else {
+		feat.Status = FeatureCompleted
+	}
+	m.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("verification failed for %s: %w", feat.ID, err)
+	}
+	return nil
 }
 
 // Fix runs the fix loop: for each failed feature with a recorded verification
 // result, attempts up to MaxFixAttempts fixes, re-marking the feature completed on success.
 func (m *Mission) Fix(ctx context.Context, fixFn FixFunc) error {
+	return m.fix(ctx, m.featurePointers(), fixFn, nil)
+}
+
+func (m *Mission) fix(ctx context.Context, features []*Feature, fixFn FixFunc, verifyFn VerifyFunc) error {
 	m.mu.Lock()
 	m.Status = StatusFixing
 	maxAttempts := m.Config.MaxFixAttempts
@@ -575,26 +661,58 @@ func (m *Mission) Fix(ctx context.Context, fixFn FixFunc) error {
 	}
 	m.mu.Unlock()
 
-	for i := range m.Features {
-		feat := &m.Features[i]
+	for _, feat := range features {
 		if feat.Status != FeatureFailed || feat.VerificationResult == "" {
 			continue
 		}
 		for feat.FixAttempts < maxAttempts {
-			handoff, err := fixFn(ctx, feat, feat.VerificationResult, feat.Handoff)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			fixCtx, cancel := m.workerContext(ctx)
+			handoff, err := fixFn(fixCtx, feat, feat.VerificationResult, feat.Handoff)
+			if fixCtx.Err() != nil {
+				err = fixCtx.Err()
+			}
+			cancel()
+			if err == nil && handoff == nil {
+				err = errors.New("repair returned no handoff")
+			}
 			m.mu.Lock()
 			feat.FixAttempts++
-			if err == nil && handoff != nil {
+			base := m.workerBase()
+			if feat.Handoff != nil && feat.Handoff.CommitID != "" {
+				base = feat.Handoff.CommitID
+			}
+			feat.recordAttempt(base, handoff, err)
+			delete(m.Active, feat.ID)
+			if err == nil {
 				feat.Handoff = handoff
-				feat.Status = FeatureCompleted
 				feat.VerificationResult = ""
-				m.mu.Unlock()
-				break
+				if verifyFn == nil {
+					feat.Status = FeatureCompleted
+				}
 			}
 			m.mu.Unlock()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if err != nil {
-				// Retry until attempts exhausted.
+				if handoff != nil && handoff.RepoPath != "" {
+					break
+				}
 				continue
+			}
+			if verifyFn != nil {
+				if err := m.verifyAttempt(ctx, feat, verifyFn); err != nil {
+					return err
+				}
+				if err := m.persistState(); err != nil {
+					return err
+				}
+			}
+			if feat.Status == FeatureCompleted {
+				break
 			}
 		}
 	}
@@ -610,6 +728,7 @@ type stagedConfig struct {
 	fixFn           FixFunc
 	executionWaves  [][]string
 	useExecutionDAG bool
+	combine         bool
 }
 
 // WithPRD supplies the PRD generation function for the staged pipeline.
@@ -650,37 +769,39 @@ func (m *Mission) RunStaged(ctx context.Context, workerFn WorkerFunc, opts ...St
 		}
 	}
 
-	// Phase: team-exec. Callers that provide validated dependency waves get
-	// deterministic graph joins; legacy callers retain the existing parallel
-	// execution semantics.
-	var execErr error
+	// A dependent wave may start only after its prerequisites pass their
+	// checks, including any repairs.
+	verify := func(features []*Feature) error {
+		if !m.Config.EnableVerifyPhase || sc.verifyFn == nil {
+			return ctx.Err()
+		}
+		if err := m.verifyFeatures(ctx, features, sc.verifyFn); err != nil {
+			return err
+		}
+		if sc.fixFn != nil {
+			if err := m.fix(ctx, features, sc.fixFn, sc.verifyFn); err != nil {
+				return err
+			}
+		}
+		if sc.combine {
+			return m.reviewWave(ctx, features, sc.verifyFn)
+		}
+		return ctx.Err()
+	}
+	var err error
 	if sc.useExecutionDAG {
 		if len(sc.executionWaves) == 0 {
 			return fmt.Errorf("staged execution waves are empty")
 		}
-		execErr = m.RunWaves(ctx, sc.executionWaves, workerFn)
-	} else {
-		execErr = m.Run(ctx, workerFn)
+		err = m.runWaves(ctx, sc.executionWaves, workerFn, verify)
+	} else if err = m.Run(ctx, workerFn); err == nil {
+		err = verify(m.featurePointers())
 	}
-	if execErr != nil {
-		return execErr
+	m.recomputeStatus()
+	if err != nil || ctx.Err() != nil {
+		m.Status = StatusFailed
 	}
-
-	// Phase: team-verify + team-fix
-	if m.Config.EnableVerifyPhase && sc.verifyFn != nil {
-		if err := m.Verify(ctx, sc.verifyFn); err != nil {
-			return err
-		}
-		if sc.fixFn != nil {
-			if err := m.Fix(ctx, sc.fixFn); err != nil {
-				return err
-			}
-		}
-		// Recompute final status after verify/fix.
-		m.recomputeStatus()
-	}
-
-	return m.persistState()
+	return errors.Join(err, ctx.Err(), m.persistState(), m.persistPortableGraph())
 }
 
 // recomputeStatus recalculates the mission status from feature statuses.
@@ -747,6 +868,9 @@ func (m *Mission) Summary() string {
 	if blocked > 0 {
 		blockedPart = fmt.Sprintf(", %d blocked", blocked)
 	}
+	if m.Status == StatusFailed {
+		status = "failed"
+	}
 	if pending > 0 {
 		return fmt.Sprintf("Mission %s [%s]: %d/%d features completed, %d failed%s, %d pending (%s)",
 			m.ID, status, completed, len(m.Features), failed, blockedPart, pending, duration)
@@ -778,32 +902,50 @@ func (m *Mission) DetectOverlaps() []Overlap {
 }
 
 func (m *Mission) createDir() (string, error) {
-	dir := filepath.Join(os.TempDir(), "reflect-missions", m.ID)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return "", err
-	}
-	return dir, nil
+	return os.MkdirTemp("", "reflect-mission-"+m.ID+"-")
 }
 
-// Cleanup removes the mission's temporary directory from /tmp/reflect-missions/.
+// Cleanup removes the temporary directory after archiving its result.
 // Call this after the mission is complete (success or failure) to prevent
 // unbounded accumulation of mission artifacts. Safe to call multiple times.
 func (m *Mission) Cleanup() error {
 	if m.Dir == "" {
 		return nil
 	}
-	// Best-effort durable snapshot: copy mission state and its portable graph
-	// out of the (deleted) temp directory so `reflect mission lineage` can
-	// explain the run after cleanup. Failures never block cleanup.
-	if durableDir := filepath.Join(storage.StateDir(), "missions", m.ID); durableDir != "" {
-		_ = os.MkdirAll(durableDir, 0o700)
-		for _, name := range []string{"mission.json", portableGraphFilename, "mission.gasp.json"} {
-			src := filepath.Join(m.Dir, name)
-			data, err := os.ReadFile(src)
-			if err != nil {
-				continue
-			}
-			_ = os.WriteFile(filepath.Join(durableDir, name), data, 0o600)
+	if m.journal != nil {
+		defer func() {
+			_ = m.journal.writer.Close()
+			m.journal = nil
+			m.Config.trackCheckout = nil
+		}()
+		m.Open = false
+		if m.Status != StatusCompleted && m.Status != StatusFailed && m.Status != StatusPartial {
+			m.Status = StatusFailed
+			m.CompletedAt = time.Now()
+		}
+		// Publish the closed snapshot last, after the graph artifacts.
+		if err := m.persistState(); err != nil {
+			return err
+		}
+	}
+	// Preserve the original if the durable copy cannot be written.
+	durableDir := filepath.Join(storage.StateDir(), "missions", m.ID)
+	if m.journal != nil {
+		durableDir = m.journal.dir
+	}
+	for _, name := range []string{portableGraphFilename, "mission.gasp.json", "mission.json"} {
+		data, err := os.ReadFile(filepath.Join(m.Dir, name))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(durableDir, 0700); err != nil {
+			return err
+		}
+		if err := installtxn.WriteFileAtomically(filepath.Join(durableDir, name), data, 0600); err != nil {
+			return err
 		}
 	}
 	err := os.RemoveAll(m.Dir)
@@ -818,12 +960,22 @@ func (m *Mission) persistState() error {
 		return nil
 	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.persistLocked()
+}
+
+func (m *Mission) persistLocked() error {
 	data, err := json.MarshalIndent(m, "", "  ")
-	m.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(m.Dir, "mission.json"), data, 0o600)
+	if err := installtxn.WriteFileAtomically(filepath.Join(m.Dir, "mission.json"), data, 0600); err != nil {
+		return err
+	}
+	if m.Open && m.journal != nil {
+		return installtxn.WriteFileAtomically(filepath.Join(m.journal.dir, "mission.json"), data, 0600)
+	}
+	return nil
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

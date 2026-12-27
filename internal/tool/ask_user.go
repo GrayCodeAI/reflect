@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 )
 
 type AskUserQuestionTool struct{}
@@ -13,6 +14,10 @@ func (AskUserQuestionTool) Aliases() []string { return []string{"ask_user"} }
 func (AskUserQuestionTool) Description() string {
 	return "Ask the user a clarifying question when you need more information to proceed."
 }
+
+// Timeout leaves the limit to the host that shows the question. The default
+// for tools, a minute, is too short for a person to notice and answer.
+func (AskUserQuestionTool) Timeout() time.Duration { return 24 * time.Hour }
 
 func (AskUserQuestionTool) Parameters() map[string]interface{} {
 	return askUserSchema.ToJSONSchema()

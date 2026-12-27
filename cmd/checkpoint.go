@@ -150,9 +150,11 @@ func restoreNamedCheckpoint(cmd *cobra.Command, name string) error {
 	if cp.Session == nil {
 		return fmt.Errorf("checkpoint %q has no session data", name)
 	}
-	if err := session.Save(cp.Session); err != nil {
+	restored, err := session.ForkSnapshotAs(cp.Session, genID())
+	if err != nil {
 		return fmt.Errorf("restore session: %w", err)
 	}
+	cp.Session = restored
 	cmd.Printf("%s\n", auditTint("Restored checkpoint ", doneGreen)+auditTint(cp.Name, textPrimary)+auditTint(fmt.Sprintf(" into session %s (%d messages, %s/%s)", cp.Session.ID, len(cp.Session.Messages), cp.Session.Provider, cp.Session.Model), textMuted))
 	cmd.Printf("%s\n", auditTint("Continue with: reflect --resume "+cp.Session.ID, textMuted))
 	return nil

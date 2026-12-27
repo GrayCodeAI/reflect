@@ -48,6 +48,7 @@ func openExecRecord(cwd string, ws execWorkspace) (*session.Session, *session.Lo
 		dest = execSessionID
 	}
 	if source == "" && continueFlag {
+		session.RecoverInterrupted("") // the latest session may have crashed
 		prior, err := session.LoadLatestForWorkspace(cwd, ws.remote)
 		if err != nil {
 			return nil, nil, err
@@ -75,11 +76,8 @@ func openExecRecord(cwd string, ws execWorkspace) (*session.Session, *session.Lo
 		if err != nil {
 			return nil, nil, err
 		}
-		if _, err := session.Load(dest); !errors.Is(err, session.ErrNotFound) {
+		if err := session.CheckNewID(dest); err != nil {
 			lease.Release()
-			if err == nil {
-				err = fmt.Errorf("session %q already exists; use --resume", dest)
-			}
 			return nil, nil, err
 		}
 		return record, lease, nil
@@ -87,7 +85,7 @@ func openExecRecord(cwd string, ws execWorkspace) (*session.Session, *session.Lo
 	var lease *session.LockFile
 	var err error
 	if !execEphemeral {
-		lease, err = session.AcquireExistingLock(source)
+		lease, err = lockSource(source)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -117,6 +115,17 @@ func openExecRecord(cwd string, ws execWorkspace) (*session.Session, *session.Lo
 	return session.OpenForkSnapshotAs(saved, dest)
 }
 
+// lockSource takes the lock of the session to go on with. Another Reflect may
+// have it open if this one only reads it.
+func lockSource(id string) (*session.LockFile, error) {
+	lock, err := session.AcquireExistingLock(id)
+	var open *session.SessionLockedError
+	if (forkSessionFlag || noSessionPersistence) && errors.As(err, &open) {
+		return nil, nil
+	}
+	return lock, err
+}
+
 func restoreExecRecord(sess *engine.Session, record *session.Session) error {
 	if record.WorkMode != "" {
 		if err := sess.SetWorkMode(engine.WorkMode(record.WorkMode)); err != nil {
@@ -133,6 +142,8 @@ func restoreExecRecord(sess *engine.Session, record *session.Session) error {
 }
 
 func persistExecSession(record *session.Session, sess *engine.Session) error {
+	wal := sess.Persistence().WAL()
+	mark := wal.Mark()
 	record.Model, record.Provider = sess.Model(), sess.Provider()
 	record.WorkMode, record.SpentUSD = string(sess.WorkMode()), sess.SpentUSD()
 	usage := sess.CostValue().Snapshot()
@@ -143,5 +154,9 @@ func persistExecSession(record *session.Session, sess *engine.Session) error {
 	}
 	record.Messages = session.FromRuntimeMessages(sess.RawMessages())
 	record.Events = sess.JournalWire()
-	return session.Save(record)
+	if err := session.Save(record); err != nil {
+		return err
+	}
+	wal.RemoveSaved(mark)
+	return nil
 }

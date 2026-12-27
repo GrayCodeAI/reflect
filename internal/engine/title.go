@@ -100,6 +100,7 @@ func (s *Session) generateTitleLLM(ctx context.Context) (string, error) {
 		},
 	}
 
+	start := time.Now()
 	result, err := llm.Stream(ctx, reqMsgs, types.ChatOptions{})
 	if err != nil {
 		return "", err
@@ -107,11 +108,16 @@ func (s *Session) generateTitleLLM(ctx context.Context) (string, error) {
 	defer result.Close()
 
 	var sb strings.Builder
+	var used *types.RelayUsage
 	for ev := range result.Events {
 		if ev.Type == "content" {
 			sb.WriteString(ev.Content)
 		}
+		if ev.Usage != nil {
+			used = ev.Usage
+		}
 	}
+	s.recordUsage(nil, used, llm.Provider(), llm.Model(), "title", start, false)
 
 	raw := strings.TrimSpace(sb.String())
 	cleaned := sanitizeTitle(raw)

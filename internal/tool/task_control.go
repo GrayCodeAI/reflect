@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/env"
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/taskruntime"
 )
 
@@ -259,13 +261,11 @@ func (MonitorTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 	if err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(p.Command) == "" {
-		return "", fmt.Errorf("command is required")
+	if err := validateShellCommand(ctx, strings.TrimSpace(p.Command)); err != nil {
+		return "", err
 	}
-	if tc := GetToolContext(ctx); tc != nil && tc.ReadOnlyBash {
-		if err := ExploreBashAllowed(p.Command); err != nil {
-			return "", fmt.Errorf("blocked (read-only bash): %w", err)
-		}
+	if err := requireHostShell(ctx); err != nil {
+		return "", err
 	}
 	maxRun := p.MaxRuntimeSec
 	if maxRun <= 0 {
@@ -288,6 +288,7 @@ func (MonitorTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 	taskruntime.Default.RegisterExternal(id, taskruntime.KindMonitor, label, cancel)
 
 	cmd := exec.CommandContext(mctx, "bash", "-c", p.Command) // #nosec G204 -- agent-supplied monitor command, same trust model as Bash
+	cmd.Env = env.SubprocessEnv()
 	if tc := GetToolContext(ctx); tc != nil && tc.WorkingDir != "" {
 		cmd.Dir = tc.WorkingDir
 	}
@@ -297,7 +298,7 @@ func (MonitorTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 		return "", err
 	}
 	cmd.Stderr = cmd.Stdout
-	if err := cmd.Start(); err != nil {
+	if err := procgroup.Start(cmd); err != nil {
 		cancel()
 		taskruntime.Default.FinishExternal(id, taskruntime.StatusFailed, "", err.Error())
 		return "", err
@@ -326,13 +327,6 @@ func (MonitorTool) Execute(ctx context.Context, input json.RawMessage) (string, 
 				continue
 			}
 			taskruntime.Default.AppendOutput(id, line+"\n")
-			select {
-			case <-mctx.Done():
-				_ = cmd.Process.Kill()
-				taskruntime.Default.FinishExternal(id, taskruntime.StatusKilled, "", "timeout or cancelled")
-				return
-			default:
-			}
 		}
 		waitErr := cmd.Wait()
 		status := taskruntime.StatusCompleted

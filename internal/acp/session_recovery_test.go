@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/engine/safety"
 	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
@@ -142,7 +145,7 @@ func TestInitializeAdvertisesWhatTheServerDoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	caps := got.AgentCapabilities
-	for _, name := range []string{"list", "resume", "close"} {
+	for _, name := range []string{"list", "resume", "close", "delete", "title"} {
 		if caps.SessionCapabilities[name] == nil {
 			t.Errorf("sessionCapabilities.%s is missing", name)
 		}
@@ -162,13 +165,14 @@ func TestLoadReplaysToolActivityWithoutRunningIt(t *testing.T) {
 	}
 	save(t, &session.Session{ID: "saved", CWD: cwd, Messages: []session.Message{
 		{Role: "user", Content: "fix it"},
-		{Role: "assistant", Thinking: " ", ToolUse: []contracts.ToolCall{
+		{Role: "assistant", Content: " ", Thinking: " ", ToolUse: []contracts.ToolCall{
 			call("a", "Read", map[string]any{"file_path": "x.go"}),
 			call("b", "Bash", map[string]any{"command": "deploy " + secret}),
 		}},
-		{Role: "user", ToolResults: []contracts.ToolResult{{ToolUseID: "a", Content: "package x"}, {ToolUseID: "b", Content: "boom", IsError: true}}},
+		{Role: "user", Content: "package x", ToolResults: []contracts.ToolResult{{ToolUseID: "a", Content: "package x"}}},
+		{Role: "user", Content: "boom", ToolResults: []contracts.ToolResult{{ToolUseID: "b", Content: "boom", IsError: true}}},
 		{Role: "assistant", Content: "again", ToolUse: []contracts.ToolCall{call("a", "Read", map[string]any{"file_path": "/abs/y.go"})}},
-		{Role: "user", ToolResults: []contracts.ToolResult{{ToolUseID: "a", Content: "package y"}}},
+		{Role: "user", Content: "package y", Images: []string{"data:image/png;base64,AAAA"}, ToolResults: []contracts.ToolResult{{ToolUseID: "a", Content: "package y"}}},
 		{Role: "assistant", ToolUse: []contracts.ToolCall{call("c", "Bash", map[string]any{"command": "sleep"})}},
 	}})
 
@@ -189,13 +193,14 @@ func TestLoadReplaysToolActivityWithoutRunningIt(t *testing.T) {
 		}
 		got = append(got, strings.Join(line, " | "))
 	}
-	want := []string{
+	want := []string{ // the usage comes after the reply
 		"user_message_chunk fix it",
 		"a | completed | Read | package x | " + filepath.Join(cwd, "x.go"),
 		"b | failed | Bash | boom",
 		"agent_message_chunk again",
 		"a#2 | completed | Read | package y | /abs/y.go",
 		"c | failed | Bash | No result was recorded: the turn was interrupted.",
+		"usage_update ",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("replay:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -229,12 +234,117 @@ func TestResumeRestoresWithoutReplay(t *testing.T) {
 	cwd := t.TempDir()
 	save(t, &session.Session{ID: "saved", CWD: cwd, Messages: []session.Message{{Role: "user", Content: "hello"}, {Role: "assistant", Content: "hi"}}})
 	msgs := runServerWith(t, srv, []string{request(1, "session/resume", map[string]any{"sessionId": "saved", "cwd": cwd})})
-	if got := updates(t, msgs); len(got) != 0 {
-		t.Fatalf("resume sent %v", got)
+	if got := updates(t, msgs); len(got) != 1 || got[0]["sessionUpdate"] != "usage_update" {
+		t.Fatalf("resume sent %v, want only the usage", got)
 	}
 	var loaded LoadSessionResult
 	if err := json.Unmarshal(replyTo(t, msgs, 1).Result, &loaded); err != nil || loaded.MessageCount != 2 {
 		t.Fatalf("resume = %+v, %v", loaded, err)
+	}
+}
+
+func TestLoadIncludesTheTurnACrashCutOff(t *testing.T) {
+	srv := durableServer(t, nil)
+	cwd := t.TempDir()
+	save(t, &session.Session{ID: "crashed", CWD: cwd, Messages: []session.Message{{Role: "user", Content: "one"}, {Role: "assistant", Content: "two"}}})
+	wal, err := session.NewWAL("crashed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wal.Append(session.Message{Role: "user", Content: "three"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := wal.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	msgs := runServerWith(t, srv, []string{request(1, "session/load", map[string]any{"sessionId": "crashed", "cwd": cwd, "mcpServers": []any{}})})
+	if reply := replyTo(t, msgs, 1); reply.Error != nil {
+		t.Fatalf("load: %+v", reply.Error)
+	}
+	var got []string
+	for _, u := range updates(t, msgs) {
+		if u["sessionUpdate"] != "usage_update" {
+			got = append(got, textOf(u))
+		}
+	}
+	if want := []string{"one", "two", "three"}; !slices.Equal(got, want) {
+		t.Fatalf("replayed %q, want %q", got, want)
+	}
+}
+
+// killTool copies the state folder the second time it runs. The copy is what is
+// left if Reflect gets killed at that moment.
+type killTool struct {
+	state string
+	runs  *atomic.Int32
+}
+
+func (killTool) Name() string               { return "LS" }
+func (killTool) Description() string        { return "test tool" }
+func (killTool) Parameters() map[string]any { return map[string]any{"type": "object"} }
+func (k killTool) Execute(context.Context, json.RawMessage) (string, error) {
+	if k.runs.Add(1) == 2 {
+		if err := os.CopyFS(k.state, os.DirFS(os.Getenv("REFLECT_STATE_DIR"))); err != nil {
+			return "", err
+		}
+	}
+	return "app.go", nil
+}
+
+func TestLoadIncludesTheTurnThatWasRunning(t *testing.T) {
+	call := func(id string) []types.RelayStreamEvent {
+		return []types.RelayStreamEvent{{Type: "tool_call", ToolCall: &types.ToolCall{ID: id, Name: "LS", Arguments: map[string]any{}}}, {Type: "done", StopReason: "tool_use"}}
+	}
+	client := &scriptedClient{turns: [][]types.RelayStreamEvent{call("a"), call("b"), {{Type: "content", Content: "There is one file."}, {Type: "done", StopReason: "end_turn"}}}}
+	var runs atomic.Int32
+	left := t.TempDir()
+	srv := durableServer(t, client, killTool{left, &runs})
+	build := srv.workspaceFactory
+	srv.workspaceFactory = func(cwd string) (*engine.Session, error) {
+		s, err := build(cwd)
+		if err == nil {
+			s.PermSvc().SetAutonomy(safety.AutonomyYOLO)
+		}
+		return s, err
+	}
+	cwd := t.TempDir()
+	save(t, &session.Session{ID: "saved", CWD: cwd, Name: "Files", Messages: []session.Message{{Role: "user", Content: "hello"}, {Role: "assistant", Content: "hi"}}})
+	load := request(1, "session/load", map[string]any{"sessionId": "saved", "cwd": cwd, "mcpServers": []any{}})
+	msgs := runServerWith(t, srv, []string{load, request(2, "session/prompt", map[string]any{"sessionId": "saved", "prompt": []any{map[string]any{"type": "text", "text": "look around"}}})})
+	if reply := replyTo(t, msgs, 2); reply.Error != nil || runs.Load() != 2 {
+		t.Fatalf("prompt: %+v after %d tool runs", reply.Error, runs.Load())
+	}
+	if files, err := filepath.Glob(filepath.Join(os.Getenv("REFLECT_STATE_DIR"), "sessions", "*.wal")); err != nil || len(files) > 0 {
+		t.Errorf("left after the save: %v, %v", files, err)
+	}
+
+	srv = durableServer(t, client, killTool{left, &runs})
+	t.Setenv("REFLECT_STATE_DIR", left)
+	msgs = runServerWith(t, srv, []string{load})
+	if reply := replyTo(t, msgs, 1); reply.Error != nil {
+		t.Fatalf("load: %+v", reply.Error)
+	}
+	var got []string
+	for _, u := range updates(t, msgs) {
+		if u["sessionUpdate"] == "usage_update" {
+			continue
+		}
+		line := fmt.Sprint(u["sessionUpdate"], " ", textOf(u))
+		if id := u["toolCallId"]; id != nil {
+			line = fmt.Sprint(u["sessionUpdate"], " ", id, " ", u["status"])
+		}
+		got = append(got, line)
+	}
+	want := []string{
+		"user_message_chunk hello", "agent_message_chunk hi", "user_message_chunk look around",
+		"tool_call a completed", "tool_call b failed",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("replayed %q, want %q", got, want)
+	}
+	if runs.Load() != 2 {
+		t.Errorf("loading the session ran a tool again")
 	}
 }
 
@@ -314,6 +424,7 @@ func TestPromptTellsHowTheTurnEnded(t *testing.T) {
 	}{
 		{"complete", "end_turn", "", []types.RelayStreamEvent{text, {Type: "done", StopReason: "end_turn"}}},
 		{"cut off", "max_tokens", "", []types.RelayStreamEvent{text, {Type: "done", StopReason: "length"}}},
+		{"declined", "refusal", "", []types.RelayStreamEvent{text, {Type: "done", StopReason: "content_filter"}}},
 		{"turn limit", "max_turn_requests", "", call},
 		{"provider failure", "", "invalid api key", []types.RelayStreamEvent{text, {Type: "error", Error: "invalid api key"}}},
 	} {

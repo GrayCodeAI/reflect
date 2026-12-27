@@ -27,6 +27,7 @@ import (
 	cloud "github.com/GrayCodeAI/reflect/internal/platform/cloud"
 	"github.com/GrayCodeAI/reflect/internal/plugin"
 	"github.com/GrayCodeAI/reflect/internal/session"
+	"github.com/GrayCodeAI/reflect/internal/verifyloop"
 	"github.com/spf13/cobra"
 )
 
@@ -48,14 +49,24 @@ var (
 	execSteerFile    string
 	execRecipePath   string
 	execSpace        string
+	execVerify       bool
 )
 
 // ExitCodeError wraps a non-zero exit code so it can be returned from RunE
 // instead of calling os.Exit directly. This allows deferred cleanup (worktree
 // removal, global state restoration) to run before the process exits.
 type ExitCodeError struct {
-	Code int
-	Err  error
+	Code   int
+	Err    error
+	signal os.Signal
+}
+
+// Exit ends Reflect the way the command ended.
+func (e *ExitCodeError) Exit() {
+	if e.signal != nil {
+		endBy(e.signal)
+	}
+	os.Exit(e.Code)
 }
 
 func (e *ExitCodeError) Error() string {
@@ -81,8 +92,9 @@ type ExecResult struct {
 	Branch     string `json:"branch,omitempty"`
 	// Error says why ExitCode isn't 0; StopReason is set when the run ended
 	// before the task was finished (engine.StopReason).
-	Error      string `json:"error,omitempty"`
-	StopReason string `json:"stop_reason,omitempty"`
+	Error        string                   `json:"error,omitempty"`
+	StopReason   string                   `json:"stop_reason,omitempty"`
+	Verification []verifyloop.RoundResult `json:"verification,omitempty"`
 }
 
 var execCmd = &cobra.Command{
@@ -99,6 +111,8 @@ Use --output ndjson for the typed NDJSON contract (one JSON event per line:
 session_start, message_delta/final, tool_start/end, usage, error, done).
 Use --steer-file to feed guidance into the live run between tool batches.
 Use --recipe file.yaml to run a versioned recipe (instructions, mcp_servers, skills, params).
+Use --verify in a trusted local workspace to run its tests and feed failures
+back for bounded repairs. No tests or unresolved failures exit non-zero.
 
 Autonomy Levels:
   supervised (default)  Ask for permission on every tool call
@@ -110,6 +124,7 @@ Autonomy Levels:
 Examples:
   reflect exec "analyze this codebase"
   reflect exec --auto full "fix the tests and commit"
+  reflect exec --verify --auto semi --json "fix the parser"
   reflect exec --json "what files are in src/"
   reflect exec --ephemeral --json "run tests and report" > result.json
   echo "explain main.go" | reflect exec -
@@ -126,6 +141,7 @@ func init() {
 	execCmd.Flags().StringVar(&execAutoLevel, "auto", "", "Autonomy level: supervised|basic|semi|full|yolo")
 	execCmd.Flags().StringVarP(&execModel, "model", "m", "", "Model ID to use")
 	execCmd.Flags().IntVar(&execMaxTurns, "max-turns", 0, "Maximum agentic turns (0 = unlimited)")
+	execCmd.Flags().DurationVar(&timeout, "timeout", 0, "Time budget for the agent run, including verification (e.g. 5m)")
 	execCmd.Flags().StringVar(&execAgent, "agent", "", "Agent persona to use (from Reflect user state)")
 	execCmd.Flags().StringVarP(&execSessionID, "session-id", "s", "", "Continue an existing session")
 	execCmd.Flags().StringVar(&resumeID, "resume", "", "Resume a session by ID (use --session-id to name a fork)")
@@ -142,6 +158,7 @@ func init() {
 	execCmd.Flags().StringVar(&execSteerFile, "steer-file", "", "Feed steering guidance from a file ('-' for live stdin lines): each non-empty line splices into the run between tool batches")
 	execCmd.Flags().StringVar(&execRecipePath, "recipe", "", "Run a versioned recipe YAML file (instructions, mcp_servers, skills, params)")
 	execCmd.Flags().StringVar(&execSpace, "space", "", "Assign this session to a local Space group (e.g. --space work)")
+	execCmd.Flags().BoolVar(&execVerify, "verify", false, "Run trusted project tests and retry repairs within the verification budget")
 }
 
 func runExec(command *cobra.Command, args []string) error {
@@ -158,6 +175,9 @@ func runExec(command *cobra.Command, args []string) error {
 	}
 	if err := validateExecSpace(execSpace, execFanout); err != nil {
 		return err
+	}
+	if execVerify && (execFanout > 1 || execFanoutApply != "") {
+		return errors.New("--verify needs a single run. Use --fanout-verify-cmd with --fanout")
 	}
 	var recipe *Recipe
 	if execRecipePath != "" {
@@ -196,6 +216,13 @@ func runExec(command *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if execVerify && (plan.Choice("tools") == "tools.ssh" || (ghaCtx.Active && !ghaCtx.Trusted)) {
+		return errors.New("--verify requires a trusted local run")
+	}
+	comparison, err := execComparison(command, plan.Choice("model"), recipeModel(recipe))
+	if err != nil {
+		return err
+	}
 	if (execFanout > 1 || execWorktree) && (plan.Choice("tools") == "tools.ssh" || execSessionID != "" || resumeID != "" || continueFlag || forkSessionFlag || sessionIDFlag != "") {
 		return errors.New("local worktree isolation requires a fresh local session")
 	}
@@ -221,8 +248,27 @@ func runExec(command *cobra.Command, args []string) error {
 
 	// Worktree isolation: create a temporary worktree and chdir into it
 	var wtPath, wtBranch string
+	var sourceVerify *verifyloop.Config
 	if execWorktree {
-		cwd, _ := os.Getwd()
+		cwd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		if execVerify {
+			// Trust the source of this fresh checkout for the requested
+			// tests only. Never add temporary directories to the trust store.
+			root, err := workGit(cwd, "rev-parse", "--show-toplevel")
+			if err != nil {
+				return fmt.Errorf("find source of test worktree: %w", err)
+			}
+			if err := requireVerificationTrust(root); err != nil {
+				return err
+			}
+			// The temporary checkout's parents are outside the project.
+			// Do not let their settings supply a different test command.
+			cfg := reflectconfig.LoadSettings().VerifyLoopConfig()
+			sourceVerify = &cfg
+		}
 		base := getCurrentBranch(cwd)
 		branch := execWorktreeName
 		if branch == "" {
@@ -234,17 +280,15 @@ func runExec(command *cobra.Command, args []string) error {
 			return fmt.Errorf("worktree: %w", wtErr)
 		}
 		wtBranch = branch
-		defer cleanupExecWorktree(cwd, wtPath)
+		defer cleanupExecWorktree(cwd, wtPath, branch)
 		if chdirErr := os.Chdir(wtPath); chdirErr != nil {
 			return fmt.Errorf("chdir worktree: %w", chdirErr)
 		}
 		defer func() { _ = os.Chdir(cwd) }()
 	}
 
-	ctx := command.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx, stop := interruptible(command.Context())
+	defer stop()
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
@@ -278,6 +322,11 @@ func runExec(command *cobra.Command, args []string) error {
 		settings = reflectconfig.LoadGlobalSettings()
 	}
 	applyRecipeToSettings(recipe, &settings)
+	if execVerify && wtPath == "" {
+		if err := requireVerificationTrust(cwd); err != nil {
+			return err
+		}
+	}
 	prompt, err = expandExecSkill(prompt)
 	if err != nil {
 		return err
@@ -314,6 +363,9 @@ func runExec(command *cobra.Command, args []string) error {
 		effectiveModel = execModel
 	}
 	if agentModel != "" {
+		if comparison != nil {
+			return errors.New("--auto-model conflicts with the agent's explicit model")
+		}
 		effectiveModel = agentModel
 	}
 
@@ -334,11 +386,20 @@ func runExec(command *cobra.Command, args []string) error {
 	// writes or Bash without approval. Maintainers can opt out with
 	// REFLECT_GHA_TRUST_EVENT=1.
 	if ghaCtx.Active && !ghaCtx.Trusted {
+		sess.SetVerifyLoopConfig(verifyloop.Config{})
 		const ceiling = safety.AutonomyManual
 		if sess.PermSvc().RuntimeState().Autonomy > ceiling {
 			fmt.Fprintf(os.Stderr, "%s\n", auditTint(fmt.Sprintf("reflect: untrusted GitHub event (author_association=%q); capping autonomy at %s", ghaCtx.AuthorAssociation, ceiling), warnAmber))
 			sess.PermSvc().SetAutonomy(ceiling)
 		}
+	}
+	if execVerify {
+		cfg := sess.VerifyLoopConfig()
+		if sourceVerify != nil {
+			cfg = *sourceVerify
+		}
+		cfg.RequireTests = true
+		sess.SetVerifyLoopConfig(cfg)
 	}
 
 	// Exec has no interactive approval UI. The central PermissionEngine already
@@ -352,8 +413,21 @@ func runExec(command *cobra.Command, args []string) error {
 		}
 	})
 
+	if warning := record.RecoveryWarning(); warning != "" {
+		command.PrintErrln(warning)
+	}
 	if err := restoreExecRecord(sess, record); err != nil {
 		return fmt.Errorf("resume session %s: %w", record.ID, err)
+	}
+	if comparison != nil {
+		if err := applyModelComparison(ctx, settings, sess, *comparison); err != nil {
+			return fmt.Errorf("--auto-model: %w", err)
+		}
+		effectiveModel = sess.Model()
+		command.PrintErrf("Selected %s\n", comparison.Explanation())
+	}
+	if !execEphemeral {
+		sess.KeepWAL(record.ID)
 	}
 	// Add the user prompt
 	sess.AddUser(prompt)
@@ -376,6 +450,8 @@ func runExec(command *cobra.Command, args []string) error {
 	var response strings.Builder
 	var totalIn, totalOut, turns, cacheRead, cacheWrite int
 	var execErr, stopReason string
+	var verification []verifyloop.RoundResult
+	var sawDone bool
 	jsonEnc := json.NewEncoder(os.Stdout)
 
 	// G38 NDJSON contract: typed events, one JSON object per line on stdout.
@@ -441,6 +517,9 @@ func runExec(command *cobra.Command, args []string) error {
 				})
 			}
 		case "tool_result":
+			if ev.Verification != nil {
+				verification = append(verification, *ev.Verification)
+			}
 			if execOutputFormat == "text" && !IsQuiet() {
 				content := ev.Content
 				if utf8.RuneCountInString(content) > 500 {
@@ -456,6 +535,7 @@ func runExec(command *cobra.Command, args []string) error {
 				})
 			}
 		case "done":
+			sawDone = true
 			// A run stopped by a limit is not a completed task, and scripts
 			// only have the exit code to tell.
 			if err := ev.Incomplete(); err != nil && execErr == "" {
@@ -471,26 +551,44 @@ func runExec(command *cobra.Command, args []string) error {
 		}
 	}
 
+	if execErr == "" {
+		switch {
+		case ctx.Err() != nil:
+			execErr, stopReason = ctx.Err().Error(), string(engine.StopCancelled)
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				stopReason = string(engine.StopTimeout)
+			}
+		case !sawDone:
+			execErr = "agent stream ended without a terminal result"
+		case execVerify && (len(verification) == 0 || !verification[len(verification)-1].Passed):
+			execErr, stopReason = "required verification did not pass", string(engine.StopChecksFailed)
+		}
+	}
 	exitCode := 0
 	if execErr != "" {
 		exitCode = 1
+	}
+	signalled := interruptedBy(ctx)
+	if signalled != nil {
+		execErr, exitCode, stopReason = signalled.Error(), signalled.Code, string(engine.StopCancelled)
 	}
 	sessionID := record.ID
 
 	if ndEmitter != nil {
 		ndEmitter.finish(ExecResult{
-			SessionID:  sessionID,
-			Response:   response.String(),
-			ExitCode:   exitCode,
-			TokensIn:   totalIn,
-			TokensOut:  totalOut,
-			TurnsTaken: turns,
-			Duration:   time.Since(start).Round(time.Millisecond).String(),
-			Model:      effectiveModel,
-			Worktree:   wtPath,
-			Branch:     wtBranch,
-			Error:      execErr,
-			StopReason: stopReason,
+			SessionID:    sessionID,
+			Response:     response.String(),
+			ExitCode:     exitCode,
+			TokensIn:     totalIn,
+			TokensOut:    totalOut,
+			TurnsTaken:   turns,
+			Duration:     time.Since(start).Round(time.Millisecond).String(),
+			Model:        effectiveModel,
+			Worktree:     wtPath,
+			Branch:       wtBranch,
+			Error:        execErr,
+			StopReason:   stopReason,
+			Verification: verification,
 		}, response.String())
 	}
 
@@ -539,6 +637,12 @@ func runExec(command *cobra.Command, args []string) error {
 			}
 			fmt.Fprintf(os.Stderr, "%s\n", auditTint(summary, textMuted))
 		}
+		if signalled != nil {
+			if !execEphemeral {
+				_, _ = fmt.Fprintf(os.Stderr, "The session is saved. Resume with reflect exec --resume %s \"...\"\n", sessionID)
+			}
+			return signalled
+		}
 		if exitCode != 0 {
 			return fmt.Errorf("exec failed: %s", execErr)
 		}
@@ -547,18 +651,19 @@ func runExec(command *cobra.Command, args []string) error {
 
 	if execOutputFormat == "json" || execOutputFormat == "stream-json" {
 		result := ExecResult{
-			SessionID:  sessionID,
-			Response:   response.String(),
-			ExitCode:   exitCode,
-			TokensIn:   totalIn,
-			TokensOut:  totalOut,
-			TurnsTaken: turns,
-			Duration:   time.Since(start).Round(time.Millisecond).String(),
-			Model:      effectiveModel,
-			Worktree:   wtPath,
-			Branch:     wtBranch,
-			Error:      execErr,
-			StopReason: stopReason,
+			SessionID:    sessionID,
+			Response:     response.String(),
+			ExitCode:     exitCode,
+			TokensIn:     totalIn,
+			TokensOut:    totalOut,
+			TurnsTaken:   turns,
+			Duration:     time.Since(start).Round(time.Millisecond).String(),
+			Model:        effectiveModel,
+			Worktree:     wtPath,
+			Branch:       wtBranch,
+			Error:        execErr,
+			StopReason:   stopReason,
+			Verification: verification,
 		}
 		if execOutputFormat == "stream-json" {
 			_ = jsonEnc.Encode(map[string]interface{}{
@@ -575,6 +680,9 @@ func runExec(command *cobra.Command, args []string) error {
 		}
 	}
 
+	if signalled != nil {
+		return signalled
+	}
 	if exitCode != 0 {
 		return &ExitCodeError{Code: exitCode, Err: fmt.Errorf("exec failed: %s", execErr)}
 	}
@@ -907,6 +1015,13 @@ func dispatchSkill(runner skillRunner, prompt string) (string, error) {
 	return rendered, nil
 }
 
+func requireVerificationTrust(path string) error {
+	if engine.ProjectTrust(path).Blocked {
+		return fmt.Errorf("--verify runs project code. Review the workspace before using reflect trust add %q", path)
+	}
+	return nil
+}
+
 func createExecWorktree(repoDir, baseBranch, branch string) (string, error) {
 	cmd := exec.CommandContext(context.Background(), "mktemp", "-d")
 	out, err := cmd.Output()
@@ -923,13 +1038,18 @@ func createExecWorktree(repoDir, baseBranch, branch string) (string, error) {
 	return wtPath, nil
 }
 
-func cleanupExecWorktree(repoDir, wtPath string) {
+// cleanupExecWorktree removes the run's worktree unless it holds uncommitted
+// work, which exists nowhere else. Without --force git makes that check.
+// Commits stay on the branch either way.
+func cleanupExecWorktree(repoDir, wtPath, branch string) {
 	if wtPath == "" {
 		return
 	}
-	cmd := exec.CommandContext(context.Background(), "git", "worktree", "remove", "--force", wtPath) // #nosec G204 -- fixed git executable
+	cmd := exec.CommandContext(context.Background(), "git", "worktree", "remove", wtPath) // #nosec G204 -- fixed git executable
 	cmd.Dir = repoDir
-	_ = cmd.Run()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "reflect: kept worktree %s (branch %s): %s\n", wtPath, branch, strings.TrimSpace(string(out)))
+	}
 }
 
 // randomHex returns a hex-encoded string of n random bytes.

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/trust"
 )
 
@@ -269,11 +270,11 @@ func (dm *DynamicPluginManager) Activate(name string) error {
 				c.Env = pluginHookEnv(dp.Path, name, data)
 				if hookAsync {
 					go func() {
-						_ = c.Run()
+						_ = procgroup.Run(c)
 					}()
 					return nil
 				}
-				out, err := c.CombinedOutput()
+				out, err := procgroup.CombinedOutput(c)
 				if err != nil {
 					return fmt.Errorf("hook %s failed: %w\n%s", hookEvent, err, string(out))
 				}
@@ -545,7 +546,6 @@ func (dm *DynamicPluginManager) startDaemon(dp *DynamicPlugin) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, cmdPath) // #nosec G204 -- cmdPath is the locally installed plugin's own entrypoint binary, resolved from its manifest/directory, not external input
 	cmd.Dir = dp.Path
-	cmd.WaitDelay = time.Second
 	cmd.Env = pluginHookEnv(dp.Path, dp.Name, nil)
 
 	stdin, err := cmd.StdinPipe()
@@ -560,7 +560,7 @@ func (dm *DynamicPluginManager) startDaemon(dp *DynamicPlugin) error {
 		return fmt.Errorf("create stdout pipe: %w", err)
 	}
 
-	if err := cmd.Start(); err != nil {
+	if err := procgroup.Start(cmd); err != nil {
 		cancel()
 		return fmt.Errorf("start plugin daemon: %w", err)
 	}
@@ -631,14 +631,13 @@ func (dm *DynamicPluginManager) callInstalledDaemon(ctx context.Context, dp *Dyn
 	}
 	cmd := exec.CommandContext(ctx, filepath.Join(dp.Path, dp.ManifestV2.Entrypoint)) // #nosec G204 -- entrypoint of explicitly activated, scoped plugin.
 	cmd.Dir = dp.Path
-	cmd.WaitDelay = time.Second
 	cmd.Env = pluginHookEnv(dp.Path, dp.Name, nil)
 	cmd.Stdin = bytes.NewReader(append(data, '\n'))
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return "", err
 	}
-	if err := cmd.Start(); err != nil {
+	if err := procgroup.Start(cmd); err != nil {
 		return "", err
 	}
 	// A daemon can remain alive to receive another request; this invocation
@@ -710,7 +709,6 @@ func (dm *DynamicPluginManager) executeSubprocessTool(ctx context.Context, dp *D
 
 	cmd := exec.CommandContext(ctx, parts[0], parts[1:]...) // #nosec G204 -- tool.Command comes from the plugin's own manifest, trusted like other plugin config
 	cmd.Dir = dp.Path
-	cmd.WaitDelay = time.Second
 	cmd.Env = pluginHookEnv(dp.Path, dp.Name, nil)
 
 	if input != nil {
@@ -726,7 +724,7 @@ func (dm *DynamicPluginManager) executeSubprocessTool(ctx context.Context, dp *D
 	var stdout, stderr cappedBuffer
 	stdout.maxBytes, stderr.maxBytes = maxPluginOutputBytes, maxPluginOutputBytes
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	err := procgroup.Run(cmd)
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return "", fmt.Errorf("tool %q timed out after %s", tool.Name, timeout)

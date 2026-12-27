@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -23,12 +24,9 @@ func (h *hunksSubcommand) Handle(m *chatModel, args []string, text string) (tea.
 		m.messages = append(m.messages, displayMsg{role: "system", content: "Hunk tracking is not enabled for this session.\n" + hunkreview.BlindSpotNotice})
 		return m, nil
 	}
-	// A stale tracker from a previous turn/session is replaced when the
-	// session ID changes (e.g. after /new or /resume).
 	tr := m.session.HunkTracker()
-	if m.sessionID != "" && tr.SessionID() != m.sessionID {
-		tr = hunkreview.NewTracker(tr.Root(), m.sessionID)
-		m.session.SetHunkTracker(tr)
+	if incomplete := tr.IncompleteFiles(); len(incomplete) > 0 {
+		m.messages = append(m.messages, displayMsg{role: "warning", content: "Cannot review or restore incomplete file checkpoints for " + strings.Join(incomplete, ", ")})
 	}
 	if m.hunkPicker == nil {
 		m.hunkPicker = NewHunkPicker(tr)
@@ -40,7 +38,7 @@ func (h *hunksSubcommand) Handle(m *chatModel, args []string, text string) (tea.
 		return m, nil
 	}
 	if len(m.hunkPicker.hunks) == 0 {
-		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("No agent hunks this turn.\n%s", hunkreview.BlindSpotNotice)})
+		m.messages = append(m.messages, displayMsg{role: "system", content: fmt.Sprintf("No reviewable text hunks this turn.\n%s", hunkreview.BlindSpotNotice)})
 		m.hunkPicker.Close()
 		return m, nil
 	}

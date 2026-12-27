@@ -107,7 +107,7 @@ func TestPrepareSession_ResumeUsesRecoveryPath(t *testing.T) {
 	forkSessionFlag = false
 
 	sess := engine.NewSession("test-provider", "test-model", "system", nil)
-	id, loaded, err := prepareSession(sess)
+	id, loaded, _, err := prepareSession(sess)
 	if err != nil {
 		t.Fatalf("prepareSession() error = %v", err)
 	}
@@ -124,6 +124,63 @@ func TestPrepareSession_ResumeUsesRecoveryPath(t *testing.T) {
 	walPath := filepath.Join(os.Getenv("REFLECT_STATE_DIR"), "sessions", saved.ID+".wal")
 	if _, err := os.Stat(walPath); !os.IsNotExist(err) {
 		t.Fatalf("expected stale WAL to be removed, stat err = %v", err)
+	}
+}
+
+func TestPrepareSession_ContinueIncludesTheTurnACrashCutOff(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	t.Chdir(t.TempDir())
+	oldResumeID, oldContinueFlag := resumeID, continueFlag
+	t.Cleanup(func() { resumeID, continueFlag = oldResumeID, oldContinueFlag })
+	resumeID, continueFlag = "", true
+
+	if err := session.Save(&session.Session{ID: "crashed", Messages: []session.Message{{Role: "user", Content: "one"}, {Role: "assistant", Content: "two"}}}); err != nil {
+		t.Fatal(err)
+	}
+	wal, err := session.NewWAL("crashed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wal.Append(session.Message{Role: "user", Content: "three"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := wal.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	sess := engine.NewSession("test-provider", "test-model", "system", nil)
+	if _, _, _, err := prepareSession(sess); err != nil {
+		t.Fatal(err)
+	}
+	messages := sess.RawMessages()
+	if len(messages) != 3 || messages[2].Content != "three" {
+		t.Fatalf("continued conversation = %+v, want all three messages", messages)
+	}
+}
+
+func TestPrepareSessionKeepsASessionThatHasTheRequestedID(t *testing.T) {
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	oldResumeID, oldContinueFlag, oldSessionIDFlag := resumeID, continueFlag, sessionIDFlag
+	t.Cleanup(func() { resumeID, continueFlag, sessionIDFlag = oldResumeID, oldContinueFlag, oldSessionIDFlag })
+	resumeID, continueFlag, sessionIDFlag = "", false, "audit"
+
+	if err := session.Save(&session.Session{ID: "audit", Messages: []session.Message{{Role: "user", Content: "one"}, {Role: "assistant", Content: "two"}}}); err != nil {
+		t.Fatal(err)
+	}
+	sess := engine.NewSession("test-provider", "test-model", "system", nil)
+	id, _, lock, err := prepareSession(sess)
+	if err == nil { // as print mode and the TUI go on
+		sess.AddUser("three")
+		saveRelaySession(id, sess, lock)
+	} else if !strings.Contains(err.Error(), "--resume") {
+		t.Errorf("error does not say how to go on: %v", err)
+	}
+	saved, err := session.Load("audit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Messages) != 2 || saved.Messages[0].Content != "one" {
+		t.Fatalf("--session-id replaced the existing conversation with %+v", saved.Messages)
 	}
 }
 
@@ -145,7 +202,7 @@ func TestPrepareSessionRejectsInvalidSessionID(t *testing.T) {
 	forkSessionFlag = false
 
 	sess := engine.NewSession("test-provider", "test-model", "system", nil)
-	if _, _, err := prepareSession(sess); err == nil {
+	if _, _, _, err := prepareSession(sess); err == nil {
 		t.Fatal("prepareSession accepted an unsafe --session-id")
 	}
 }

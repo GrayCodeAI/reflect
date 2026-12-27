@@ -28,26 +28,9 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/tool"
 )
 
-// sessionWAL is the durability surface the chat model needs from its
-// write-ahead log. Both *session.WAL (per-append fsync) and
-// *session.BatchedWAL (timer-batched fsync) satisfy it; the model uses the
-// batched form so UI-thread appends don't stall on disk.
-type sessionWAL interface {
-	Append(msg session.Message) error
-	Remove() error
-	Close() error
-}
-
-func (m *chatModel) ensureWAL() {
-	if m == nil || m.wal != nil || m.sessionID == "" {
-		return
-	}
-	wal, err := session.NewWAL(m.sessionID)
-	if err != nil {
-		m.recordWALError(err)
-		return
-	}
-	m.wal = wal
+// checkWAL looks whether the engine could log the last messages.
+func (m *chatModel) checkWAL() {
+	m.recordWALError(m.session.Persistence().WAL().Err())
 }
 
 // recordWALError captures the first persistence failure so the user can be
@@ -165,10 +148,14 @@ type (
 	systemPromptContextReadyMsg struct {
 		context string
 	}
-	loopTickMsg   struct{ command string }
+	loopTickMsg struct {
+		id      uint64
+		command string
+	}
 	toolUseMsg    struct{ name, id, summary string }
 	toolResultMsg struct {
 		name, id, content string
+		changes           []engine.FileChange
 		state             engine.ToolState
 	}
 	permissionAskMsg           struct{ req safety.PermissionRequest }
@@ -212,6 +199,7 @@ type displayMsg struct {
 	content                   string
 	timeoutAt                 time.Time // deadline for permission prompts (zero = none)
 	toolID, toolName, summary string
+	preview                   string // bounded, redacted edit preview, never persisted into the conversation
 	toolState                 engine.ToolState
 	resolved                  bool // resolved prompts become compact transcript entries
 }
@@ -256,9 +244,12 @@ type chatModel struct {
 	ref                        *progRef
 	cancel                     context.CancelFunc // cancel current stream
 	sessionID                  string
+	sessionLock                *session.LockFile // keeps every other Reflect out of sessionID
 	messages                   []displayMsg
 	partial                    *strings.Builder
 	waiting                    bool
+	shell                      *shellJob
+	programStatus              *programStatus
 	streamCancelled            bool // user cancelled; suppress late streamDone side effects
 	arrowSeq                   int
 	pendingArrow               *tea.KeyMsg
@@ -291,7 +282,6 @@ type chatModel struct {
 	pendingYOLOConfirm         bool                  // user selected YOLO in the picker; awaiting typed confirmation
 	pendingRewind              *pendingRewindRequest // /rewind <n>|last issued; awaiting typed confirmation
 	durabilityWarning          string                // first WAL persistence failure, surfaced once to the user
-	walSeq                     uint64                // increments for each append; guards async WAL rotation
 	width                      int
 	height                     int
 	quitting                   bool
@@ -356,7 +346,6 @@ type chatModel struct {
 	lastMouseY                   int   // last pointer row (0-based); -1 = unknown; used when Cursor reports stale wheel Y
 	mouseOverride                *bool // runtime /mouse toggle; persisted via settings
 	vim                          *VimState
-	wal                          sessionWAL
 	startedAt                    time.Time // per-turn timer (spinner + turn elapsed)
 	sessionStartedAt             time.Time // whole chat session (footer duration)
 	sessionBootstrapDone         bool
@@ -424,11 +413,13 @@ type chatModel struct {
 	selfImprover *engine.SelfImprover
 	codingSoul   *engine.CodingSoul
 
-	// Loop cancellation
-	loopCancel context.CancelFunc // cancels the current /loop goroutine
-
-	// Parallel agents cancellation
-	parallelCancel context.CancelFunc // cancels running /parallel agents
+	// Messages from a stopped job must not start another command or
+	// clear the cancellation handle of its replacement.
+	loopID         uint64
+	loopIsSpec     bool
+	loopCancel     context.CancelFunc
+	parallelID     uint64
+	parallelCancel context.CancelFunc
 
 	// Background goroutine cancellation
 	bgCancel context.CancelFunc // cancels all background goroutines on quit

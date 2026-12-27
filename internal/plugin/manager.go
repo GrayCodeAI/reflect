@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 )
 
@@ -309,7 +310,7 @@ func (pm *PluginManager) Execute(ctx context.Context, pluginName, toolName strin
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	err := cmd.Run()
+	err := procgroup.Run(cmd)
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return "", fmt.Errorf("tool %q in plugin %q timed out after %s", toolName, pluginName, timeout)

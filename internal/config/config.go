@@ -87,11 +87,20 @@ func BuildWorkspaceStartupContext(cwd string, addDirs []string) string {
 // context that can safely be appended after the initial UI render.
 func BuildDeferredContextWithDirs(addDirs []string) string {
 	cwd, _ := os.Getwd()
+	var parts []string
+	for _, part := range []string{GitContext(), BuildInstructionContext(cwd, addDirs)} {
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// BuildInstructionContext returns the instructions of the user and the project,
+// such as AGENTS.md, for a session in the folder cwd.
+func BuildInstructionContext(cwd string, addDirs []string) string {
 	cwd, extras := WorkspaceContextDirs(cwd, addDirs)
 	var parts []string
-	if git := GitContext(); git != "" {
-		parts = append(parts, git)
-	}
 	// P0-2 multi-level loader, with the P1-3 hierarchy hook: a
 	// paths:-scoped instruction file is kept out of the startup prompt
 	// and delivered on demand (HierarchyForPath) when a matching file

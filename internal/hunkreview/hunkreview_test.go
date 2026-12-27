@@ -322,3 +322,63 @@ func TestRejectHunkConflictKeepsBoth(t *testing.T) {
 		t.Fatalf("conflict must keep user version intact, got %q", data)
 	}
 }
+
+// A removed SQL or Lua comment "-- x" is the diff line "--- x", which looks
+// like the header with the file name.
+func TestRejectHunkRestoresLinesThatLookLikeHeaders(t *testing.T) {
+	root := newRepo(t)
+	f := filepath.Join(root, "db", "my schema.sql")
+	before := "-- users of the shop\ncreate table users (id int);\n++ counter\n"
+	writeFile(t, f, before)
+	gitRun(t, root, "add", ".")
+	gitRun(t, root, "commit", "-m", "initial")
+
+	tr := newTracker(t, root)
+	ctx := context.Background()
+	if err := tr.BeginTurn(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tr.BeforeMutate(f)
+	writeFile(t, f, "create table users (id int);\n")
+	tr.AfterMutate(f)
+
+	hunks, err := tr.Hunks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hunks) != 1 || hunks[0].File != "db/my schema.sql" || hunks[0].Removed != 2 {
+		t.Errorf("hunks = %+v, want one of db/my schema.sql with two removed lines", hunks)
+	}
+	if err := tr.RejectHunk(ctx, hunks[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(f); err != nil || string(got) != before {
+		t.Fatalf("after the undo (%v):\n%s\nwant:\n%s", err, got, before)
+	}
+}
+
+func TestRestoreBaselineKeepsTheFileMode(t *testing.T) {
+	root := newRepo(t)
+	f := filepath.Join(root, "run.sh")
+	writeFile(t, f, "#!/bin/sh\necho one\n")
+	if err := os.Chmod(f, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, root, "add", ".")
+	gitRun(t, root, "commit", "-m", "initial")
+
+	tr := newTracker(t, root)
+	ctx := context.Background()
+	if err := tr.BeginTurn(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tr.BeforeMutate(f)
+	writeFile(t, f, "#!/bin/sh\necho two\n")
+	tr.AfterMutate(f)
+	if err := tr.RestoreBaseline(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status := gitRun(t, root, "status", "--porcelain"); status != "" {
+		t.Fatalf("the file is not as it was: %s\n%s", status, gitRun(t, root, "diff"))
+	}
+}

@@ -303,12 +303,6 @@ func TestHandlePrompt_UnknownSession(t *testing.T) {
 	}
 }
 
-// --- permissionFnFor tests ---
-
-// Note: We can't easily test permissionFnFor timeout because it blocks for 5 minutes
-// waiting for a client response. This is by design - it's a blocking RPC call.
-// The existing integration tests cover the happy path.
-
 // --- routeResponse tests ---
 
 func TestRouteResponse_UnknownID(t *testing.T) {

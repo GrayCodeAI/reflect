@@ -149,3 +149,12 @@ func TestHasShellSyntaxEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestPromptsWithFilenamesNeverRunAsCommands(t *testing.T) {
+	stubCommands(t, "write", "read", "edit", "make", "find", "patch")
+	for _, input := range []string{"Write a new proof.txt file in this workspace", "write notes.txt", "Edit code.go", "read logs.txt", "make the file src/main.go work", "patch my main.go", "find all references to App.tsx"} {
+		if got := ClassifyInput(input); got != ClassAgent {
+			t.Errorf("unsafe classification of %q: %d", input, got)
+		}
+	}
+}

@@ -104,20 +104,48 @@ type LockFile struct {
 	fl   *flock.Flock
 }
 
-// AcquireExistingLock takes the writer lock for a continuation. Since lock
-// files live past release, first verify the session before creating its first
-// lock file. A request for an unknown ID must not leave permanent files.
-// Callers load the current session after acquiring the lock.
+// CheckNewID rejects an ID that still owns a crash journal, even if the
+// session never reached its first save. Call with the destination lock held.
+func CheckNewID(id string) error {
+	if err := ValidateID(id); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(filepath.Join(sessionsDir(), idElem(id)+".wal")); err == nil {
+		return fmt.Errorf("session %q has an unsaved journal; use --resume", id)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if _, err := Load(id); err == nil {
+		return fmt.Errorf("session %q already exists; use --resume", id)
+	} else if !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
+// AcquireExistingLock takes the writer lock for a continuation and moves what a
+// crash left in the WAL into the session file. Since lock files live past
+// release, first verify the session before creating its first lock file. A
+// request for an unknown ID must not leave permanent files. Callers load the
+// current session after acquiring the lock.
 func AcquireExistingLock(id string) (*LockFile, error) {
 	if err := ValidateID(id); err != nil {
 		return nil, err
 	}
 	if _, err := os.Stat(filepath.Join(sessionsDir(), idElem(id)+".lock")); errors.Is(err, os.ErrNotExist) {
-		if _, err := Load(id); err != nil {
+		if _, _, err := loadWithWAL(id); err != nil {
 			return nil, err
 		}
 	}
-	return AcquireLock(id)
+	writer, err := AcquireLock(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := foldWAL(id); err != nil {
+		writer.Release()
+		return nil, err
+	}
+	return writer, nil
 }
 
 // AcquireLock takes the session lock. Returns a *SessionLockedError if
@@ -173,6 +201,11 @@ func (l *LockFile) Release() {
 	}
 	content := fmt.Sprintf("pid=%d released=%s\n", os.Getpid(), time.Now().Format(time.RFC3339))
 	_ = os.WriteFile(l.path, []byte(content), 0o600) // #nosec G304 -- path built from sessionsDir()+session ID, internal lock file
+}
+
+// Held reports whether the lock was acquired and not released since.
+func (l *LockFile) Held() bool {
+	return l != nil && l.fl != nil && l.fl.Locked()
 }
 
 // Refresh updates the lock file's heartbeat (PID + timestamp) so stale-lock

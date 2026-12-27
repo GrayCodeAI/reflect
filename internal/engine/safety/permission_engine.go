@@ -1,6 +1,7 @@
 package safety
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -73,6 +74,9 @@ type PermissionEngine struct {
 	Phase    int
 	Phases   int                     // total number of phases detected from tasks.md
 	PromptFn func(PermissionRequest) // callback to ask user
+	// PromptTimeout denies a request nobody answered in time. Zero means
+	// five minutes; negative waits for as long as the turn runs.
+	PromptTimeout time.Duration
 	// ApprovalHook, when non-nil, persists pending-approval records around
 	// the prompt (approval-as-data, P1-2) and may honor a previously
 	// approved persisted record without re-prompting after revalidation.
@@ -301,6 +305,7 @@ func (pe *PermissionEngine) clone() *PermissionEngine {
 		Classifier:               pe.Classifier,
 		BypassKill:               pe.BypassKill,
 		PromptFn:                 pe.PromptFn,
+		PromptTimeout:            pe.PromptTimeout,
 		ApprovalHook:             pe.ApprovalHook,
 		Metrics:                  pe.Metrics,
 		auditLog:                 pe.auditLog,
@@ -341,7 +346,7 @@ func NewPermissionEngine() *PermissionEngine {
 
 // CheckTool determines if a tool call is allowed, denied, or needs user prompt.
 // Returns (granted bool, denyReason string).
-// If the user must be asked, it blocks on PromptFn with a 5-minute timeout.
+// If the user must be asked, it blocks on PromptFn for up to PromptTimeout.
 //
 // Decision order (P0-1): DryRun → governance ceiling → never-allow →
 // PreToolUse hooks → spec workflow guard (workflow layer) → destructive
@@ -359,7 +364,7 @@ func (pe *PermissionEngine) CheckTool(ctx context.Context, tc ToolCallInfo) (boo
 // the engine so remembered decisions and user approval keep their semantics.
 func (pe *PermissionEngine) CheckToolSnapshot(ctx context.Context, tc ToolCallInfo, snapshot PolicySnapshot) Decision {
 	// Spec-stage gate (proposal C): consulted for preview accuracy.
-	if d, handled := pe.specStageDecision(ctx, tc, canonicalToolName(tc.Name)); handled {
+	if d, handled := pe.SpecStageDecision(ctx, tc, canonicalToolName(tc.Name)); handled {
 		return pe.decorateDecision(tc, d, true)
 	}
 	// Build a fresh engine from the snapshot instead of copying *pe. Copying
@@ -426,7 +431,7 @@ func (pe *PermissionEngine) decorateDecision(tc ToolCallInfo, d Decision, record
 // CheckToolDecision remains the compatibility API that performs the prompt.
 func (pe *PermissionEngine) EvaluateTool(ctx context.Context, tc ToolCallInfo) Decision {
 	// Spec-stage gate (proposal C): consulted for preview accuracy.
-	if d, handled := pe.specStageDecision(ctx, tc, canonicalToolName(tc.Name)); handled {
+	if d, handled := pe.SpecStageDecision(ctx, tc, canonicalToolName(tc.Name)); handled {
 		return pe.decorateDecision(tc, d, false)
 	}
 	// Build a fresh engine with PromptFn nil (so it returns Ask instead of
@@ -873,12 +878,13 @@ func (pe *PermissionEngine) workflowGuard() SpecWorkflowGuard {
 
 // SpecStageDecision is the exported entry point used by the session/tool
 // execution layer. It delegates to the workflow-layer SpecWorkflowGuard.
+// It never prompts: DecisionAsk means that CheckTool has to ask the user.
 func (pe *PermissionEngine) SpecStageDecision(ctx context.Context, tc ToolCallInfo, toolName string) (Decision, bool) {
-	return pe.specStageDecision(ctx, tc, toolName)
-}
-
-func (pe *PermissionEngine) specStageDecision(ctx context.Context, tc ToolCallInfo, toolName string) (Decision, bool) {
-	return pe.workflowGuard().Evaluate(ctx, tc, toolName)
+	guard := pe.workflowGuard()
+	guard.Prompt = func(context.Context, ToolCallInfo, string) Decision {
+		return Decision{Outcome: DecisionAsk, Reason: ReasonUserPrompt, Message: "Permission approval required."}
+	}
+	return guard.Evaluate(ctx, tc, toolName)
 }
 
 func (pe *PermissionEngine) phaseGatesPass() bool {
@@ -936,6 +942,9 @@ func (pe *PermissionEngine) checkPreToolHooks(tc ToolCallInfo) (bool, string) {
 	}
 }
 
+// defaultPromptTimeout is PermissionEngine.PromptTimeout's default.
+const defaultPromptTimeout = 5 * time.Minute
+
 func (pe *PermissionEngine) promptDecision(ctx context.Context, tc ToolCallInfo) Decision {
 	return pe.promptDecisionWithSummary(ctx, tc, ToolSummary(tc.Name, tc.Args))
 }
@@ -967,8 +976,13 @@ func (pe *PermissionEngine) promptDecisionWithSummary(ctx context.Context, tc To
 			Summary:  summary,
 			Identity: ToolIdentity(tc.Name, tc.Args),
 		},
+		Args:     tc.Args,
 		Response: resp,
 	})
+	var expired <-chan time.Time
+	if pe.PromptTimeout >= 0 {
+		expired = time.After(cmp.Or(pe.PromptTimeout, defaultPromptTimeout))
+	}
 	select {
 	case allowed := <-resp:
 		if pending != nil && pe.ApprovalHook != nil {
@@ -984,7 +998,7 @@ func (pe *PermissionEngine) promptDecisionWithSummary(ctx context.Context, tc To
 		return Decision{Outcome: DecisionAllow, Reason: ReasonUserPrompt}
 	case <-ctx.Done():
 		return Decision{Outcome: DecisionDeny, Reason: ReasonUserPrompt, Message: "Permission prompt cancelled."}
-	case <-time.After(5 * time.Minute):
+	case <-expired:
 		return Decision{Outcome: DecisionDeny, Reason: ReasonUserPrompt, Message: "Permission prompt timed out."}
 	}
 }

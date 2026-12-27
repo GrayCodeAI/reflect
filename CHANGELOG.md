@@ -20,11 +20,29 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ### Added
 
+- Control a running `reflect rpc` prompt with `get_state` and targeted `cancel`. Each run has a unique ID and reports whether it completed, failed, was cancelled or stopped early. Control replies can now arrive between streaming events.
+
+- Draft recovery requests Git syncs during publication and flushes changed loose objects and directory entries on Linux. A failed final sync reports uncertainty and preserves the recovery branch.
+- Complete an interrupted draft report with `reflect mission recover ID --finish COMMIT`. Mission lineage lists unconfirmed saves and provides the exact command. Confirmation checks the original branch and commit history without replaying the save.
+- Preview unfinished worker edits with `reflect mission recover ID --feature FEATURE`. Use `--save PREVIEW_KEY` to keep staged and working versions on a new local branch. Review or test the saved tip with `mission diff` or `mission recheck` and `--recovery COMMIT`.
+- Find active and interrupted work in `reflect mission list`. Workers record their checkout before editing, so a fresh process can locate unfinished drafts. Use `reflect mission recheck ID --verify-command COMMAND` to test a saved commit and record a separate result.
+- `reflect mission --verify` checks parallel changes together and starts dependent tasks from the verified result. Use `reflect mission diff ID` to inspect the saved candidate, or select an individual feature and repair attempt.
+- Review mission attempts, commit IDs, retained worktrees and verification results with `reflect mission lineage ID`. Load a private snapshot of a saved task board with `--from-tasks --task-session ID`.
+- Run `reflect tour` offline to review and reverse a sample edit.
+- Review inline file changes in chat and ACP. Use `/hunks` to keep or reject individual edits. Rollback checks for later saves.
+- Save local file checkpoints with `/checkpoint` or `reflect snapshot create`. A restore saves the current tree first. Use `/checkpoint progress` for a model summary.
+- Keep workspace-specific context with `reflect notes`. Compare evaluated models with `reflect models compare` and select one for a single run with `reflect exec --auto-model`.
+- Use `reflect exec --verify` to run bounded checks and repairs with structured results.
+
+- Reflect reports working and waiting states to Rove terminal panes over OSC 7501. Approval, question and sign-in labels omit prompts, commands and credentials.
 - **ACP session recovery:** `session/load` replays tool calls with their results, without running anything again. New `session/resume` restores a session without replaying it. `session/list` returns ACP v1's fields and filters by folder. Sessions offer their work modes in the ACP v1 form.
 - **ACP client MCP servers:** servers in `mcpServers` join the session, and their tools ask for permission. Reflect tells the user about each server it can't use.
 - **`stop_reason`** in `reflect exec` output, daemon chat responses and RPC `agent_settled` events says why a turn ended early.
 
 ### Changed
+
+- Opening a folder leaves `AGENTS.md` alone unless `REFLECT_AUTO_INIT=1` is set. Named session restores create a new session, preserving the original.
+- Esc interrupts active turns, local checks, snapshots and council requests. The session records tool calls and results for recovery after interruption.
 
 - `reflect exec` and `reflect -p` exit with an error when the turn ends before the request is finished: at a turn, usage or output limit, in a loop, or with checks still failing. They used to report success.
 - ACP prompts that fail return a JSON-RPC error instead of the stop reason `refusal`.
@@ -34,6 +52,16 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - Reflect no longer sends a prompt to another provider when the selected one is Ollama or one of your `custom_providers` and can't be used, for example because its key is missing. It stops and says so. It used to switch to any configured provider, cloud ones included, without telling you.
 
 ### Fixed
+
+- Missions keep review branches and unfinished edits. Repairs rerun verification on each new commit, and failing prerequisites block dependent work. Background workers respect the selected autonomy mode. Ctrl+C stops verification and its child processes.
+- An interrupted `reflect spec run --best-of` reports the candidate worktrees. A failed merge keeps the verified winner for inspection. Reflect also stops if the target branch changes or the main checkout becomes dirty.
+- Esc and Ctrl+C stop background loops, spec tasks and parallel workers from the idle chat prompt. Parallel workers start from the current commit and report their individual worktree locations.
+- Worktree creation refuses occupied paths. Cleanup leaves modified, locked and replaced checkouts intact.
+- Recovery keeps completed writes when a later tool in the same batch is interrupted. A missing result is marked unknown before the next prompt. Recovery also respects open sessions and protects unsaved journals from reuse.
+- `reflect verify` requires trust before running discovered project scripts. A recognized failure or empty suite fails verification even when the runner exits zero.
+- `/run`, `/test`, `/lint` and shell commands keep the chat responsive to permission prompts, Esc and Ctrl+C. Cancelling a command keeps your draft. Tests use the process exit status, even when successful output contains the words “exit code”.
+- Direct shell commands stop their child processes on timeout, bound captured output and show failed exit codes alongside diagnostics. Failed commands entered with `!` or in shell mode no longer start an agent turn.
+- `reflect exec --worktree` preserves uncommitted edits and reports where to find them. Memory statistics and retrieval queries now stay in project-specific state outside the checkout.
 
 - `reflect exec --output-format json` exits 1 when the run fails. It used to exit 0.
 - `"tools": true` in a `custom_providers` entry no longer makes every chat with that provider fail.

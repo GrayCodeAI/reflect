@@ -114,8 +114,11 @@ func TestExecuteShellWithTimeout(t *testing.T) {
 	ctx := context.Background()
 	result := ExecuteShellWithTimeout(ctx, "sleep 10", 100*time.Millisecond)
 
-	if result.ExitCode == 0 {
-		t.Error("expected non-zero exit code for timed out command")
+	if result.Duration > 3*time.Second {
+		t.Fatalf("timeout waited for the shell child: %s", result.Duration)
+	}
+	if result.ExitCode != 124 {
+		t.Errorf("timed out command exit code = %d, want 124", result.ExitCode)
 	}
 	if !strings.Contains(result.Stderr, "timed out") {
 		t.Errorf("expected timeout message in stderr, got %q", result.Stderr)
@@ -199,5 +202,19 @@ func TestParsePipeline(t *testing.T) {
 	}
 	if parts[2] != "wc -l" {
 		t.Errorf("expected 'wc -l', got %q", parts[2])
+	}
+}
+
+func TestShellOutputBoundsLongLines(t *testing.T) {
+	out := newShellOutput()
+	for _, s := range []string{"START", strings.Repeat("X", 1<<20), "END"} {
+		n, err := out.Write([]byte(s))
+		if n != len(s) || err != nil {
+			t.Fatalf("write returned %d, %v", n, err)
+		}
+	}
+	got := out.Finish()
+	if !got.Truncated || len(got.Text) > 17<<10 || !strings.HasPrefix(got.Text, "START") || !strings.HasSuffix(got.Text, "END") {
+		t.Fatalf("lost output bounds or diagnostics: retained %d bytes", len(got.Text))
 	}
 }

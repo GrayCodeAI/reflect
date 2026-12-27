@@ -227,3 +227,33 @@ func TestTrimIncompleteTurnKeepsJournalReconstructible(t *testing.T) {
 		t.Fatalf("trimmed transcript = %+v, want just the user message", got)
 	}
 }
+
+func TestJournaledAssistantUsesLiveTurnAndStep(t *testing.T) {
+	log := eventlog.New(nil)
+	ps := NewPersistenceService(nil)
+	ps.SetJournal(log)
+	for turn := 1; turn <= 2; turn++ {
+		log.AppendTurnStart(turn)
+		for step := 1; step <= 2; step++ {
+			log.AppendStepStart(turn, step)
+			ps.AddAssistant("response")
+			log.AppendStepEnd(turn, step)
+		}
+		log.AppendTurnEnd(turn, "completed")
+	}
+	ps.AddAssistant("outside a turn")
+	if err := eventlog.ValidateRelations(log.Snapshot()); err != nil {
+		t.Fatal(err)
+	}
+	wire, err := eventlog.MarshalWire(log.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := eventlog.Rehydrate(wire, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eventlog.ValidateRelations(restored.Snapshot()); err != nil {
+		t.Fatal(err)
+	}
+}

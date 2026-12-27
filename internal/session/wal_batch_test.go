@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -83,5 +84,52 @@ func TestBatchedWAL_Close(t *testing.T) {
 	}
 	if n := countLines(t, path); n != 5 {
 		t.Fatalf("expected 5 lines after close, got %d", n)
+	}
+}
+
+// A save empties the log, unless a message came while it was running.
+func TestSessionWALHoldsWhatNoSaveHas(t *testing.T) {
+	setTestSessionsDir(t, t.TempDir())
+	wal := NewSessionWAL("new", "m", "p", "/work")
+	logged := func() []string {
+		t.Helper()
+		_, messages, err := readWAL(filepath.Join(sessionsDir(), "new.wal"))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return contents(messages)
+	}
+	say := func(content string) {
+		t.Helper()
+		if err := wal.Append(Message{Role: "user", Content: content}); err != nil {
+			t.Fatal(err)
+		}
+		if err := wal.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ids := CheckForRecovery(); len(ids) != 0 {
+		t.Errorf("a session without a message left a log: %v", ids)
+	}
+	say("first")
+	if s, err := RecoverFromWAL("new"); err != nil || s == nil || s.Model != "m" || s.CWD != "/work" {
+		t.Errorf("a session that was never saved recovers as %+v, %v", s, err)
+	}
+	mark := wal.Mark()
+	say("second")
+	wal.RemoveSaved(mark)
+	if got := logged(); !slices.Equal(got, []string{"user: first", "user: second"}) {
+		t.Errorf("after a save without the last message the log has %q", got)
+	}
+	if err := wal.Append(Message{Role: "user", Content: "third"}); err != nil { // not on disk yet
+		t.Fatal(err)
+	}
+	wal.RemoveSaved(wal.Mark())
+	if ids := CheckForRecovery(); len(ids) != 0 {
+		t.Errorf("after a save of everything there is still a log: %v", ids)
+	}
+	say("fourth")
+	if got := logged(); !slices.Equal(got, []string{"user: fourth"}) {
+		t.Errorf("after the next message the log has %q", got)
 	}
 }

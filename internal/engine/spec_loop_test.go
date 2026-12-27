@@ -225,3 +225,75 @@ func TestRunSpecLoopVerifyCmdShellBackpressure(t *testing.T) {
 		t.Fatalf("expected completion with VerifyCmd, got %+v", res)
 	}
 }
+
+func TestRunSpecLoopDoesNotCompleteUncheckedTasks(t *testing.T) {
+	for _, command := range []string{"", "echo password=private; echo '1 failed'"} {
+		repo, path, base, _ := setupSpecLoopFixture(t, "# Tasks\n- [ ] must verify\n")
+		res, err := RunSpecLoop(t.Context(), base, SpecLoopConfig{
+			Slug: "demo-spec", RepoDir: repo, VerifyCmd: command, MaxRetriesPerTask: -1,
+		})
+		if err != nil || res.CompletedCount != 0 || res.RemainingCount != 1 || res.StoppedReason != "verify_failed" || strings.Contains(res.Steps[0].VerifyDetail, "private") {
+			t.Fatalf("unexpected result %+v err=%v", res, err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || !strings.Contains(string(data), "- [ ] must verify") {
+			t.Fatalf("tasks=%s, err=%v", data, err)
+		}
+	}
+}
+
+func TestSpecVerificationRequiresTrustedDiscovery(t *testing.T) {
+	dir := t.TempDir()
+	storage.SetTestDirs(t, t.TempDir())
+	t.Setenv("REFLECT_Y0_FOLDER_TRUST", "1")
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"scripts":{"test":"echo ran > marker"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ok, detail, err := runSpecSliceVerify(t.Context(), SpecLoopConfig{}, spec.Task{}, dir)
+	if ok || err != nil || !strings.Contains(detail, "trust add") {
+		t.Fatalf("pass=%v, detail=%s, err=%v", ok, detail, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "marker")); !os.IsNotExist(err) {
+		t.Fatalf("untrusted runner executed: %v", err)
+	}
+}
+
+func TestBestOfNSpecNeverFallsBackToMainCheckout(t *testing.T) {
+	for _, dirty := range []bool{false, true} {
+		repo, tasksPath, base, _ := setupSpecLoopFixture(t, "- [ ] check changes\n")
+		runSpecGit(t, repo, "init", "-b", "main")
+		runSpecGit(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "base")
+		if dirty {
+			if err := os.WriteFile(filepath.Join(repo, "draft"), []byte("manual"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res, err := RunSpecLoop(t.Context(), base, SpecLoopConfig{
+			Slug: "demo-spec", RepoDir: repo, BestOf: 2,
+			VerifyFn: func(_ context.Context, _ spec.Task, dir string) (bool, string, error) {
+				if dir == repo {
+					t.Error("verification ran in the main checkout")
+					return true, "wrong directory", nil
+				}
+				return false, "failed", os.WriteFile(filepath.Join(dir, "evidence"), []byte("attempt"), 0o600)
+			},
+		})
+		if err != nil || res.FailedCount != 1 || res.CompletedCount != 0 || res.RemainingCount != 1 {
+			t.Fatalf("unexpected task outcome %+v, %v", res, err)
+		}
+		if data, err := os.ReadFile(tasksPath); err != nil || !strings.Contains(string(data), "[ ]") {
+			t.Fatalf("task should be unchecked, got %q, %v", data, err)
+		}
+		if !dirty {
+			paths, err := filepath.Glob(filepath.Join(repo, ".reflect", "worktrees", "*", "evidence"))
+			if err != nil || len(paths) != 2 {
+				t.Fatalf("expected both failed attempts to be recoverable, got %v, %v", paths, err)
+			}
+			for _, path := range paths {
+				if !strings.Contains(res.Steps[0].VerifyDetail, filepath.Dir(path)) {
+					t.Fatalf("missing recovery path in %q", res.Steps[0].VerifyDetail)
+				}
+			}
+		}
+	}
+}

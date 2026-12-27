@@ -5,6 +5,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 )
 
 func TestKillProcessTree_Nil(t *testing.T) {
@@ -26,8 +28,7 @@ func TestKillProcessTree_RunningSubprocess(t *testing.T) {
 		cmd = exec.Command("sleep", "10")
 	}
 
-	prepareCmdSysProcAttr(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := procgroup.Start(cmd); err != nil {
 		t.Fatalf("failed to start test process: %v", err)
 	}
 

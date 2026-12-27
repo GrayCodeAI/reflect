@@ -7,65 +7,80 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/GrayCodeAI/reflect/internal/procgroup"
 )
 
 // createWorktree creates a new git worktree at a temporary path on a new branch
 // derived from baseBranch. It returns the absolute path to the worktree directory.
 func createWorktree(repoDir, baseBranch, branchName string) (string, error) {
+	return createWorktreeContext(context.Background(), repoDir, baseBranch, branchName)
+}
+
+// An interrupted checkout can already contain work, for example from a
+// post-checkout hook. Return its path even on failure so callers can recover it.
+func createWorktreeContext(ctx context.Context, repoDir, baseBranch, branchName string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	// Create a temp directory for the worktree.
 	dir, err := os.MkdirTemp("", "reflect-wt-*")
 	if err != nil {
 		return "", fmt.Errorf("mkdtemp: %w", err)
 	}
 
-	// git worktree add requires the target directory to not exist; MkdirTemp
-	// already created it, so use a subdirectory.
 	wtPath := filepath.Join(dir, "work")
-
-	// #nosec G204 -- binary is the fixed string "git"; branchName/wtPath/baseBranch come from internal caller state, not raw external input
-	cmd := exec.CommandContext(context.Background(), "git", "worktree", "add", "-b", branchName, wtPath, baseBranch) // #nosec G204 -- fixed git executable
+	cmd := exec.CommandContext(ctx, "git", "worktree", "add", "-b", branchName, "--", wtPath, baseBranch) // #nosec G204 -- fixed git executable
 	cmd.Dir = repoDir
-	out, err := cmd.CombinedOutput()
+	out, err := procgroup.CombinedOutput(cmd)
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
 	if err != nil {
-		// Best-effort cleanup of the temp dir; ignore error since we're already in an error path.
-		_ = os.RemoveAll(dir)
+		if _, statErr := os.Lstat(wtPath); !os.IsNotExist(statErr) {
+			return wtPath, fmt.Errorf("git worktree add (kept at %s): %s: %w", wtPath, strings.TrimSpace(string(out)), err)
+		}
+		_ = os.Remove(dir) // only an empty temporary parent
 		return "", fmt.Errorf("git worktree add: %s: %w", strings.TrimSpace(string(out)), err)
 	}
 	return wtPath, nil
 }
 
-// removeWorktree removes a git worktree and its backing branch metadata.
-// It is safe to call on a path that has already been removed.
-func removeWorktree(repoDir, worktreePath string) error {
-	// Remove the worktree reference from git.
-	cmd := exec.CommandContext(context.Background(), "git", "worktree", "remove", "--force", worktreePath) // #nosec G204 -- fixed git executable
+func branchExists(ctx context.Context, repoDir, branch string) bool {
+	cmd := exec.CommandContext(ctx, "git", "show-ref", "--verify", "--quiet", "refs/heads/"+branch) // #nosec G204 -- fixed git executable
 	cmd.Dir = repoDir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		// If the directory is already gone, git may complain. Try pruning instead.
-		prune := exec.CommandContext(context.Background(), "git", "worktree", "prune") // #nosec G204 -- fixed git executable
-		prune.Dir = repoDir
-		_ = prune.Run() // best-effort; ignore error
+	return procgroup.Run(cmd) == nil
+}
 
-		// Also try to clean up the filesystem path directly.
-		_ = os.RemoveAll(worktreePath) // best-effort; ignore error
-		// Clean up the parent temp dir if it is now empty.
-		parent := filepath.Dir(worktreePath)
-		_ = os.Remove(parent) // best-effort; may not be empty
+// removeWorktree leaves the branch available for a later merge.
+func removeWorktree(repoDir, worktreePath string) error {
+	if err := removeCheckout(repoDir, worktreePath); err != nil {
+		return err
+	}
+	parent := filepath.Dir(worktreePath)
+	if filepath.Base(worktreePath) == "work" && strings.HasPrefix(filepath.Base(parent), "reflect-wt-") {
+		_ = os.Remove(parent) // only our empty temporary parent
+	}
+	return nil
+}
 
-		// If the original error was just "not a working tree" that's fine.
-		outStr := strings.TrimSpace(string(out))
-		if strings.Contains(outStr, "is not a working tree") ||
-			strings.Contains(outStr, "No such file or directory") {
+// Let Git protect dirty and locked checkouts. Never delete a directory
+// ourselves when Git refuses to remove it.
+func removeCheckout(repoDir, path string) error {
+	if info, err := os.Lstat(path); err == nil && !info.IsDir() {
+		return fmt.Errorf("worktree path %q is no longer a directory", path)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "worktree", "remove", "--", path) // #nosec G204 -- fixed git executable
+	cmd.Dir = repoDir
+	if out, err := procgroup.CombinedOutput(cmd); err != nil {
+		if _, statErr := os.Lstat(path); os.IsNotExist(statErr) {
 			return nil
 		}
-		return fmt.Errorf("git worktree remove: %s: %w", outStr, err)
+		return fmt.Errorf("git worktree remove (kept at %s): %s: %w", path, strings.TrimSpace(string(out)), err)
 	}
-
-	// Clean up the parent temp dir created by createWorktree.
-	parent := filepath.Dir(worktreePath)
-	_ = os.Remove(parent) // best-effort; may not be empty
-
 	return nil
 }
 

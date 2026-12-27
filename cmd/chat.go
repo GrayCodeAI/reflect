@@ -10,11 +10,9 @@ import (
 	"log/slog"
 	"math/rand"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/engine/safety"
@@ -66,18 +64,20 @@ func genID() string {
 	return fmt.Sprintf("%x", b)
 }
 
-func prepareSession(sess *engine.Session) (string, *session.Session, error) {
+// prepareSession returns the session to work on, restored into sess if it is a
+// saved one, and its lock. The caller keeps the lock as long as it may save, so
+// that no other Reflect can continue the session and overwrite it.
+func prepareSession(sess *engine.Session) (string, *session.Session, *session.LockFile, error) {
 	id := genID()
+	var lock *session.LockFile
+	fail := func(err error) (string, *session.Session, *session.LockFile, error) {
+		lock.Release()
+		return "", nil, nil, err
+	}
+	var err error
 	if sessionIDFlag != "" && resumeID == "" && !continueFlag {
 		if err := session.ValidateID(sessionIDFlag); err != nil {
-			return "", nil, fmt.Errorf("invalid --session-id: %w", err)
-		}
-		if existing, err := session.Load(sessionIDFlag); err == nil {
-			if err := existing.CheckWorkspace(nil); err != nil {
-				return "", nil, err
-			}
-		} else if !errors.Is(err, session.ErrNotFound) {
-			return "", nil, err
+			return fail(fmt.Errorf("invalid --session-id: %w", err))
 		}
 		id = sessionIDFlag
 	}
@@ -86,30 +86,50 @@ func prepareSession(sess *engine.Session) (string, *session.Session, error) {
 		fmt.Fprintf(os.Stderr, "%s\n", auditTint("reflect: --session-id ignored during resume/continue", textMuted))
 	}
 	if resumeID == "" && !continueFlag {
-		return id, nil, nil
+		if !noSessionPersistence {
+			// Any other error will show up again when the chat is saved.
+			var open *session.SessionLockedError
+			if lock, err = session.AcquireLock(id); errors.As(err, &open) {
+				return fail(err)
+			}
+		}
+		if id == sessionIDFlag {
+			if err := session.CheckNewID(id); err != nil {
+				return fail(err)
+			}
+		}
+		if !noSessionPersistence {
+			sess.KeepWAL(id)
+		}
+		return id, nil, lock, nil
 	}
 
-	var (
-		saved *session.Session
-		err   error
-	)
-	if resumeID != "" {
-		saved, _, err = session.ResumeSession(resumeID)
-		// Second return value (recovery note) is intentionally unused:
-		// /recover command handles listing; here we just need the session.
-	} else {
+	source := resumeID
+	if source == "" {
 		cwd, _ := os.Getwd()
-		saved, err = session.LoadLatestForCWD(cwd)
+		session.RecoverInterrupted("") // the latest session may have crashed
+		latest, err := session.LoadLatestForCWD(cwd)
+		if err != nil {
+			return fail(err)
+		}
+		source = latest.ID
 	}
+	if lock, err = lockSource(source); err != nil {
+		return fail(err)
+	}
+	saved, err := session.Load(source)
 	if err != nil {
-		return "", nil, err
+		return fail(fmt.Errorf("cannot load session %s: %w", source, err))
+	}
+	if resumeID != "" && len(saved.Messages) == 0 {
+		return fail(fmt.Errorf("session %s has no messages", source))
 	}
 	if err := saved.CheckWorkspace(nil); err != nil {
-		return "", nil, err
+		return fail(err)
 	}
 	if saved.WorkMode != "" {
 		if err := sess.SetWorkMode(engine.WorkMode(saved.WorkMode)); err != nil {
-			return "", nil, err
+			return fail(err)
 		}
 	}
 	sess.RestoreSpendUSD(saved.SpentUSD)
@@ -117,19 +137,24 @@ func prepareSession(sess *engine.Session) (string, *session.Session, error) {
 	if forkSessionFlag {
 		if sessionIDFlag != "" {
 			if err := session.ValidateID(sessionIDFlag); err != nil {
-				return "", nil, fmt.Errorf("invalid --session-id: %w", err)
+				return fail(fmt.Errorf("invalid --session-id: %w", err))
 			}
 			id = sessionIDFlag
 		}
-		saved, err = session.ForkSnapshotAs(saved, id)
+		child, childLock, err := session.OpenForkSnapshotAs(saved, id)
 		if err != nil {
-			return "", nil, err
+			return fail(err)
 		}
+		lock.Release()
+		saved, lock = child, childLock
 	}
 	if err := sess.RestoreConversation(sessionfeature.Hydrate(saved).Runtime, saved.Events); err != nil {
-		return "", nil, err
+		return fail(err)
 	}
-	return saved.ID, saved, nil
+	if !noSessionPersistence {
+		sess.KeepWAL(saved.ID)
+	}
+	return saved.ID, saved, lock, nil
 }
 
 func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflectconfig.Settings, registry *tool.Registry) (chatModel, error) {
@@ -194,7 +219,7 @@ func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflec
 	startup.EndPhase("newChatModel:configureSession")
 
 	startup.MarkPhase("newChatModel:prepareSession")
-	sid, saved, err := prepareSession(sess)
+	sid, saved, lock, err := prepareSession(sess)
 	if err != nil {
 		return chatModel{}, err
 	}
@@ -228,7 +253,7 @@ func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflec
 	now := time.Now()
 	// Create a cancel function for background goroutines that gets called on quit.
 	_, bgCancel := context.WithCancel(context.Background())
-	m := chatModel{input: ta, configInput: ci, spinner: sp, viewport: vp, session: sess, registry: registry, settings: settings, ref: ref, sessionID: sid, partial: &strings.Builder{}, spinnerVerb: spinnerVerbs[rand.Intn(len(spinnerVerbs))], width: initWidth, height: initHeight, history: chatfeature.NewHistory(nil, chatfeature.DefaultHistoryLimit), autoScroll: true, streamFollow: true, uiFocus: focusPrompt, startedAt: now, sessionStartedAt: now, activeSkills: make(map[string]plugin.SmartSkill), toolResultExpanded: make(map[int]bool), bgCancel: bgCancel, mascotEnabled: reflectMascotEnabled()} // #nosec G404 -- non-cryptographic use: non-cryptographic spinner selection
+	m := chatModel{input: ta, configInput: ci, spinner: sp, viewport: vp, session: sess, registry: registry, settings: settings, ref: ref, sessionID: sid, sessionLock: lock, partial: &strings.Builder{}, spinnerVerb: spinnerVerbs[rand.Intn(len(spinnerVerbs))], width: initWidth, height: initHeight, history: chatfeature.NewHistory(nil, chatfeature.DefaultHistoryLimit), autoScroll: true, streamFollow: true, uiFocus: focusPrompt, startedAt: now, sessionStartedAt: now, activeSkills: make(map[string]plugin.SmartSkill), toolResultExpanded: make(map[int]bool), bgCancel: bgCancel, mascotEnabled: reflectMascotEnabled()} // #nosec G404 -- non-cryptographic use: non-cryptographic spinner selection
 	if sid != "" {
 		sess.SetPersistID(sid)
 	}
@@ -310,16 +335,6 @@ func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflec
 		}
 	}
 	startup.EndPhase("newChatModel:taste-staleness")
-
-	// Initialize write-ahead log for crash recovery. BatchedWAL batches
-	// appends + fsync on a timer so per-message writes don't stall the UI
-	// thread (the plain WAL syncs on every append).
-	startup.MarkPhase("newChatModel:wal")
-	if wal, err := session.NewWAL(sid); err == nil {
-		m.wal = session.NewBatchedWAL(wal)
-		_ = wal.AppendMeta(effectiveModel, effectiveProvider, "")
-	}
-	startup.EndPhase("newChatModel:wal")
 
 	// Prefetch live models for the active provider so footer ctx/pricing stay current.
 	go func(relay bool) {
@@ -448,6 +463,9 @@ func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflec
 		for _, message := range sessionfeature.Hydrate(saved).Display {
 			m.messages = append(m.messages, displayFromHydrated(message))
 		}
+		if warning := saved.RecoveryWarning(); warning != "" {
+			m.messages = append(m.messages, displayMsg{role: "system", content: warning})
+		}
 	}
 
 	startup.MarkPhase("newChatModel:history")
@@ -460,20 +478,7 @@ func newChatModelWithRegistry(ref *progRef, systemPrompt string, settings reflec
 
 	// Recover interrupted sessions after first paint so cleanup never delays
 	// the initial UI.
-	go func(currentSessionID string) {
-		if recovered := session.CheckForRecovery(); len(recovered) > 0 {
-			walDir := reflectstorage.SessionsDir()
-			for _, rid := range recovered {
-				if rid == currentSessionID {
-					continue // current session WAL
-				}
-				if rs, err := session.RecoverFromWAL(rid); rs != nil && err == nil {
-					_ = session.Save(rs)
-					_ = os.Remove(filepath.Join(walDir, rid+".wal"))
-				}
-			}
-		}
-	}(sid)
+	go session.RecoverInterrupted(sid)
 
 	// Warm footer data and the model catalog after the first frame.
 	go func(model chatModel) {
@@ -690,8 +695,8 @@ func runChat() error {
 	go autoIndexCodegraph()
 
 	// One-time, gated codebase analysis for projects with no context file.
-	// Runs in the background and never blocks startup; fully opt-out via
-	// REFLECT_DISABLE_AUTO_INIT. No-op for projects that already have context.
+	// Opt in with REFLECT_AUTO_INIT=1. Opening a folder otherwise leaves
+	// its project instructions untouched.
 	maybeAutoInit(context.Background())
 
 	ref := &progRef{}
@@ -775,26 +780,21 @@ func runChat() error {
 	// Must be set BEFORE tea.NewProgram so no initialization logs leak through.
 	log.SetOutput(io.Discard)
 
-	p := tea.NewProgram(m)
+	m.programStatus = newProgramStatus(os.Stdout, os.Getenv("TERM_PROGRAM"), stdoutIsTerminal())
+	if m.programStatus != nil {
+		m.programStatus.report(&m)
+		defer m.programStatus.report(nil)
+	}
+	// A signal, also the one of a terminal that closes, quits like the user
+	// does, so the session is saved.
+	told, endInterruptible := interruptible(context.Background())
+	defer endInterruptible()
+	defer context.AfterFunc(told, func() { ref.Send(tea.QuitMsg{}) })()
+	p := tea.NewProgram(m, tea.WithoutSignalHandler())
 
 	// Enable terminal tab progress bar (OSC 9;4) for long-running operations.
 	EnableTabProgress()
 	ref.Set(p)
-
-	// Forward SIGHUP (terminal close, ssh drop, window manager exit) into the
-	// TUI as a tea.QuitMsg so the session is saved and cleaned up instead of
-	// dying silently mid-run. Bubble Tea only handles SIGINT and SIGTERM.
-	// The forwarder deregisters itself after the first SIGHUP so repeated
-	// runChat() invocations do not leak signal handlers or goroutines.
-	{
-		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, syscall.SIGHUP)
-		go func() {
-			<-sigCh
-			signal.Stop(sigCh)
-			ref.Send(tea.QuitMsg{})
-		}()
-	}
 
 	go func() {
 		if extra := strings.TrimSpace(buildDeferredWorkspacePromptContext()); extra != "" {
@@ -829,8 +829,9 @@ func runChat() error {
 	if err != nil {
 		return err
 	}
+	fm.saveSession() // also if the terminal was closed
+	fm.sessionLock.Release()
 	if fm.quitting {
-		fm.saveSession()
 		// Bubble Tea restores the previous screen before returning. Clear that
 		// frame and any terminal-persistent mascot so shutdown has one clean,
 		// predictable final state.

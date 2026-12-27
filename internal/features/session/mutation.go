@@ -1,31 +1,26 @@
 package session
 
-import "github.com/GrayCodeAI/reflect/internal/types"
+import (
+	"slices"
 
-// RemoveLastExchanges removes up to count user/assistant exchanges using the
-// same role-aware rule as the live engine session. Tool messages are skipped;
-// truncation occurs at the point where the pair is found. The returned count
-// is the number of complete exchanges removed.
+	"github.com/GrayCodeAI/reflect/internal/types"
+)
+
+// RemoveLastExchanges removes up to count exchanges from the end: a prompt and
+// everything that followed it, with all tool calls and results. A prompt that
+// never got an answer goes alone, but there is nothing to remove as long as
+// nothing was answered at all. The returned count is the number of exchanges
+// removed.
 func RemoveLastExchanges(messages []types.RelayMessage, count int) ([]types.RelayMessage, int) {
-	if count <= 0 {
-		return messages, 0
-	}
-	out := messages
-	removedExchanges := 0
-	for removedExchanges < count && len(out) >= 2 {
-		removed := 0
-		for i := len(out) - 1; i >= 0 && removed < 2; i-- {
-			role := out[i].Role
-			if role != "user" && role != "assistant" {
-				continue
+	removed := 0
+	for i := len(messages) - 1; i >= 0 && removed < count; i-- {
+		if messages[i].Role == "user" && len(messages[i].ToolResults) == 0 {
+			if !slices.ContainsFunc(messages, func(m types.RelayMessage) bool { return m.Role == "assistant" }) {
+				break
 			}
+			messages = messages[:i]
 			removed++
-			out = out[:i]
 		}
-		if removed < 2 {
-			return messages, removedExchanges
-		}
-		removedExchanges++
 	}
-	return out, removedExchanges
+	return messages, removed
 }

@@ -192,33 +192,3 @@ func TestRetryRetainsActivityIdentityAndOutcome(t *testing.T) {
 		t.Fatalf("retry projection is stale: %q", got)
 	}
 }
-
-type activityTestWAL struct{ messages []session.Message }
-
-func (w *activityTestWAL) Append(message session.Message) error {
-	w.messages = append(w.messages, message)
-	return nil
-}
-func (w *activityTestWAL) Remove() error { return nil }
-func (w *activityTestWAL) Close() error  { return nil }
-
-func TestActivityPersistsIdentifiedFailureExactlyOnce(t *testing.T) {
-	m := newTestChatModel()
-	wal := &activityTestWAL{}
-	m.wal = wal
-	result := toolResultMsg{id: "call", name: "Bash", content: "partial diagnostics\ncheck failed", state: engine.ToolStateFailed}
-	for range 2 {
-		next, _ := m.handleToolResult(result)
-		*m = next.(chatModel)
-	}
-	if len(wal.messages) != 1 || len(wal.messages[0].ToolResults) != 1 {
-		t.Fatalf("expected one durable observation, got %#v", wal.messages)
-	}
-	if wal.messages[0].Role != "user" || wal.messages[0].Content != "" {
-		t.Fatal("durable result must use the runtime message contract without duplicating its body")
-	}
-	output := wal.messages[0].ToolResults[0]
-	if output.ToolUseID != "call" || !output.IsError || output.Content != result.content {
-		t.Fatalf("durability lost identity, failure, or full output: %#v", output)
-	}
-}

@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"fmt"
 	"strings"
 
@@ -18,24 +17,30 @@ func explainCode(path string, line int) (string, error) {
 	return explainfeature.Explain(path, line)
 }
 
-// handleShellEscape runs a shell command directly (triggered by ! prefix).
-func (m *chatModel) handleShellEscape(command string) (tea.Model, tea.Cmd) {
+// An explicit ! or /mode shell command never starts a model turn on failure.
+func (m *chatModel) handleShellEscape(command string, auto bool) (tea.Model, tea.Cmd) {
 	command = strings.TrimSpace(command)
 	if command == "" {
 		return m, nil
 	}
-
-	// Warn about destructive commands.
 	if shellmode.IsDestructive(command) {
 		m.messages = append(m.messages, displayMsg{role: "error", content: "Warning: potentially destructive command detected. Use with caution."})
 	}
+	if auto {
+		return m.startShell("auto", command)
+	}
+	return m.startShell("!", command)
+}
 
-	m.messages = append(m.messages, displayMsg{role: "system", content: "$ " + command})
-	m.viewDirty = true
-
-	result := shellmode.ExecuteShell(context.Background(), command)
+func (m *chatModel) showShellResult(result shellmode.Result, auto bool) {
+	command := result.Command
+	m.termCtx.MarkCommand(command)
+	m.termCtx.MarkExitCode(result.ExitCode)
 	display := shellmode.FormatInteractiveResult(result)
 
+	if display.Output == "" && result.ExitCode == 0 {
+		m.messages = append(m.messages, displayMsg{role: "system", content: "Command completed."})
+	}
 	if display.Output != "" {
 		m.messages = append(m.messages, displayMsg{role: "tool_result", content: display.Output})
 	}
@@ -43,10 +48,9 @@ func (m *chatModel) handleShellEscape(command string) (tea.Model, tea.Cmd) {
 		m.messages = append(m.messages, displayMsg{role: "error", content: display.ExitError})
 	}
 
-	// Smart reroute: if command failed with NL markers, offer to send to AI
-	if result.ExitCode != 0 && shellmode.RerouteCandidate(command, result.Stderr, result.ExitCode) {
+	// Only auto-detected input can be reinterpreted as a question.
+	if auto && result.ExitCode != 0 && shellmode.RerouteCandidate(command, result.Stderr, result.ExitCode) {
 		m.messages = append(m.messages, displayMsg{role: "system", content: icons.Refresh() + " Natural language detected in failed command — rerouting to AI..."})
-		m.termCtx.MarkExitCode(result.ExitCode)
 		query := m.termCtx.BuildContext(command)
 		m.messages = append(m.messages, displayMsg{role: "user", content: command})
 		m.session.AddUser(query)
@@ -56,12 +60,7 @@ func (m *chatModel) handleShellEscape(command string) (tea.Model, tea.Cmd) {
 		m.viewDirty = true
 		m.partial.Reset()
 		m.startStream()
-		return m, nil
 	}
-
-	m.termCtx.MarkExitCode(result.ExitCode)
-	m.viewDirty = true
-	return m, nil
 }
 
 // handleNamespacedSkill handles /vendor:skill-name invocations.
