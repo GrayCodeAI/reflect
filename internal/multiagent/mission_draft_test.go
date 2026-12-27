@@ -28,7 +28,7 @@ func TestMissionDraftPreservesBothVersionsAndIndexes(t *testing.T) {
 	m, dir, git := draftFixture(t)
 	write := func(file, contents string) {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, file), []byte(contents), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(contents), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -40,7 +40,7 @@ func TestMissionDraftPreservesBothVersionsAndIndexes(t *testing.T) {
 	write(".gitignore", "ignored\n")
 	write("ignored", "ignore me")
 	write("extra", "password=fixture-secret\n")
-	if err := os.WriteFile(filepath.Join(repo, "manual"), []byte("my work"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, "manual"), []byte("my work"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	git("add", "manual")
@@ -89,7 +89,7 @@ func TestMissionDraftPreservesBothVersionsAndIndexes(t *testing.T) {
 func TestMissionDraftRejectsWrongCheckout(t *testing.T) {
 	m, dir, git := draftFixture(t)
 	repo := m.Config.RepoDir
-	if err := os.WriteFile(filepath.Join(dir, "draft"), []byte("draft"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "draft"), []byte("draft"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	reject := func(cwd string) {
@@ -126,11 +126,11 @@ func TestMissionDraftHonorsRefusalByReferenceHook(t *testing.T) {
 		t.Skip("POSIX hook fixture")
 	}
 	m, dir, git := draftFixture(t)
-	if err := os.WriteFile(filepath.Join(dir, "draft"), []byte("draft"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "draft"), []byte("draft"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	hook := filepath.Join(m.Config.RepoDir, ".git", "hooks", "reference-transaction")
-	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	preview, err := m.RecoverDraft(t.Context(), m.Config.RepoDir, "feat-1", 1, false, "")
@@ -150,7 +150,7 @@ func TestMissionDraftRetainsStagedOnlyContentEvenIfNetDiffIsEmpty(t *testing.T) 
 	m, dir, git := draftFixture(t)
 	repo := m.Config.RepoDir
 	name := filepath.Join(dir, "draft")
-	if err := os.WriteFile(name, []byte("one version\n"), 0600); err != nil {
+	if err := os.WriteFile(name, []byte("one version\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	git("-C", dir, "add", "draft")
@@ -183,12 +183,12 @@ func TestMissionDraftRefusesFilesHiddenByIndexFlags(t *testing.T) {
 		t.Run(flag, func(t *testing.T) {
 			m, dir, git := draftFixture(t)
 			path := filepath.Join(dir, "doc")
-			if err := os.WriteFile(path, []byte("staged\n"), 0600); err != nil {
+			if err := os.WriteFile(path, []byte("staged\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			git("-C", dir, "add", "doc")
 			git("-C", dir, "update-index", flag, "doc")
-			if err := os.WriteFile(path, []byte("hidden edit\n"), 0600); err != nil {
+			if err := os.WriteFile(path, []byte("hidden edit\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			before := git("-C", dir, "ls-files", "-v")

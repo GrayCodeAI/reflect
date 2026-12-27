@@ -246,7 +246,7 @@ func TestSpecVerificationRequiresTrustedDiscovery(t *testing.T) {
 	dir := t.TempDir()
 	storage.SetTestDirs(t, t.TempDir())
 	t.Setenv("REFLECT_Y0_FOLDER_TRUST", "1")
-	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"scripts":{"test":"echo ran > marker"}}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"scripts":{"test":"echo ran > marker"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ok, detail, err := runSpecSliceVerify(t.Context(), SpecLoopConfig{}, spec.Task{}, dir)

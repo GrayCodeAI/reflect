@@ -110,7 +110,7 @@ func TestMissionCombinesWaveBeforeReleasingDependents(t *testing.T) {
 func TestReviewDiffRequiresOriginalDirectoryAndPinnedIDs(t *testing.T) {
 	dir, git := reviewRepo(t)
 	base := git("rev-parse", "HEAD")
-	if err := os.WriteFile(filepath.Join(dir, "example"), []byte("password=fixture-value\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "example"), []byte("password=fixture-value\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	git("add", "example")

@@ -191,7 +191,7 @@ func TestNoChecksCannotBecomeAPass(t *testing.T) {
 			t.Fatalf("outcome=%s, last=%+v", got, c.LastRound())
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"scripts":{"lint":"lint"}}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"scripts":{"lint":"lint"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c = DiscoverCycle(dir, Config{AutoLint: true, RequireTests: true}, func(context.Context, string, []string) (string, int, error) {

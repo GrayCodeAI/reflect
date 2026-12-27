@@ -43,7 +43,7 @@ func SetProjectNotes(dir, text string) error {
 		return err
 	}
 	path := notesPath(dir)
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	return safewrite.WriteFile(path, []byte(text))

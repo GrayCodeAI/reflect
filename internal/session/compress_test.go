@@ -12,6 +12,10 @@ import (
 
 func TestCompressOldSessions(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	t.Setenv("REFLECT_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
 	// Create a session
 	sess := &Session{
@@ -64,6 +68,10 @@ func TestCompressOldSessions(t *testing.T) {
 // gc and /compress of earlier versions left .gz files, which no reader knows.
 func TestCompressOldSessionsRestoresGzipped(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	t.Setenv("REFLECT_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	lastUse := time.Now().Add(-60 * 24 * time.Hour).Truncate(time.Second)
 	files := map[string]string{
 		"lines":  `{"id":"lines","updated_at":"` + lastUse.Format(time.RFC3339) + `"}` + "\n" + `{"role":"user","content":"hello"}` + "\n",
@@ -103,6 +111,10 @@ func TestCompressOldSessionsRestoresGzipped(t *testing.T) {
 // before the first prompt.
 func TestCompressOldSessionsKeepsEveryLine(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	t.Setenv("REFLECT_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	long := &Session{ID: "long"}
 	for i := range 30 {
 		long.Messages = append(long.Messages, Message{Role: "assistant", Content: fmt.Sprintf("line %d", i)})
@@ -129,6 +141,10 @@ func TestCompressOldSessionsKeepsEveryLine(t *testing.T) {
 
 func TestCompressOldSessions_RecentNotCompressed(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	t.Setenv("REFLECT_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
 	sess := &Session{
 		ID:       "recent-test",
@@ -151,6 +167,10 @@ func TestCompressOldSessions_RecentNotCompressed(t *testing.T) {
 
 func TestDecompressSession(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	t.Setenv("REFLECT_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
 	sess := &Session{
 		ID:       "decompress-test",
@@ -190,6 +210,10 @@ func TestDecompressSession(t *testing.T) {
 
 func TestDecompressSession_NotFound(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
+	t.Setenv("REFLECT_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
 	_, err := DecompressSession("nonexistent")
 	if err == nil {

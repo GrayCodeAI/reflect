@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
+	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
 
 // Compute the edit script once when a tool finishes. Never re-read the file
@@ -56,7 +57,7 @@ func inlineChanges(changes []engine.FileChange) string {
 				n++
 			}
 			if !strings.HasSuffix(text, "\n") {
-				text += " ⏎ missing"
+				text += " " + icons.Glyph("return") + " missing"
 			}
 			b.WriteString(clipFooterLine(sanitizeDisplay(strings.TrimSuffix(text, "\n")), 300))
 			b.WriteByte('\n')

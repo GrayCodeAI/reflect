@@ -73,7 +73,7 @@ func TestVerifyCommandBlocksUntrustedScripts(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv("REFLECT_CONFIG_DIR", t.TempDir())
 	t.Setenv("REFLECT_Y0_FOLDER_TRUST", "1")
-	if err := os.WriteFile("package.json", []byte(`{"scripts":{"test":"echo ran > marker"}}`), 0600); err != nil {
+	if err := os.WriteFile("package.json", []byte(`{"scripts":{"test":"echo ran > marker"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	withTempState(t, func(_ string) {

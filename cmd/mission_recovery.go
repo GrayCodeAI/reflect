@@ -111,7 +111,7 @@ func (r missionRecheck) save(path string) error {
 	if err != nil {
 		return err
 	}
-	return installtxn.WriteFileAtomically(path, data, 0600)
+	return installtxn.WriteFileAtomically(path, data, 0o600)
 }
 
 func recheckDir(id string) string {
@@ -196,7 +196,7 @@ func runMissionRecheck(cmd *cobra.Command, args []string) error {
 	}
 	r := missionRecheck{Started: time.Now().UTC(), Commit: commit, Status: "unknown"}
 	dir := recheckDir(m.ID)
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	path := filepath.Join(dir, fmt.Sprintf("%d-%s.json", r.Started.UnixNano(), uuid.NewString()))

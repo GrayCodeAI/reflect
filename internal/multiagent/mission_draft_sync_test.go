@@ -28,10 +28,10 @@ func TestMissionDraftLostWrites(t *testing.T) {
 			git("clone", "--no-local", repo, restart)
 			write := func(path string, data []byte) {
 				t.Helper()
-				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(path, data, 0600); err != nil {
+				if err := os.WriteFile(path, data, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}

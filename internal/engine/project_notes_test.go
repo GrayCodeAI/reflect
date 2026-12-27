@@ -56,7 +56,7 @@ func TestPreviewWriteRefusesExternalPaths(t *testing.T) {
 	dir, other := t.TempDir(), t.TempDir()
 	session.SetWorkingDir(dir)
 	outside := filepath.Join(other, "file")
-	if err := os.WriteFile(outside, []byte("private"), 0600); err != nil {
+	if err := os.WriteFile(outside, []byte("private"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := session.Tools().PreviewWrite(outside, "text"); ok {

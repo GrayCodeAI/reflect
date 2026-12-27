@@ -34,7 +34,7 @@ func TestProjectVerifyRejectsUnknownAction(t *testing.T) {
 
 func TestProjectVerifySkipsMissingNodeScripts(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"scripts":{"start":"node ."}}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"scripts":{"start":"node ."}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, action := range []string{"test", "build"} {
@@ -64,7 +64,7 @@ func TestProjectVerifyDetectsUnformattedFiles(t *testing.T) {
 		t.Skip("requires gofmt")
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "parser.go"), []byte("package parser\nfunc bad( ){}\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "parser.go"), []byte("package parser\nfunc bad( ){}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r := runVerificationCommand(t.Context(), dir, verificationCommand{action: "format", bin: "gofmt", args: []string{"-l", "parser.go"}}, 10*time.Second)

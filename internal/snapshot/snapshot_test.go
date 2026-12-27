@@ -333,7 +333,7 @@ func TestRestoreReturnsExactBackupAndUsesOnlyShadowIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "main.go")
-	if err := os.WriteFile(path, []byte("user edit"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("user edit"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pt.RestoreCtx(t.Context(), "--force"); err == nil {

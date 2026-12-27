@@ -31,7 +31,7 @@ func TestMissionIndexIsScopedNewestFirstAndOmitsPrivateFields(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Mkdir(filepath.Join(state, "missions", "12345678"), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(state, "missions", "12345678"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := missionIndex(cwd)
@@ -48,7 +48,7 @@ func TestMissionRecheckHistoryPreservesUnknownOutcome(t *testing.T) {
 	t.Setenv("REFLECT_STATE_DIR", t.TempDir())
 	id := "fedcba12"
 	dir := recheckDir(id)
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	r := missionRecheck{Started: time.Now().UTC(), Commit: "pinned", Status: "unknown"}

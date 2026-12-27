@@ -13,9 +13,6 @@ import (
 
 func own(*exec.Cmd) {}
 
-// Terminate does nothing: Windows cannot ask a program to end.
-func Terminate(*os.Process) error { return nil }
-
 // Kill ends a program started with Start and what it started.
 func Kill(program *os.Process) error {
 	if ended(program) {

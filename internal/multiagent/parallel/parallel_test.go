@@ -429,7 +429,7 @@ func TestPoolCancellationDuringCheckoutKeepsPartialWork(t *testing.T) {
 	ready := filepath.Join(hooks, "ready")
 	t.Setenv("CHECKOUT_READY", ready)
 	hook := "#!/bin/sh\nset -e\necho draft > draft.txt\ntouch \"$CHECKOUT_READY\"\nexec sleep 30\n"
-	if err := os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte(hook), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte(hook), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -531,7 +531,7 @@ func TestPoolsPreserveEarlierTasksAndBranches(t *testing.T) {
 	}
 	path := original.WorktreePath
 	draft := filepath.Join(path, "draft")
-	if err := os.WriteFile(draft, []byte("keep me"), 0600); err != nil {
+	if err := os.WriteFile(draft, []byte("keep me"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	second := NewPool(repo, "HEAD", 1)

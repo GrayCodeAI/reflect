@@ -4,3 +4,4 @@
 #
 # This file is required: check-deadcode.sh fails if it is missing, so an
 # empty allowlist must be represented by this file existing with only comments.
+harness/realm.go MountSessionRealm

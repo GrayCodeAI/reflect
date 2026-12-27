@@ -13,8 +13,10 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/tool"
 )
 
-var missionFromTasks bool
-var missionTaskSession string
+var (
+	missionFromTasks   bool
+	missionTaskSession string
+)
 
 func init() {
 	missionCmd.Flags().StringVar(&missionTaskSession, "task-session", "", "Load a snapshot of a saved task board for this directory (requires --from-tasks)")

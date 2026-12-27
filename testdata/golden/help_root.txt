@@ -38,6 +38,7 @@ Core:
   init          Interactive onboarding wizard for first-time setup
   mission       Run a multi-agent mission (parallel feature execution)
   setup         Run first-time setup again
+  tour          Try reviewing and undoing a change offline
   web           Chat with Reflect in a local browser
 
 Workflow:
@@ -51,7 +52,7 @@ Workflow:
   resume        Restore a named session checkpoint and resume it
   review        Continuous AI code review on commits
   spec          Manage spec-driven development workflows and fresh-context task loops
-  verify        Run local self-verification (security log, governance policy)
+  verify        Check local integrity and run project checks
   work          Build from a plain request or an existing Resolve ticket
   workspace     Manage coordinated multi-repo Reflect workspaces (.reflect/workspace.json)
 
@@ -59,10 +60,11 @@ Context & memory:
   context       Export project context as a single document for use in any LLM
   fingerprint   Generate a repository fingerprint (languages, deps, git info)
   learn         Manage lessons learned across sessions
+  notes         View, replace or clear workspace notes included in future model requests
   search        Search across saved sessions
   sessions      List saved sessions
   share         Share a session (hosted URL or local deeplink)
-  snapshot      Manage file snapshots (undo any change)
+  snapshot      Manage local file checkpoints
   taste         Manage taste profile (learned coding style preferences)
 
 Configure:

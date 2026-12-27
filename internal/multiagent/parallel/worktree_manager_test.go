@@ -428,7 +428,7 @@ func TestManagerCleanupPreservesFailedWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := filepath.Join(wt.Path, "README.md")
-	if err := os.WriteFile(file, []byte("draft"), 0600); err != nil {
+	if err := os.WriteFile(file, []byte("draft"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	wt.Status = WorktreeFailed

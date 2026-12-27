@@ -941,10 +941,10 @@ func (m *Mission) Cleanup() error {
 		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(durableDir, 0700); err != nil {
+		if err := os.MkdirAll(durableDir, 0o700); err != nil {
 			return err
 		}
-		if err := installtxn.WriteFileAtomically(filepath.Join(durableDir, name), data, 0600); err != nil {
+		if err := installtxn.WriteFileAtomically(filepath.Join(durableDir, name), data, 0o600); err != nil {
 			return err
 		}
 	}
@@ -969,11 +969,11 @@ func (m *Mission) persistLocked() error {
 	if err != nil {
 		return err
 	}
-	if err := installtxn.WriteFileAtomically(filepath.Join(m.Dir, "mission.json"), data, 0600); err != nil {
+	if err := installtxn.WriteFileAtomically(filepath.Join(m.Dir, "mission.json"), data, 0o600); err != nil {
 		return err
 	}
 	if m.Open && m.journal != nil {
-		return installtxn.WriteFileAtomically(filepath.Join(m.journal.dir, "mission.json"), data, 0600)
+		return installtxn.WriteFileAtomically(filepath.Join(m.journal.dir, "mission.json"), data, 0o600)
 	}
 	return nil
 }

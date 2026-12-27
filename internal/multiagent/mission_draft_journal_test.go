@@ -16,13 +16,13 @@ func pendingFixture(t *testing.T, staged, working bool) (*Mission, Draft, func(.
 	m, dir, git := draftFixture(t)
 	path := filepath.Join(dir, "draft")
 	if staged {
-		if err := os.WriteFile(path, []byte("staged\n"), 0600); err != nil {
+		if err := os.WriteFile(path, []byte("staged\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		git("-C", dir, "add", "draft")
 	}
 	if working {
-		if err := os.WriteFile(path, []byte("working\n"), 0600); err != nil {
+		if err := os.WriteFile(path, []byte("working\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -126,12 +126,12 @@ func TestMissionDraftConfirmRejectsUnprovenSave(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(pending, b, 0600); err != nil {
+		if err := os.WriteFile(pending, b, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		reject(ctx, repo, d.Commit)
 	}
-	if err := os.WriteFile(pending, raw, 0600); err != nil {
+	if err := os.WriteFile(pending, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	git("branch", "-D", d.Branch)
@@ -143,7 +143,7 @@ func TestMissionDraftConfirmRejectsUnprovenSave(t *testing.T) {
 
 func TestMissionDraftProtectsDanglingSymbolicRef(t *testing.T) {
 	m, dir, git := draftFixture(t)
-	if err := os.WriteFile(filepath.Join(dir, "draft"), []byte("text"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "draft"), []byte("text"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cwd := m.Config.RepoDir
@@ -166,7 +166,7 @@ func TestMissionDraftDamagedRecordDoesNotHideOtherSaves(t *testing.T) {
 	m, d, _ := pendingFixture(t, true, false)
 	repo := m.Config.RepoDir
 	broken := filepath.Join(m.draftDir(), d.Commit+".json")
-	if err := os.WriteFile(broken, []byte("partial"), 0600); err != nil {
+	if err := os.WriteFile(broken, []byte("partial"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.FinishDraft(t.Context(), repo, d.Commit); err == nil {

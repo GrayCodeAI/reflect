@@ -14,11 +14,11 @@ func TestMissionArchiveCannotBeShadowedByProjectDirectory(t *testing.T) {
 	id := "abcdef12"
 	write := func(dir, missionID, prompt string) {
 		t.Helper()
-		if err := os.MkdirAll(dir, 0700); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		data := "{\"id\":\"" + missionID + "\",\"prompt\":\"" + prompt + "\"}"
-		if err := os.WriteFile(filepath.Join(dir, "mission.json"), []byte(data), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "mission.json"), []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}

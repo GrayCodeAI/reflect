@@ -246,7 +246,7 @@ func TestMissionCleanupNoDirIsNoOp(t *testing.T) {
 func TestMissionCleanupRetainsOnlyCopyOnArchiveError(t *testing.T) {
 	state := t.TempDir()
 	t.Setenv("REFLECT_STATE_DIR", state)
-	if err := os.WriteFile(filepath.Join(state, "missions"), []byte("occupied"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(state, "missions"), []byte("occupied"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	m := New("retained", Config{})

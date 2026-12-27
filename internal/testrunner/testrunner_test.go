@@ -185,7 +185,7 @@ func TestEmptySuiteDetection(t *testing.T) {
 
 func TestDetectMalformedManifestReportsFailure(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte("{"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Detect(dir); err == nil || !strings.Contains(err.Error(), "package.json") {
@@ -196,7 +196,7 @@ func TestDetectMalformedManifestReportsFailure(t *testing.T) {
 func TestDetectRejectsSpecialAndOversizedManifests(t *testing.T) {
 	dir := t.TempDir()
 	manifest := filepath.Join(dir, "package.json")
-	if err := os.Mkdir(manifest, 0700); err != nil {
+	if err := os.Mkdir(manifest, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Detect(dir); err == nil || !strings.Contains(err.Error(), "regular file") {
@@ -204,7 +204,7 @@ func TestDetectRejectsSpecialAndOversizedManifests(t *testing.T) {
 	}
 	dir = t.TempDir()
 	path := filepath.Join(dir, "pyproject.toml")
-	if err := os.WriteFile(path, nil, 0600); err != nil {
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Truncate(path, 5<<20); err != nil {
@@ -223,7 +223,7 @@ func TestDetectPinnedManagerAndPythonFallback(t *testing.T) {
 		"bun.lock":     "",
 		"pytest.ini":   "[pytest]",
 	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}

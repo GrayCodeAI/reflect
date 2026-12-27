@@ -65,7 +65,7 @@ func draftRef(ctx context.Context, dir, branch string) (string, error) {
 }
 
 func (m *Mission) publishDraft(ctx context.Context, g scratchGit, scratch string, d Draft, flush draftFlush) (Draft, error) {
-	if err := os.MkdirAll(m.draftDir(), 0700); err != nil {
+	if err := os.MkdirAll(m.draftDir(), 0o700); err != nil {
 		return Draft{}, err
 	}
 	lock, err := m.lockDrafts()
@@ -90,7 +90,7 @@ func (m *Mission) publishDraft(ctx context.Context, g scratchGit, scratch string
 	// The pending record has no authority to run a recheck. Only the final
 	// .json file names a confirmed commit. Keep records on ambiguous errors.
 	pending := filepath.Join(m.draftDir(), d.Commit+".pending")
-	if err := installtxn.WriteFileAtomically(pending, data, 0600); err != nil {
+	if err := installtxn.WriteFileAtomically(pending, data, 0o600); err != nil {
 		return Draft{}, err
 	}
 	if err := flush.pending(m); err != nil {

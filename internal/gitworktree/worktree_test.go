@@ -44,7 +44,7 @@ func TestCreatePreservesRetainedWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	draft := filepath.Join(path, "shared.txt")
-	if err := os.WriteFile(draft, []byte("uncommitted draft"), 0600); err != nil {
+	if err := os.WriteFile(draft, []byte("uncommitted draft"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, branch := range []string{"feature/child", "feature-child", ".", "/", "/child", "child/"} {
@@ -66,7 +66,7 @@ func TestCreatePreservesRetainedWorktree(t *testing.T) {
 func TestCreateRequiresUnusedDestination(t *testing.T) {
 	repo := initTestRepo(t)
 	base := filepath.Join(repo, ".reflect", "worktrees")
-	if err := os.MkdirAll(base, 0700); err != nil {
+	if err := os.MkdirAll(base, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, kind := range []string{"file", "directory", "symlink", "dangling"} {
@@ -74,11 +74,11 @@ func TestCreateRequiresUnusedDestination(t *testing.T) {
 			path := filepath.Join(base, kind)
 			switch kind {
 			case "file":
-				if err := os.WriteFile(path, []byte("mine"), 0600); err != nil {
+				if err := os.WriteFile(path, []byte("mine"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			case "directory":
-				if err := os.Mkdir(path, 0700); err != nil {
+				if err := os.Mkdir(path, 0o700); err != nil {
 					t.Fatal(err)
 				}
 			default:
@@ -109,7 +109,7 @@ func TestCreateRefusesSymlinkedWorktreeParents(t *testing.T) {
 		repo := initTestRepo(t)
 		outside := t.TempDir()
 		link := filepath.Join(repo, part)
-		if err := os.MkdirAll(filepath.Dir(link), 0700); err != nil {
+		if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Symlink(outside, link); err != nil {
@@ -146,7 +146,7 @@ func TestCleanupPreservesChangedWorktrees(t *testing.T) {
 			}
 			switch kind {
 			case "dirty":
-				if err := os.WriteFile(filepath.Join(path, "shared.txt"), []byte("my draft"), 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(path, "shared.txt"), []byte("my draft"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			case "locked":
@@ -155,10 +155,10 @@ func TestCleanupPreservesChangedWorktrees(t *testing.T) {
 				if err := os.Rename(path, path+"-original"); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Mkdir(path, 0700); err != nil {
+				if err := os.Mkdir(path, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(path, "shared.txt"), []byte("unrelated data"), 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(path, "shared.txt"), []byte("unrelated data"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			case "switched":

@@ -55,7 +55,6 @@ func (co *councilSubcommand) Handle(m *chatModel, args []string, text string) (t
 		messages = append(messages, displayMsg{role: "assistant", content: result.Synthesis})
 		return messages, nil
 	})
-
 }
 
 func init() {

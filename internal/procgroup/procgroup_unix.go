@@ -16,9 +16,6 @@ func own(cmd *exec.Cmd) {
 	cmd.SysProcAttr.Setpgid = true
 }
 
-// Terminate asks a program started with Start, and what it started, to end.
-func Terminate(program *os.Process) error { return signal(program, syscall.SIGTERM) }
-
 // Kill ends a program started with Start and what it started.
 func Kill(program *os.Process) error { return signal(program, syscall.SIGKILL) }
 

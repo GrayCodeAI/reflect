@@ -50,7 +50,7 @@ func TestHunksUseAlreadyRecordedChanges(t *testing.T) {
 	}
 	p := filepath.Join(dir, "new.txt")
 	tracker.BeforeMutate(p)
-	if err := os.WriteFile(p, []byte("new\n"), 0600); err != nil {
+	if err := os.WriteFile(p, []byte("new\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	tracker.AfterMutate(p)

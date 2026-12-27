@@ -24,11 +24,11 @@ func (m *Mission) BeginJournal() error {
 		return fmt.Errorf("cannot start a new journal for mission %q", m.ID)
 	}
 	root := filepath.Join(storage.StateDir(), "missions")
-	if err := os.MkdirAll(root, 0700); err != nil {
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		return err
 	}
 	dir := filepath.Join(root, m.ID)
-	if err := os.Mkdir(dir, 0700); err != nil {
+	if err := os.Mkdir(dir, 0o700); err != nil {
 		return fmt.Errorf("reserve mission archive: %w", err)
 	}
 	lock := flock.New(filepath.Join(dir, writerLock))

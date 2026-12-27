@@ -1,8 +1,9 @@
 package cmd
 
 import (
-	tea "charm.land/bubbletea/v2"
 	"strings"
+
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/GrayCodeAI/reflect/internal/engine"
 )

@@ -57,7 +57,7 @@ func TestExecVerifyOffline(t *testing.T) {
 			cmd := newCommand(ctx, "exec", "--ephemeral", "--json", "--verify", "--timeout", "1m", "repair this parser")
 			cmd.Env = append(cmd.Env, "REFLECT_PROFILE=offline")
 			config := filepath.Join(filepath.Dir(cmd.Dir), "config", "settings.json")
-			if err := os.WriteFile(config, []byte(tc.settings), 0600); err != nil {
+			if err := os.WriteFile(config, []byte(tc.settings), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			var stderr bytes.Buffer

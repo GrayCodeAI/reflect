@@ -243,7 +243,7 @@ func (m *Mission) recoverDraft(ctx context.Context, cwd, feature string, attempt
 	}
 	defer os.RemoveAll(scratch)
 	objects := filepath.Join(scratch, "objects")
-	if err = os.Mkdir(objects, 0700); err != nil {
+	if err = os.Mkdir(objects, 0o700); err != nil {
 		return Draft{}, err
 	}
 	dir := a.RepoPath
@@ -260,7 +260,7 @@ func (m *Mission) recoverDraft(ctx context.Context, cwd, feature string, attempt
 		return Draft{}, err
 	}
 	copyPath := filepath.Join(scratch, "index")
-	if err = os.WriteFile(copyPath, raw, 0600); err != nil {
+	if err = os.WriteFile(copyPath, raw, 0o600); err != nil {
 		return Draft{}, err
 	}
 	g := scratchGit{dir: dir, env: []string{"GIT_INDEX_FILE=" + copyPath, "GIT_OBJECT_DIRECTORY=" + objects, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + strconv.Quote(repoObjects), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0"}}

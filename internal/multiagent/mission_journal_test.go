@@ -99,7 +99,7 @@ func TestMissionJournalFailsBeforeEditingWhenStorageBreaks(t *testing.T) {
 	if err := os.Rename(path, path+".original"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(path, 0700); err != nil {
+	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Config.trackCheckout("f", "branch", "main", "checkout"); err == nil {
