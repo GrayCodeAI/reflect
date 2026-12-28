@@ -4,6 +4,7 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -71,48 +72,110 @@ Report each issue with: File, Line (approx), Severity (critical/high/medium/low)
 	}
 }
 
-// Run executes all concerns concurrently, then deduplicates and orders the
-// findings before producing the human-readable report.
+// Run preserves the report-only API. Callers that decide a pass or failure
+// must use RunChecked to distinguish incomplete work from a clean review.
 func Run(ctx context.Context, files []string, concerns []Concern, chat ChatFunc) ([]Finding, string) {
+	findings, report, _ := RunChecked(ctx, files, concerns, chat)
+	return findings, report
+}
+
+// IncompleteError lists failed concerns without embedding provider response
+// bodies in the persisted review. Errors.Is can still identify cancellation.
+type IncompleteError struct {
+	Concerns []string
+	causes   []error
+}
+
+func (e *IncompleteError) Error() string {
+	return "Review incomplete. Failed checks: " + strings.Join(e.Concerns, ", ") + "."
+}
+
+func (e *IncompleteError) Unwrap() []error { return e.causes }
+
+// RunChecked runs concerns concurrently and assembles their results in input
+// order. Successful findings survive failures in other checks.
+func RunChecked(ctx context.Context, files []string, concerns []Concern, chat ChatFunc) ([]Finding, string, error) {
 	if len(files) == 0 || len(concerns) == 0 {
-		return nil, "No files or concerns specified."
+		return nil, "No files or concerns specified.", errors.New("no files or concerns specified")
 	}
 	if chat == nil {
-		return nil, "No LLM chat function provided."
+		return nil, "No LLM chat function provided.", errors.New("no LLM chat function provided")
 	}
 
-	var mu sync.Mutex
-	var all []Finding
+	results := make([]struct {
+		findings []Finding
+		err      error
+	}, len(concerns))
 	var wg sync.WaitGroup
-	for _, concern := range concerns {
-		wg.Add(1)
-		go func(c Concern) {
-			defer wg.Done()
-			findings := runConcern(ctx, files, c, chat)
-			mu.Lock()
-			all = append(all, findings...)
-			mu.Unlock()
-		}(concern)
+	for i, concern := range concerns {
+		wg.Go(func() {
+			results[i].findings, results[i].err = runConcern(ctx, files, concern, chat)
+		})
 	}
 	wg.Wait()
 
-	all = deduplicate(all)
+	var all []Finding
+	var incomplete IncompleteError
+	for i, result := range results {
+		if result.err != nil {
+			incomplete.Concerns = append(incomplete.Concerns, concerns[i].Name)
+			incomplete.causes = append(incomplete.causes, result.err)
+		}
+		all = append(all, result.findings...)
+	}
 	sortFindings(all)
-	return all, FormatReport(all)
+	all = deduplicate(all)
+	if len(incomplete.Concerns) > 0 {
+		report := incomplete.Error()
+		if len(all) > 0 {
+			report += "\n\n" + FormatReport(all)
+		}
+		return all, report, &incomplete
+	}
+	return all, FormatReport(all), nil
 }
 
-func runConcern(ctx context.Context, files []string, concern Concern, chat ChatFunc) []Finding {
+func runConcern(ctx context.Context, files []string, concern Concern, chat ChatFunc) ([]Finding, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	response, err := chat(ctx, BuildPrompt(files, concern))
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return ParseFindings(response, concern.Name)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// A valid empty array is an explicit clean result. Never infer success
+	// from an empty body, a partial JSON fragment or prose containing "[]".
+	body := strings.TrimSpace(response)
+	if header, rest, ok := strings.Cut(body, "\n"); ok && (header == "```json" || header == "```") && strings.HasSuffix(rest, "```") {
+		body = strings.TrimSpace(strings.TrimSuffix(rest, "```"))
+	}
+	var raw []llmFinding
+	if err := json.Unmarshal([]byte(body), &raw); err != nil || raw == nil {
+		return nil, errors.New("expected a JSON array of review findings")
+	}
+	findings := make([]Finding, 0, len(raw))
+	for _, item := range raw {
+		item.Severity = strings.ToLower(strings.TrimSpace(item.Severity))
+		switch item.Severity {
+		case "critical", "high", "medium", "low":
+		default:
+			return nil, errors.New("invalid review severity")
+		}
+		if strings.TrimSpace(item.File) == "" || strings.TrimSpace(item.Message) == "" || item.Line < 0 {
+			return nil, errors.New("invalid review finding")
+		}
+		findings = append(findings, item.finding(concern.Name))
+	}
+	return findings, nil
 }
 
-// RunConcern exposes one concern execution for composition and compatibility
-// adapters that need to inspect a single pipeline leg.
+// RunConcern is the single-check compatibility adapter.
 func RunConcern(ctx context.Context, files []string, concern Concern, chat ChatFunc) []Finding {
-	return runConcern(ctx, files, concern, chat)
+	findings, _ := runConcern(ctx, files, concern, chat)
+	return findings
 }
 
 type llmFinding struct {
@@ -121,6 +184,10 @@ type llmFinding struct {
 	Severity string `json:"severity"`
 	Message  string `json:"message"`
 	Fix      string `json:"fix"`
+}
+
+func (item llmFinding) finding(concernName string) Finding {
+	return Finding{Concern: concernName, Severity: item.Severity, File: item.File, Line: item.Line, Message: item.Message, Fix: item.Fix}
 }
 
 // ParseFindings extracts JSON findings, falling back to a single textual
@@ -133,7 +200,7 @@ func ParseFindings(response, concernName string) []Finding {
 		if err := json.Unmarshal([]byte(response[jsonStart:jsonEnd+1]), &raw); err == nil {
 			findings := make([]Finding, 0, len(raw))
 			for _, item := range raw {
-				findings = append(findings, Finding{Concern: concernName, Severity: item.Severity, File: item.File, Line: item.Line, Message: item.Message, Fix: item.Fix})
+				findings = append(findings, item.finding(concernName))
 			}
 			return findings
 		}
@@ -220,7 +287,7 @@ func DeduplicateFindings(findings []Finding) []Finding {
 
 func sortFindings(findings []Finding) {
 	order := map[string]int{"critical": 0, "high": 1, "medium": 2, "low": 3}
-	sort.Slice(findings, func(i, j int) bool {
+	sort.SliceStable(findings, func(i, j int) bool {
 		if order[findings[i].Severity] != order[findings[j].Severity] {
 			return order[findings[i].Severity] < order[findings[j].Severity]
 		}

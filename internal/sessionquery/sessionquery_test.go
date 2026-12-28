@@ -344,3 +344,95 @@ func errorsIs(err, target error) bool {
 	}
 	return strings.Contains(err.Error(), target.Error())
 }
+
+func TestReopenRepairsMissingTextIndex(t *testing.T) {
+	svc, root, dir := setupTestService(t)
+	ctx := t.Context()
+	createTestSessionFile(t, root, "restore", "/workspace", []session.Message{
+		{Role: "user", Content: "remembered"},
+	})
+	if _, err := svc.Indexer().SyncAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.DB().Conn().ExecContext(ctx, "DROP TABLE messages_fts"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewService(filepath.Join(root, "test_session_query.db"), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reopened.Close() }()
+	result, err := reopened.Search(ctx, SearchParams{Query: "remembered"})
+	if err != nil || len(result.Matches) != 1 || result.Matches[0].SessionID != "restore" {
+		t.Fatalf("new text table trusted stale signatures: %#v, %v", result, err)
+	}
+	if n, err := reopened.Indexer().SyncAll(ctx); err != nil || n != 0 {
+		t.Fatalf("reindexed unchanged state: %d, %v", n, err)
+	}
+}
+
+func TestFailedRefreshDoesNotReturnObsoleteTranscript(t *testing.T) {
+	svc, root, _ := setupTestService(t)
+	ctx := t.Context()
+	save := func(text string) {
+		createTestSessionFile(t, root, "changed", "/workspace", []session.Message{{Role: "user", Content: text}})
+	}
+	save("earlier")
+	if _, err := svc.Indexer().SyncAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	save("replacement transcript")
+	db := svc.DB().Conn()
+	if _, err := db.ExecContext(ctx, `CREATE TRIGGER reject_refresh BEFORE UPDATE ON sessions_meta BEGIN SELECT RAISE(ABORT,'refresh failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := svc.Search(ctx, SearchParams{Query: "earlier"}); err == nil || res != nil {
+		t.Fatalf("stale search returned as current: %#v, %v", res, err)
+	}
+	// A direct cache read still sees the last committed revision.
+	if res, err := svc.DB().Search(ctx, SearchParams{Query: "earlier"}); err != nil || len(res.Matches) != 1 {
+		t.Fatalf("incomplete write leaked: %#v, %v", res, err)
+	}
+	if _, err := db.ExecContext(ctx, "DROP TRIGGER reject_refresh"); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := svc.Search(ctx, SearchParams{Query: "replacement"}); err != nil || len(res.Matches) != 1 {
+		t.Fatalf("retry failed: %#v, %v", res, err)
+	}
+}
+
+func TestFailedRebuildLeavesOldIndexUsable(t *testing.T) {
+	for _, failure := range []string{"drop", "index"} {
+		t.Run(failure, func(t *testing.T) {
+			svc, root, dir := setupTestService(t)
+			ctx := t.Context()
+			createTestSessionFile(t, root, "keep", "/workspace", []session.Message{{Role: "user", Content: "survivor"}})
+			if _, err := svc.Indexer().SyncAll(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if failure == "drop" {
+				_, err := svc.DB().Conn().ExecContext(ctx, `
+				PRAGMA foreign_keys=ON;
+				CREATE TABLE refs (id TEXT REFERENCES sessions_meta(session_id));
+				INSERT INTO refs(id) VALUES ('keep');`)
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.WriteFile(filepath.Join(dir, "broken.json"), []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := svc.RebuildIndex(ctx); err == nil {
+				t.Fatal("expected rebuild failure")
+			}
+			res, err := svc.DB().Search(ctx, SearchParams{Query: "survivor"})
+			if err != nil || len(res.Matches) != 1 || res.Matches[0].SessionID != "keep" {
+				t.Fatalf("old index lost: %#v, %v", res, err)
+			}
+		})
+	}
+}

@@ -3,14 +3,11 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
 	"strings"
 	"time"
 
 	reflectconfig "github.com/GrayCodeAI/reflect/internal/config"
 	reviewcontracts "github.com/GrayCodeAI/reflect/internal/contracts/review"
-	contracts "github.com/GrayCodeAI/reflect/internal/contracts/types"
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/GrayCodeAI/reflect/internal/types"
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
@@ -39,47 +36,41 @@ func init() {
 	reviewCmd.AddCommand(reviewRunCmd)
 }
 
-func runReviewRun(_ *cobra.Command, args []string) error {
-	sha := args[0]
-
-	// Resolve short SHA to full.
-	if len(sha) < 40 {
-		out, err := exec.CommandContext(context.Background(), "git", "rev-parse", sha).Output() // #nosec G204 -- fixed command 'git' with args, not user-controlled binary
-		if err == nil {
-			sha = strings.TrimSpace(string(out))
-		}
+func runReviewRun(cmd *cobra.Command, args []string) error {
+	ctx, stop := interruptible(cmd.Context())
+	defer stop()
+	concerns, err := selectReviewConcerns(reviewRunConcerns)
+	if err != nil {
+		return silentErr(err, "select review checks")
+	}
+	sha, err := resolveReviewCommit(ctx, args[0])
+	if err != nil {
+		return silentErr(err, "resolve commit")
 	}
 
-	projectDir, _ := os.Getwd()
-	store, err := OpenReviewStore(projectDir)
+	store, err := openCurrentReviewStore()
 	if err != nil {
 		return silentErr(err, "open review store")
 	}
 	defer func() { _ = store.Close() }()
 
-	// Check if already reviewed.
-	existing, getErr := store.GetBySHA(sha)
-	if getErr != nil {
-		return silentErr(getErr, "load existing review")
+	id, err := store.Start(sha)
+	if err != nil {
+		return silentErr(err, "start review")
 	}
-	if existing != nil && existing.Status != ReviewStatusFailed {
+	if id == 0 {
 		if !reviewRunBackground {
-			fmt.Printf("%s\n", auditTint("Commit "+sha[:8]+" already reviewed (status: ", textMuted)+auditTint(string(existing.Status), reviewStatusColor(existing.Status))+auditTint(")", textMuted))
+			existing, err := store.GetBySHA(sha)
+			if err != nil {
+				return fmt.Errorf("load existing review: %w", err)
+			}
+			fmt.Printf("%s\n", auditTint("Commit "+sha[:8]+" already has a review (status: ", textMuted)+auditTint(string(existing.Status), reviewStatusColor(existing.Status))+auditTint(")", textMuted))
 		}
 		return nil
 	}
 
-	// Create pending record.
-	id, err := store.Create(sha)
-	if err != nil {
-		return silentErr(err, "create review record")
-	}
-	if err := store.SetStatus(id, ReviewStatusRunning); err != nil {
-		return silentErr(err, "mark review running")
-	}
-
 	// Get commit diff.
-	diff, err := getCommitDiff(sha)
+	diff, err := getCommitDiff(ctx, sha)
 	if err != nil {
 		if statusErr := store.SetStatus(id, ReviewStatusFailed); statusErr != nil {
 			return silentErr(statusErr, "mark review failed")
@@ -122,7 +113,6 @@ func runReviewRun(_ *cobra.Command, args []string) error {
 	}
 
 	// Resolve the provider through Reflect's Relay engine boundary.
-	ctx := context.Background()
 	selection := reflectconfig.EffectiveSelection(ctx, reflectconfig.SelectionOptions{
 		ProviderOverride: strings.TrimSpace(provider),
 		ModelOverride:    strings.TrimSpace(reviewRunModel),
@@ -130,6 +120,9 @@ func runReviewRun(_ *cobra.Command, args []string) error {
 	step(0)
 	chatProvider, providerID, err := engine.BuildChatProvider(ctx, selection, strings.TrimSpace(provider))
 	if err != nil {
+		if prog != nil {
+			prog.FailStep(0, "Provider unavailable")
+		}
 		if statusErr := store.SetStatus(id, ReviewStatusFailed); statusErr != nil {
 			return silentErr(statusErr, "mark review failed")
 		}
@@ -142,26 +135,6 @@ func runReviewRun(_ *cobra.Command, args []string) error {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, reviewRunTimeout)
 		defer cancel()
-	}
-
-	// Run Reflect's own multi-concern review pipeline through the provider.
-	concerns := DefaultConcerns()
-	if strings.TrimSpace(reviewRunConcerns) != "" {
-		wanted := map[string]bool{}
-		for _, c := range strings.Split(reviewRunConcerns, ",") {
-			if c = strings.TrimSpace(c); c != "" {
-				wanted[c] = true
-			}
-		}
-		var filtered []ReviewConcern
-		for _, c := range concerns {
-			if wanted[c.Name] {
-				filtered = append(filtered, c)
-			}
-		}
-		if len(filtered) > 0 {
-			concerns = filtered
-		}
 	}
 
 	model := selection.Model
@@ -182,83 +155,31 @@ func runReviewRun(_ *cobra.Command, args []string) error {
 		return resp.Content, nil
 	}
 
-	findings, report := RunReviewPipeline(ctx, []string{diff}, concerns, chatFn)
-	result := reviewResultFromFindings(findings, report, len(concerns))
+	status, result, reviewErr := evaluateReview(ctx, diff, concerns, chatFn)
 
-	// Determine status based on findings.
-	status := ReviewStatusPassed
-	if len(result.Findings) > 0 {
-		status = ReviewStatusOpen
+	if reviewErr != nil && prog != nil {
+		prog.FailStep(1, "Review incomplete")
+	} else {
+		done(1)
 	}
-
-	done(1)
 	step(2)
 
 	if err := store.Update(id, status, result); err != nil {
+		if prog != nil {
+			prog.FailStep(2, "Could not save the review")
+		}
 		return silentErr(err, "store result")
 	}
 	done(2)
 	finish()
 
+	if reviewErr != nil {
+		return silentErr(reviewErr, "review")
+	}
 	if !reviewRunBackground {
 		printReviewSummary(sha, result)
 	}
 	return nil
-}
-
-// reviewResultFromFindings converts the pipeline's findings into the neutral
-// review contract, populating stats so downstream surfaces (status, show,
-// graph observations) see a complete result.
-func reviewResultFromFindings(findings []ReviewFinding, report string, concerns int) *reviewcontracts.Result {
-	bySeverity := map[contracts.Severity]int{}
-	byConcern := map[string]int{}
-	out := make([]reviewcontracts.Finding, 0, len(findings))
-	var confidenceSum float64
-	for _, f := range findings {
-		sev, err := contracts.ParseSeverityStrict(f.Severity)
-		if err != nil {
-			sev = contracts.SeverityInfo
-		}
-		bySeverity[sev]++
-		byConcern[f.Concern]++
-		confidenceSum += 0.8
-		out = append(out, reviewcontracts.Finding{
-			Concern:    f.Concern,
-			Severity:   sev,
-			File:       f.File,
-			Line:       f.Line,
-			Message:    f.Message,
-			Fix:        f.Fix,
-			Confidence: 0.8,
-		})
-	}
-	avg := 0.0
-	if len(out) > 0 {
-		avg = confidenceSum / float64(len(out))
-	}
-	return &reviewcontracts.Result{
-		Findings: out,
-		Report:   report,
-		Stats: reviewcontracts.Stats{
-			FindingsTotal:     len(out),
-			BySeverity:        bySeverity,
-			ByConcern:         byConcern,
-			AverageConfidence: avg,
-		},
-	}
-}
-
-func getCommitDiff(sha string) (string, error) {
-	// For the first commit, diff against empty tree.
-	out, err := exec.CommandContext(context.Background(), "git", "diff-tree", "-p", sha).Output() // #nosec G204 -- fixed git executable
-	if err != nil {
-		// Fallback: diff against parent.
-		out, err = exec.CommandContext(context.Background(), "git", "diff", sha+"^", sha).Output() // #nosec G204 -- fixed command 'git' with args, not user-controlled binary
-		if err != nil {
-			return "", fmt.Errorf("git diff for %s: %w", sha[:8], err)
-		}
-	}
-	return string(out), nil
 }
 
 func printReviewSummary(sha string, result *reviewcontracts.Result) {

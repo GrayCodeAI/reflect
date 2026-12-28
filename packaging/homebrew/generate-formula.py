@@ -29,14 +29,16 @@ def parse_checksums(text: str, version: str) -> dict[str, str]:
         if not line:
             continue
         parts = line.split()
-        if len(parts) < 2:
+        if len(parts) != 2:
             continue
-        digest, filename = parts[0], parts[-1]
+        digest, filename = parts[0], parts[1].removeprefix("*")
         if not SHA256_RE.match(digest):
             continue
         for key, goos, goarch in REQUIRED_TARGETS:
             expected = f"reflect_{version}_{goos}_{goarch}.tar.gz"
             if filename == expected:
+                if key in found:
+                    raise ValueError(f"duplicate checksum for {filename}")
                 found[key] = digest.lower()
     missing = [key for key, _, _ in REQUIRED_TARGETS if key not in found]
     if missing:
@@ -85,7 +87,9 @@ class Reflect < Formula
   test do
     assert_match version.to_s, shell_output("#{{bin}}/reflect --version")
     assert_match "Usage:", shell_output("#{{bin}}/reflect --help")
-    assert_path_exists "#{{bin}}/reflect"
+    assert_match "reflect", (bash_completion/"reflect").read
+    assert_match "reflect", (zsh_completion/"_reflect").read
+    assert_match "reflect", (fish_completion/"reflect.fish").read
   end
 end
 '''

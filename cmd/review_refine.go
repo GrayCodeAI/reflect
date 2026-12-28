@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -25,7 +24,7 @@ var reviewRefineCmd = &cobra.Command{
 	Long: `Runs in a loop: fix findings → re-review the new commit → fix again,
 until all reviews pass or --max-iterations is reached.
 
-Uses an isolated worktree by default to avoid disrupting your working tree.`,
+Uses an isolated worktree. Fix commits stay on the printed branch for inspection.`,
 	RunE: runReviewRefine,
 }
 
@@ -36,134 +35,69 @@ func init() {
 	reviewCmd.AddCommand(reviewRefineCmd)
 }
 
-func runReviewRefine(_ *cobra.Command, args []string) error {
-	projectDir, _ := os.Getwd()
+func runReviewRefine(cmd *cobra.Command, args []string) error {
+	if refineMaxIter < 1 {
+		return fmt.Errorf("--max-iterations must be positive")
+	}
+	ctx, stop := interruptible(cmd.Context())
+	defer stop()
+	projectDir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
 	store, err := OpenReviewStore(projectDir)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer func() { _ = store.Close() }()
-
-	// Collect target reviews.
-	var reviews []*ReviewRecord
-	if len(args) > 0 {
-		for _, ref := range args {
-			r, resolveErr := resolveReview(store, ref)
-			if resolveErr != nil {
-				return resolveErr
-			}
-			reviews = append(reviews, r)
-		}
-	} else {
-		reviews, err = store.ListOpen()
-		if err != nil {
-			return err
-		}
+	reviews, err := store.fixTargets(args)
+	if err != nil {
+		return err
 	}
-
 	if len(reviews) == 0 {
 		fmt.Println(auditTint("No open reviews to refine.", textMuted))
 		return nil
 	}
-
-	fmt.Printf("%s\n\n", auditTint(fmt.Sprintf("Refining %d review(s), max %d iterations...", len(reviews), refineMaxIter), textPrimary))
+	checkout, err := openReviewCheckout(projectDir, true)
+	if err != nil {
+		return err
+	}
+	defer checkout.close()
+	fmt.Printf("Keeping review commits on %s\n", checkout.branch)
 
 	for iter := 1; iter <= refineMaxIter; iter++ {
 		fmt.Printf("%s\n", auditTint(fmt.Sprintf("── Iteration %d/%d ──", iter, refineMaxIter), reflectColor))
-
-		// Fix all open reviews.
+		var next []*ReviewRecord
 		for _, r := range reviews {
-			if r.Status != ReviewStatusOpen {
-				continue
+			commits, err := checkout.fix(ctx, store, r.ID, refineModel)
+			if err != nil {
+				return fmt.Errorf("fix review #%d: %w", r.ID, err)
 			}
-			if err := fixReviewRefine(store, r); err != nil {
-				fmt.Printf("  %s %s\n", auditTint(icons.CloseThick(), errorCoral), auditTint(fmt.Sprintf("#%d fix failed: %v", r.ID, err), errorCoral))
-			} else {
-				fmt.Printf("  %s %s\n", auditTint(icons.CheckBold(), doneGreen), auditTint(fmt.Sprintf("#%d fix applied", r.ID), doneGreen))
+			for _, sha := range commits {
+				fmt.Println(auditTint("  Reviewing "+sha[:8]+"...", textPrimary))
+				result, err := runReviewOnSHA(ctx, store, sha)
+				if err != nil {
+					return fmt.Errorf("review %s: %w", sha[:8], err)
+				}
+				if result.Status == ReviewStatusOpen {
+					next = append(next, result)
+				}
 			}
 		}
-
-		// Wait briefly for hook to fire, then re-review the latest commit.
-		latestSHA := getLatestCommitSHA()
-		if latestSHA == "" {
-			fmt.Println(auditTint("  Could not determine latest commit.", textMuted))
-			break
-		}
-
-		fmt.Printf("%s\n", auditTint("  Reviewing "+latestSHA[:8]+"...", textPrimary))
-		if err := runReviewOnSHA(store, latestSHA); err != nil {
-			fmt.Printf("  %s %s\n", auditTint(icons.CloseThick(), errorCoral), auditTint("Review failed: "+err.Error(), errorCoral))
-			break
-		}
-
-		// Check if the new review passed.
-		newReview, getErr := store.GetBySHA(latestSHA)
-		if getErr != nil {
-			return fmt.Errorf("load review for %s: %w", latestSHA[:8], getErr)
-		}
-		if newReview != nil && newReview.Status == ReviewStatusPassed {
-			fmt.Printf("\n%s %s\n", auditTint(icons.CheckBold(), doneGreen), auditTint(fmt.Sprintf("All clean after %d iteration(s)!", iter), textPrimary))
+		if len(next) == 0 {
+			fmt.Printf("%s All fix commits passed review on %s\n", auditTint(icons.CheckBold(), doneGreen), checkout.branch)
 			return nil
 		}
-
-		// Update reviews list for next iteration.
-		if newReview != nil && newReview.Status == ReviewStatusOpen {
-			reviews = []*ReviewRecord{newReview}
-		} else {
-			var listErr error
-			reviews, listErr = store.ListOpen()
-			if listErr != nil {
-				return fmt.Errorf("list open reviews: %w", listErr)
-			}
-			if len(reviews) == 0 {
-				fmt.Printf("\n%s %s\n", auditTint(icons.CheckBold(), doneGreen), auditTint(fmt.Sprintf("All reviews resolved after %d iteration(s)!", iter), textPrimary))
-				return nil
-			}
-		}
+		reviews = next
 	}
-
-	// Report remaining issues.
-	remaining, listErr := store.ListOpen()
-	if listErr != nil {
-		return fmt.Errorf("list open reviews: %w", listErr)
-	}
-	if len(remaining) > 0 {
-		fmt.Printf("\n%s %s\n", auditTint(icons.Alert(), warnAmber), auditTint(fmt.Sprintf("%d review(s) still open after %d iterations.", len(remaining), refineMaxIter), textPrimary))
-		fmt.Println(auditTint("  Run 'reflect review show' to inspect, or increase --max-iterations.", textMuted))
-	}
-	return nil
+	return fmt.Errorf("%d reviews still open on %s after %d iterations", len(reviews), checkout.branch, refineMaxIter)
 }
 
-func fixReviewRefine(store *ReviewStore, r *ReviewRecord) error {
-	prompt := buildFixPrompt(r)
-
+func runReviewOnSHA(ctx context.Context, store *ReviewStore, sha string) (*ReviewRecord, error) {
 	reflectBin, err := os.Executable()
 	if err != nil {
-		reflectBin = "reflect"
+		return nil, err
 	}
-
-	execArgs := []string{"exec", "--auto", "full"}
-	if refineModel != "" {
-		execArgs = append(execArgs, "--model", refineModel)
-	}
-	execArgs = append(execArgs, prompt)
-
-	cmd := exec.CommandContext(context.Background(), reflectBin, execArgs...) // #nosec G204 -- reflectBin resolved via os.Executable() or literal 'reflect'; args are internal flags
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-
-	if err := cmd.Run(); err != nil {
-		return err
-	}
-	return store.SetStatus(r.ID, ReviewStatusFixed)
-}
-
-func runReviewOnSHA(store *ReviewStore, sha string) error {
-	reflectBin, err := os.Executable()
-	if err != nil {
-		reflectBin = "reflect"
-	}
-
 	args := []string{"review", "run", sha}
 	if refineTimeout > 0 {
 		args = append(args, "--timeout", refineTimeout.String())
@@ -171,17 +105,12 @@ func runReviewOnSHA(store *ReviewStore, sha string) error {
 	if refineModel != "" {
 		args = append(args, "--model", refineModel)
 	}
-
-	cmd := exec.CommandContext(context.Background(), reflectBin, args...) // #nosec G204 -- reflectBin resolved via os.Executable() or literal 'reflect'; args are internal flags
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
-}
-
-func getLatestCommitSHA() string {
-	out, err := exec.CommandContext(context.Background(), "git", "rev-parse", "HEAD").Output()
-	if err != nil {
-		return ""
+	process := exec.CommandContext(ctx, reflectBin, args...) // #nosec G204 -- the current Reflect executable
+	process.Stdout, process.Stderr = os.Stdout, os.Stderr
+	if err := process.Run(); err != nil {
+		return nil, err
 	}
-	return strings.TrimSpace(string(out))
+	// A post-commit hook may have claimed the review first. A successful
+	// child exit in that case says nothing about the review's result.
+	return awaitReview(ctx, store, sha, refineTimeout)
 }

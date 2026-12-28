@@ -246,14 +246,47 @@ status label through the terminal's OSC 7501 protocol.
 
 ## Headless Review
 
-Use a bounded, machine-readable review in CI:
+Pin the commit before running a review. Read the latest attempt for the same
+commit as JSON, even if the branch moves during the review.
 
 ```bash
-reflect review run HEAD --output-format json --max-turns 8
+commit=$(git rev-parse HEAD)
+reflect review run "$commit" --timeout 3m
+reflect review show "$commit" --format json
 ```
 
-Review findings remain structured and severity-based. Provider retries,
-permissions, and tool timeouts are still enforced in headless mode.
+In CI, check the command exit status and the JSON `Status` field. An `open`
+review has findings. A `passed` review finished with no findings or had an
+empty diff. A `failed` review may still include findings from checks that
+finished. Run the same command again to retry a failed review. A second
+invocation skips a review that is still running.
+
+Reflect reviews the entire initial commit and compares merge commits with
+their first parent. Use `reflect review list` to see earlier attempts.
+You can pass a review ID or a unique commit prefix of at least four hex
+digits to `show`. A numeric ID takes precedence. Use the full commit ID
+when two commits share a prefix.
+
+To select checks, pass a comma-separated list such as
+`--concerns bugs,correctness`. Reflect rejects unrecognized names before
+starting the review. A completed review is reused for that commit, so
+choose the checks before the first run.
+
+### Fixing open findings
+
+Inspect the findings before starting a fix. Both commands below can edit
+files and create commits automatically. Replace `17` with the review ID.
+
+| Command | What it does |
+| --- | --- |
+| `reflect review fix 17 --worktree` | Creates fixes on a separate branch. Omitting `--worktree` runs the fix in your current checkout. |
+| `reflect review refine 17 --max-iterations 3` | Uses a separate branch and reviews every fix commit for up to three rounds. |
+
+Both commands print the branch name when using a separate checkout.
+Inspect that branch before merging it. If unfinished edits remain, Reflect
+prints the path to the retained worktree. A fix that makes no committed
+changes leaves the review open. A failed review can contain partial
+findings. Retry it with `reflect review run` before fixing them.
 
 ## Test and repair with a single request
 

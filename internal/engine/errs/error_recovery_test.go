@@ -93,6 +93,38 @@ func TestRecover_PermissionDenied(t *testing.T) {
 	}
 }
 
+func TestExtractPathKeepsFullNames(t *testing.T) {
+	for _, tt := range []struct{ msg, want string }{
+		{"open /tmp/.cache/build.v2/input.test.go: no such file or directory", "/tmp/.cache/build.v2/input.test.go"},
+		{"stat ./folder with spaces/数据.txt: no such file or directory", "./folder with spaces/数据.txt"},
+		{"read config: open ../project.v2/.env: permission denied", "../project.v2/.env"},
+		{`open C:\dev dir\src\name.go: file not found`, `C:\dev dir\src\name.go`},
+		{`cannot find "folder with spaces/input.test.go"`, "folder with spaces/input.test.go"},
+		{"src/build.v2/input.test.go:13: invalid syntax", "src/build.v2/input.test.go"},
+		{"no such file or directory", ""},
+	} {
+		if got := extractPath(tt.msg); got != tt.want {
+			t.Errorf("extractPath(%q) = %q, want %q", tt.msg, got, tt.want)
+		}
+	}
+}
+
+func TestRecoverFileNotFoundUsesWrappedPathError(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".cache", "project.v2 with spaces")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(dir, "go.mod")
+	if err := os.WriteFile(want, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := fmt.Errorf("load: %w", &os.PathError{Op: "open", Path: filepath.Join(dir, "go.mdo"), Err: os.ErrNotExist})
+	result, err := recoverFileNotFound(err, &RecoveryContext{ErrorMsg: "file not found"})
+	if err != nil || result.RetryWith != want {
+		t.Fatalf("wrapped error lost the path: %#v, %v", result, err)
+	}
+}
+
 func TestRecover_ModuleNotFound(t *testing.T) {
 	er := NewErrorRecovery()
 	err := errors.New("cannot find module providing package github.com/foo/bar")

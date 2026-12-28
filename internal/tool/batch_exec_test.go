@@ -51,6 +51,38 @@ func TestBatchExecInvalidAction(t *testing.T) {
 	}
 }
 
+func TestBatchSubmitDefaults(t *testing.T) {
+	var got struct {
+		Requests []struct {
+			Params struct {
+				Model     string `json:"model"`
+				MaxTokens int    `json:"max_tokens"`
+			} `json:"params"`
+		} `json:"requests"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		fmt.Fprint(w, `{"id":"b1"}`)
+	}))
+	defer srv.Close()
+	oldBase := batchBaseURL
+	batchBaseURL = srv.URL
+	defer func() { batchBaseURL = oldBase }()
+
+	if _, err := batchSubmit(context.Background(), "k", BatchExecInput{Prompts: []string{"hi"}}); err != nil {
+		t.Fatalf("batchSubmit: %v", err)
+	}
+	if len(got.Requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(got.Requests))
+	}
+	// The previous default was retired, which failed every default submit.
+	if p := got.Requests[0].Params; p.Model != "claude-sonnet-5-6" || p.MaxTokens != 16000 {
+		t.Fatalf("defaults = %q, %d", p.Model, p.MaxTokens)
+	}
+}
+
 func TestBatchWaitPollsUntilTerminal(t *testing.T) {
 	var polls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

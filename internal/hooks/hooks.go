@@ -80,9 +80,13 @@ type Hook struct {
 type Registry struct {
 	mu    sync.RWMutex
 	hooks map[EventType][]Hook
-	// asyncWG tracks fire-and-forget hooks so owners can drain them during
-	// shutdown or deterministic tests.
-	asyncWG sync.WaitGroup
+	// asyncMu guards the pending count and idle broadcast channel used to
+	// drain fire-and-forget hooks during shutdown or deterministic tests.
+	// A counter (rather than sync.WaitGroup) allows concurrent ExecuteAsync
+	// and WaitAsync calls from parallel sessions sharing this registry.
+	asyncMu      sync.Mutex
+	asyncPending int
+	asyncIdle    chan struct{}
 }
 
 // NewRegistry creates a new hook registry.
@@ -176,9 +180,9 @@ func (r *Registry) ExecuteAsync(ctx context.Context, event EventType, data map[s
 		ctx = context.Background()
 	}
 	ctx = context.WithoutCancel(ctx)
-	r.asyncWG.Add(1)
+	r.beginAsync()
 	go func() {
-		defer r.asyncWG.Done()
+		defer r.endAsync()
 		if err := r.Execute(ctx, event, data); err != nil {
 			slog.Warn("async hook execution failed", "event", event, "error", err)
 		}
@@ -191,35 +195,56 @@ func (r *Registry) ExecuteAsyncEnvelope(ctx context.Context, env EventEnvelope) 
 		ctx = context.Background()
 	}
 	ctx = context.WithoutCancel(ctx)
-	r.asyncWG.Add(1)
+	r.beginAsync()
 	go func() {
-		defer r.asyncWG.Done()
+		defer r.endAsync()
 		if err := r.ExecuteEnvelope(ctx, env); err != nil {
 			slog.Warn("async hook execution failed", "event", env.EventType, "error", err)
 		}
 	}()
 }
 
+func (r *Registry) beginAsync() {
+	r.asyncMu.Lock()
+	r.asyncPending++
+	r.asyncMu.Unlock()
+}
+
+func (r *Registry) endAsync() {
+	r.asyncMu.Lock()
+	r.asyncPending--
+	if r.asyncPending == 0 && r.asyncIdle != nil {
+		close(r.asyncIdle)
+		r.asyncIdle = nil
+	}
+	r.asyncMu.Unlock()
+}
+
 // WaitAsync waits for currently queued asynchronous hooks to finish or for
 // ctx to expire. Callers must stop scheduling new async hooks before waiting.
-//
-// The internal goroutine may outlive WaitAsync if the context expires first;
-// it will terminate once all tracked hooks complete (the goroutine is not
-// leaked indefinitely — it drains when the last hook's Done() is called).
+// It is safe to call concurrently with ExecuteAsync from other sessions that
+// share this registry; waiting drains until no asynchronous hooks remain.
 func (r *Registry) WaitAsync(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	done := make(chan struct{})
-	go func() {
-		r.asyncWG.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	for {
+		r.asyncMu.Lock()
+		if r.asyncPending == 0 {
+			r.asyncMu.Unlock()
+			return nil
+		}
+		idle := r.asyncIdle
+		if idle == nil {
+			idle = make(chan struct{})
+			r.asyncIdle = idle
+		}
+		r.asyncMu.Unlock()
+		select {
+		case <-idle:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }
 

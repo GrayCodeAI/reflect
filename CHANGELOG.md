@@ -49,10 +49,19 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ### Security
 
+- Updated `github.com/gobwas/ws` to 1.6.0 (GO-2026-7150, unbounded memory use while decompressing).
 - Reflect no longer sends a prompt to another provider when the selected one is Ollama or one of your `custom_providers` and can't be used, for example because its key is missing. It stops and says so. It used to switch to any configured provider, cloud ones included, without telling you.
 
 ### Fixed
 
+- `BatchExec` submits to `claude-sonnet-5-6` by default. The previous default model was retired, so batches without a `model` failed. The default output limit is now 16,000 tokens, which leaves room for thinking.
+- `reflect review run` handles first reviews, initial commits and merges. Failed or malformed model checks leave a retryable failed review, with any findings from the checks that finished.
+- Review commands accept unique commit prefixes and reject unknown checks. Only complete reviews with open findings are eligible for fixes.
+- `reflect review refine` keeps fixes on a separate branch and reviews each new commit. Fixes that produce no committed changes leave the original review open.
+- Named session checkpoints keep distinct labels even when the labels contain punctuation or non-ASCII text. Existing checkpoints remain readable by their original name.
+- Session search reports refresh errors and preserves the previous index if a rebuild fails. A missing full-text table is repopulated on the next refresh.
+- File recovery suggestions retain the real path from wrapped filesystem errors, including hidden folders and names with spaces.
+- Homebrew and Nix release tooling rejects duplicate checksums for the same archive and accepts binary checksum markers.
 - Missions keep review branches and unfinished edits. Repairs rerun verification on each new commit, and failing prerequisites block dependent work. Background workers respect the selected autonomy mode. Ctrl+C stops verification and its child processes.
 - An interrupted `reflect spec run --best-of` reports the candidate worktrees. A failed merge keeps the verified winner for inspection. Reflect also stops if the target branch changes or the main checkout becomes dirty.
 - Esc and Ctrl+C stop background loops, spec tasks and parallel workers from the idle chat prompt. Parallel workers start from the current commit and report their individual worktree locations.

@@ -9,9 +9,9 @@ func RunAsync(ctx context.Context, fn func(context.Context)) {
 		ctx = context.Background()
 	}
 	r := registryFor(ctx)
-	r.asyncWG.Add(1)
+	r.beginAsync()
 	go func() {
-		defer r.asyncWG.Done()
+		defer r.endAsync()
 		fn(context.WithoutCancel(ctx))
 	}()
 }

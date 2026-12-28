@@ -6,6 +6,21 @@ import (
 	"testing"
 )
 
+func TestExecWorktreeCleansEmptyDirectoryAfterFailedAdd(t *testing.T) {
+	repo := t.TempDir()
+	tmp := t.TempDir()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, tmp)
+	}
+	runGitTestCmd(t, repo, "init", "-b", "main")
+	if _, err := createExecWorktree(repo, "missing", "reflect-exec/test"); err == nil {
+		t.Fatal("a nonexistent base was accepted")
+	}
+	if entries, err := os.ReadDir(tmp); err != nil || len(entries) != 0 {
+		t.Fatalf("leftover temporary files: %v, %v", entries, err)
+	}
+}
+
 // The folder of an isolated run is the only place its edits exist until
 // somebody commits them.
 func TestExecWorktreeKeepsUncommittedWork(t *testing.T) {

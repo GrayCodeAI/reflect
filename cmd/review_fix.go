@@ -1,10 +1,8 @@
 package cmd
 
 import (
-	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 
@@ -34,85 +32,50 @@ func init() {
 	reviewCmd.AddCommand(reviewFixCmd)
 }
 
-func runReviewFix(_ *cobra.Command, args []string) error {
-	projectDir, _ := os.Getwd()
+func runReviewFix(cmd *cobra.Command, args []string) error {
+	ctx, stop := interruptible(cmd.Context())
+	defer stop()
+	projectDir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
 	store, err := OpenReviewStore(projectDir)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer func() { _ = store.Close() }()
 
-	var reviews []*ReviewRecord
-
-	if len(args) > 0 {
-		for _, ref := range args {
-			r, resolveErr := resolveReview(store, ref)
-			if resolveErr != nil {
-				return resolveErr
-			}
-			reviews = append(reviews, r)
-		}
-	} else {
-		reviews, err = store.ListOpen()
-		if err != nil {
-			return err
-		}
+	reviews, err := store.fixTargets(args)
+	if err != nil {
+		return err
 	}
-
 	if len(reviews) == 0 {
 		fmt.Println(auditTint("No open reviews to fix.", textMuted))
 		return nil
 	}
 
+	checkout, err := openReviewCheckout(projectDir, reviewFixWorktree)
+	if err != nil {
+		return err
+	}
+	defer checkout.close()
+	if checkout.branch != "" {
+		fmt.Printf("Keeping review commits on %s\n", checkout.branch)
+	}
 	for _, r := range reviews {
-		fmt.Printf("%s %s\n", auditTint(icons.Bolt(), toolGold), auditTint(fmt.Sprintf("Fixing review #%d (%s)...", r.ID, r.SHA[:8]), textPrimary))
-		if err := fixReview(store, r); err != nil {
-			fmt.Printf("%s %s\n", auditTint(icons.CloseThick(), errorCoral), auditTint(fmt.Sprintf("Review #%d (%s): %v", r.ID, r.SHA[:8], err), errorCoral))
-			continue
+		fmt.Printf("%s %s\n", auditTint(icons.Bolt(), toolGold), auditTint(fmt.Sprintf("Fixing review #%d (%s)...", r.ID, r.shortSHA()), textPrimary))
+		commits, err := checkout.fix(ctx, store, r.ID, reviewFixModel)
+		if err != nil {
+			return fmt.Errorf("fix review #%d: %w", r.ID, err)
 		}
-		fmt.Printf("%s %s\n", auditTint(icons.CheckBold(), doneGreen), auditTint(fmt.Sprintf("Review #%d (%s) fixed", r.ID, r.SHA[:8]), doneGreen))
+		fmt.Printf("%s %s\n", auditTint(icons.CheckBold(), doneGreen), auditTint(fmt.Sprintf("Review #%d committed at %s", r.ID, commits[len(commits)-1][:8]), doneGreen))
 	}
 	return nil
 }
 
-func fixReview(store *ReviewStore, r *ReviewRecord) error {
-	if len(r.Findings) == 0 {
-		return nil
-	}
-
-	prompt := buildFixPrompt(r)
-
-	// Invoke reflect exec with the fix prompt.
-	execArgs := []string{"exec", "--auto", "full"}
-	if reviewFixWorktree {
-		execArgs = append(execArgs, "--worktree")
-	}
-	if reviewFixModel != "" {
-		execArgs = append(execArgs, "--model", reviewFixModel)
-	}
-	execArgs = append(execArgs, prompt)
-
-	reflectBin, err := os.Executable()
-	if err != nil {
-		reflectBin = "reflect"
-	}
-
-	cmd := exec.CommandContext(context.Background(), reflectBin, execArgs...) // #nosec G204 -- reflectBin resolved via os.Executable() or literal 'reflect'; args are internal flags
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	cmd.Stdin = os.Stdin
-
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("reflect exec: %w", err)
-	}
-
-	// Mark as fixed.
-	return store.SetStatus(r.ID, ReviewStatusFixed)
-}
-
 func buildFixPrompt(r *ReviewRecord) string {
 	var b strings.Builder
-	b.WriteString("Fix the following code review findings from commit " + r.SHA[:8] + ":\n\n")
+	b.WriteString("Fix the following code review findings from commit " + r.shortSHA() + ":\n\n")
 
 	for i, f := range r.Findings {
 		b.WriteString(strconv.Itoa(i+1) + ". [" + f.Severity.String() + "] " + f.File + ":" + strconv.Itoa(f.Line) + "\n")
@@ -123,7 +86,7 @@ func buildFixPrompt(r *ReviewRecord) string {
 		b.WriteString("\n")
 	}
 
-	b.WriteString("Apply all fixes, then commit with message 'fix: address review findings for " + r.SHA[:8] + "'.\n")
+	b.WriteString("Apply all fixes, then commit with message 'fix: address review findings for " + r.shortSHA() + "'.\n")
 	b.WriteString("Do not introduce new issues. Keep changes minimal and focused.")
 	return b.String()
 }

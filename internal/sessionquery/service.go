@@ -2,7 +2,6 @@ package sessionquery
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -80,7 +79,7 @@ func (s *Service) Search(ctx context.Context, params SearchParams) (*SearchRespo
 	syncCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	_, err := s.indexer.SyncAll(syncCtx)
 	cancel()
-	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+	if err != nil {
 		return nil, fmt.Errorf("synchronize session index: %w", err)
 	}
 
