@@ -22,7 +22,6 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 Version numbering restarts at 0.0.1. This release follows 1.3.1 and contains everything in it. Installs of 1.x are not offered this version by the update check, so reinstall to move.
 
-
 ### Added
 
 - Control a running `reflect rpc` prompt with `get_state` and targeted `cancel`. Each run has a unique ID and reports whether it completed, failed, was cancelled or stopped early. Control replies can now arrive between streaming events.
