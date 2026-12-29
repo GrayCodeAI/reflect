@@ -38,6 +38,7 @@ class HomebrewFormulaTests(unittest.TestCase):
             # already carries it, so the template must not emit one.
             self.assertNotIn('version "1.3.0"', body)
             self.assertIn('reflect_1.3.0_darwin_arm64.tar.gz', body)
+            self.assertIn('  version_scheme 1\n', body)
             self.assertIn('a' * 64, body)
             self.assertIn('d' * 64, body)
             self.assertIn('shell_output("#{bin}/reflect --version")', body)
