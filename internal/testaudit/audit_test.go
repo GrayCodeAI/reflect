@@ -201,22 +201,22 @@ func TestNoDirectLowerRelayImports(t *testing.T) {
 			}
 			for _, imp := range pf.File.Imports {
 				path := strings.Trim(imp.Path.Value, `"`)
-				if !strings.HasPrefix(path, "github.com/GrayCodeAI/relay-go/") ||
-					path == "github.com/GrayCodeAI/relay-go/engine" ||
-					strings.HasPrefix(path, "github.com/GrayCodeAI/relay-go/engine/") {
+				if !strings.HasPrefix(path, "github.com/GrayCodeAI/relay/") ||
+					path == "github.com/GrayCodeAI/relay/engine" ||
+					strings.HasPrefix(path, "github.com/GrayCodeAI/relay/engine/") {
 					continue
 				}
 				// Reflect uses the full vendored Relay API surface for provider,
 				// graph, and tooling contracts that the engine facade does not
 				// re-export.
 				switch path {
-				case "github.com/GrayCodeAI/relay-go/llm",
-					"github.com/GrayCodeAI/relay-go/graph",
-					"github.com/GrayCodeAI/relay-go/tools":
+				case "github.com/GrayCodeAI/relay/llm",
+					"github.com/GrayCodeAI/relay/graph",
+					"github.com/GrayCodeAI/relay/tools":
 					continue
 				}
 				pos := pf.FSet.Position(imp.Pos())
-				t.Fatalf("forbidden lower-level Relay import %q at %s:%d; use github.com/GrayCodeAI/relay-go/engine", path, rel, pos.Line)
+				t.Fatalf("forbidden lower-level Relay import %q at %s:%d; use github.com/GrayCodeAI/relay/engine", path, rel, pos.Line)
 			}
 		}
 	}

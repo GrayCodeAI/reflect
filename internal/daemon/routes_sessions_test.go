@@ -15,7 +15,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/mockup"
 	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/testutil"
-	contracts "github.com/GrayCodeAI/relay-go/tools"
+	contracts "github.com/GrayCodeAI/relay/tools"
 )
 
 // saveTestSession isolates session storage to a temp dir and persists a

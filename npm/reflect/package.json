@@ -1,6 +1,6 @@
 {
     "name": "@graycodeai/reflect",
-    "version": "0.0.1",
+    "version": "0.0.2",
     "description": "Bring Reflect into your terminal",
     "license": "MIT",
     "os": [
@@ -23,12 +23,12 @@
         "node": ">=18"
     },
     "optionalDependencies": {
-        "@graycodeai/reflect-darwin-arm64": "0.0.1",
-        "@graycodeai/reflect-darwin-x64": "0.0.1",
-        "@graycodeai/reflect-linux-arm64": "0.0.1",
-        "@graycodeai/reflect-linux-x64": "0.0.1",
-        "@graycodeai/reflect-win32-arm64": "0.0.1",
-        "@graycodeai/reflect-win32-x64": "0.0.1"
+        "@graycodeai/reflect-darwin-arm64": "0.0.2",
+        "@graycodeai/reflect-darwin-x64": "0.0.2",
+        "@graycodeai/reflect-linux-arm64": "0.0.2",
+        "@graycodeai/reflect-linux-x64": "0.0.2",
+        "@graycodeai/reflect-win32-arm64": "0.0.2",
+        "@graycodeai/reflect-win32-x64": "0.0.2"
     },
     "repository": {
         "type": "git",

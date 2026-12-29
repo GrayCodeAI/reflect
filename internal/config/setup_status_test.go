@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/GrayCodeAI/reflect/internal/testutil"
-	"github.com/GrayCodeAI/relay-go/catalog"
-	"github.com/GrayCodeAI/relay-go/credentials"
+	"github.com/GrayCodeAI/relay/catalog"
+	"github.com/GrayCodeAI/relay/credentials"
 )
 
 func TestHasConfiguredDeployment_FromStore(t *testing.T) {

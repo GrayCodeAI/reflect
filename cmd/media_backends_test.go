@@ -15,8 +15,8 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/provider/gateway"
 	"github.com/GrayCodeAI/reflect/internal/stt"
 	"github.com/GrayCodeAI/reflect/internal/tool"
-	"github.com/GrayCodeAI/relay-go/credentials"
-	relayengine "github.com/GrayCodeAI/relay-go/engine"
+	"github.com/GrayCodeAI/relay/credentials"
+	relayengine "github.com/GrayCodeAI/relay/engine"
 )
 
 // fakeMediaUpstream is an OpenAI-compatible httptest server standing in for

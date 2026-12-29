@@ -10,7 +10,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/attachment"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/types"
-	relayengine "github.com/GrayCodeAI/relay-go/engine"
+	relayengine "github.com/GrayCodeAI/relay/engine"
 )
 
 // DefaultMaxInlineImages caps inline images retained in active model history

@@ -31,12 +31,12 @@ reflect is an AI-powered coding agent that lives in your terminal. It reads your
 
 Reflect is an independent open-source GrayCodeAI project that works in any
 repository. It integrates with other applications through its CLI, JSON and JSONL
-automation output, ACP, and MCP server. [Relay](https://github.com/GrayCodeAI/relay-go)
+automation output, ACP, and MCP server. [Relay](https://github.com/GrayCodeAI/relay)
 is a separate, independently released model runtime used through its public API.
 
 **Developer path:** one machine, keychain credentials, local memory. Run `reflect path` to check readiness.
 
-- **Model-agnostic** — 29 provider gateways through [relay](https://github.com/GrayCodeAI/relay-go) (see `reflect --help`), including Anthropic, OpenAI, Gemini, Fireworks AI, DeepSeek, and Ollama — no vendor lock-in, no subscription required
+- **Model-agnostic** — 29 provider gateways through [relay](https://github.com/GrayCodeAI/relay) (see `reflect --help`), including Anthropic, OpenAI, Gemini, Fireworks AI, DeepSeek, and Ollama — no vendor lock-in, no subscription required
 - **Zero CGO** — single static binary, cross-compiled for linux/darwin/windows on amd64/arm64; no Python, no Node, no Docker required
 - **Privacy-first** — your code never leaves your machine except to the LLM API you choose; credentials in the OS keychain, never in `.env`
 - **Runs anywhere** — host execution on any machine with a shell, including over SSH; works on the box the code lives on
@@ -49,12 +49,12 @@ shape: Go-native, model-agnostic, and safe-by-default on any shell.
 
 ## Status
 
-**Reflect 0.0.1 is released.** Prebuilt archives are on the
+**Reflect 0.0.2 is released.** Prebuilt archives are on the
 [releases page](https://github.com/GrayCodeAI/reflect/releases), and the install
 script, Homebrew tap, Nix flake, and Go toolchain commands below fetch, verify,
 and install them. Version numbering restarted at 0.0.1, which
 follows 1.3.1. If you have a 1.x version, reinstall to move: the update check
-does not offer 0.0.1. Until 1.0, a release may change the CLI, JSON/JSONL and
+does not offer 0.0.x. Until 1.0, a release may change the CLI, JSON/JSONL and
 integration contracts; the changelog lists every breaking change.
 
 Follow [GrayCode](https://github.com/GrayCodeAI) for progress and release notes
@@ -62,17 +62,17 @@ at [graycodeai.com](https://graycodeai.com/changelog).
 
 ## Install
 
-Install v0.0.1 on linux, macOS or Windows (amd64/arm64; on Windows run `install.sh` from Git Bash, MSYS2 or Cygwin):
+Install v0.0.2 on linux, macOS or Windows (amd64/arm64; on Windows run `install.sh` from Git Bash, MSYS2 or Cygwin):
 
 ```bash
 # Script: installs ~/.reflect/bin/reflect-<version> and links it as ~/.reflect/bin/reflect.
 # Always checks the archive's SHA-256 against checksums.txt; also verifies the
 # cosign signature of checksums.txt when cosign is installed (it says so when
 # it is not). Set REFLECT_REQUIRE_COSIGN=1 to refuse installing without cosign.
-curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/v0.0.1/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/v0.0.2/install.sh | sh
 
 # Pin a version or choose the install prefix (see: sh install.sh --help)
-curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/v0.0.1/install.sh | sh -s -- --version 0.0.1 --prefix "$HOME/.reflect"
+curl -fsSL https://raw.githubusercontent.com/GrayCodeAI/reflect/v0.0.2/install.sh | sh -s -- --version 0.0.2 --prefix "$HOME/.reflect"
 
 # Homebrew (macOS & Linux via GrayCodeAI/homebrew-tap)
 brew install GrayCodeAI/tap/reflect
@@ -81,7 +81,7 @@ brew install GrayCodeAI/tap/reflect
 nix run github:GrayCodeAI/reflect
 
 # Go toolchain (Go 1.27.2+): build the tagged module from source
-go install github.com/GrayCodeAI/reflect/cmd/reflect@v0.0.1
+go install github.com/GrayCodeAI/reflect/cmd/reflect@v0.0.2
 ```
 
 Each release carries `reflect_<version>_<os>_<arch>` archives for
@@ -159,7 +159,7 @@ ticket and repository. See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the full
 local workflow and its current limits.
 
 Optional: install the current `main` with the Go toolchain. `@latest`
-resolves to the newest Reflect release (v0.0.1 today); pin an explicit version
+resolves to the newest Reflect release (v0.0.2 today); pin an explicit version
 for reproducible installs.
 ```bash
 go install github.com/GrayCodeAI/reflect/cmd/reflect@main
@@ -522,7 +522,7 @@ reflect works with any LLM provider. **Developer path:** paste keys in `/config`
 | Xiaomi (MiMo) Token Plan | `xiaomi_mimo_token_plan` | `XIAOMI_MIMO_TOKEN_PLAN_API_KEY` (pick region in `/config`) |
 | Ollama (local) | `ollama` | `OLLAMA_BASE_URL` (no API key) |
 
-Provider routing, model resolution, and retries are handled by [relay](https://github.com/GrayCodeAI/relay-go).
+Provider routing, model resolution, and retries are handled by [relay](https://github.com/GrayCodeAI/relay).
 For deployment-aware routing, set `"deployment_routing": true` in `~/.reflect/settings.json`
 (global settings; there is no `REFLECT_DEPLOYMENT_ROUTING` environment variable, and the
 project `.reflect/settings.json` copy is stripped on load). Reflect will route canonical model IDs through
@@ -605,7 +605,7 @@ Reflect does not create or modify parent workspaces.
 | Component | Repository | Purpose |
 |---|---|---|
 | **reflect** | This repo | AI coding agent |
-| **relay** | [GrayCodeAI/relay-go](https://github.com/GrayCodeAI/relay-go) | LLM provider runtime |
+| **relay** | [GrayCodeAI/relay](https://github.com/GrayCodeAI/relay) | LLM provider runtime |
 
 `relay` is the only Go module dependency in the project; it is consumed
 through its stable engine facade.

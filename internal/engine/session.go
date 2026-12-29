@@ -23,7 +23,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine/streaming"
 	"github.com/GrayCodeAI/reflect/internal/engine/validation"
 
-	relayengine "github.com/GrayCodeAI/relay-go/engine"
+	relayengine "github.com/GrayCodeAI/relay/engine"
 
 	agentcontracts "github.com/GrayCodeAI/reflect/internal/contracts/agent"
 	"github.com/GrayCodeAI/reflect/internal/conversationarc"

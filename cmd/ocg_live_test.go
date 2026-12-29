@@ -16,9 +16,9 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/observability/logger"
-	relaycfg "github.com/GrayCodeAI/relay-go/config"
-	"github.com/GrayCodeAI/relay-go/credentials"
-	"github.com/GrayCodeAI/relay-go/setup"
+	relaycfg "github.com/GrayCodeAI/relay/config"
+	"github.com/GrayCodeAI/relay/credentials"
+	"github.com/GrayCodeAI/relay/setup"
 )
 
 func TestLiveOpenCodeGoMiniMaxM3FullReflectPath(t *testing.T) {

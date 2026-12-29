@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/GrayCodeAI/reflect/internal/catalogtest"
-	"github.com/GrayCodeAI/relay-go/catalog"
-	"github.com/GrayCodeAI/relay-go/credentials"
+	"github.com/GrayCodeAI/relay/catalog"
+	"github.com/GrayCodeAI/relay/credentials"
 )
 
 func TestIsCatalogCacheRequired(t *testing.T) {

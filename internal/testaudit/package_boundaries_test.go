@@ -14,7 +14,7 @@ import (
 
 const (
 	reflectModule = "github.com/GrayCodeAI/reflect"
-	relayModule   = "github.com/GrayCodeAI/relay-go"
+	relayModule   = "github.com/GrayCodeAI/relay"
 )
 
 // supportEngines lists the sibling repos checked for boundary violations.

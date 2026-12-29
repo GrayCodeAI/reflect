@@ -3,7 +3,7 @@ package types
 import (
 	"context"
 
-	"github.com/GrayCodeAI/relay-go/llm"
+	"github.com/GrayCodeAI/relay/llm"
 )
 
 // ContentPart is a provider-neutral multimodal message part. Reflect owns this
@@ -69,7 +69,7 @@ type RelayStreamEvent = llm.RelayStreamEvent
 
 // StreamResult wraps a Reflect-owned streaming response with cleanup. It aliases
 // the canonical contract type; its Close() method and canonical constructor
-// (NewStreamResult) live in github.com/GrayCodeAI/relay-go/llm.
+// (NewStreamResult) live in github.com/GrayCodeAI/relay/llm.
 type StreamResult = llm.StreamResult
 
 // RelayMessage is Reflect's runtime conversation DTO.

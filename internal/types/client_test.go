@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/GrayCodeAI/relay-go/llm"
+	"github.com/GrayCodeAI/relay/llm"
 )
 
 func TestContentPartJSONContract(t *testing.T) {
