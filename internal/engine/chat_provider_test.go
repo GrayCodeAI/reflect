@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/GrayCodeAI/reflect/internal/types"
-	"github.com/GrayCodeAI/relay/llm"
+	"github.com/GrayCodeAI/relay-go/llm"
 )
 
 type recordingChatClient struct {

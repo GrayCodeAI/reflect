@@ -61,7 +61,7 @@ Shrike, `swift` is Swift, `kestrel` is Kestrel, and `merlin` is Merlin.
 ### 3. Provider logic stays behind Relay
 
 Reflect production code reaches provider credentials, catalogs, routing, and
-transport only through `github.com/GrayCodeAI/relay/engine`. This is enforced
+transport only through `github.com/GrayCodeAI/relay-go/engine`. This is enforced
 by shell and AST/package-graph guards.
 
 ### 4. Reflect schemas stay Reflect-owned

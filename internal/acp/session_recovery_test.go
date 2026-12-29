@@ -17,7 +17,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/session"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
-	contracts "github.com/GrayCodeAI/relay/tools"
+	contracts "github.com/GrayCodeAI/relay-go/tools"
 )
 
 // scriptedClient answers each model call with the next turn, then repeats the

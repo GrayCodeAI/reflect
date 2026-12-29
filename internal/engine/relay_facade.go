@@ -6,7 +6,7 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/engine/token"
 	"github.com/GrayCodeAI/reflect/internal/types"
-	relayengine "github.com/GrayCodeAI/relay/engine"
+	relayengine "github.com/GrayCodeAI/relay-go/engine"
 )
 
 func (s *Session) ensurePressureTrackerLocked() *relayengine.ContextPressureTracker {

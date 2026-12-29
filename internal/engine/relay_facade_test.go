@@ -9,7 +9,7 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/attachment"
 	"github.com/GrayCodeAI/reflect/internal/types"
-	relayengine "github.com/GrayCodeAI/relay/engine"
+	relayengine "github.com/GrayCodeAI/relay-go/engine"
 )
 
 func TestSessionPressureTracker_ProviderSampleAndCompactionDelta(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 
+	"github.com/GrayCodeAI/reflect"
 	"github.com/GrayCodeAI/reflect/internal/engine"
 	"github.com/google/uuid"
 )
@@ -123,7 +124,7 @@ func (s *Server) state(id json.RawMessage) {
 		queue = append(queue, r.summary())
 	}
 	s.writeLocked(record{ID: id, Type: "response", Command: "get_state", Success: boolPtr(true), Data: map[string]any{
-		"server": "reflect", "version": "1.3.1", "active": active, "queued": queue,
+		"server": "reflect", "version": reflect.Version, "active": active, "queued": queue,
 	}})
 }
 

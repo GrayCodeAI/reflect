@@ -22,7 +22,7 @@ provider APIs / remote catalog / local cache
 ```
 
 Production Reflect packages must not import Relay packages below
-`github.com/GrayCodeAI/relay/engine`. Shell and AST guards enforce a
+`github.com/GrayCodeAI/relay-go/engine`. Shell and AST guards enforce a
 zero-exception boundary.
 
 ## Reflect composition boundary

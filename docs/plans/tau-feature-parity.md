@@ -35,7 +35,7 @@ Tau offers a documented feature Reflect does not.
 2. ~~**`/login` slash command**~~ — done (`cmd/chat_subcommand_login.go`).
 3. ~~**`transcript` output format**~~ — done (`--output-format transcript`).
 4. **User catalog `~/.reflect/catalog.toml`** — NOT implemented. The model catalog
-   is owned by the relay engine (`github.com/GrayCodeAI/relay/catalog`), whose
+   is owned by the relay engine (`github.com/GrayCodeAI/relay-go/catalog`), whose
    `LoadCatalogOptions` has no user-catalog override. Per `AGENTS.md`
    (provider/catalog ownership lives in relay), this must be added in relay and
    surfaced through the engine facade before reflect can consume it.

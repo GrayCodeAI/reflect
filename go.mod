@@ -7,6 +7,9 @@ go 1.27.2
 // they cannot be used as github.com/GrayCodeAI/reflect.
 retract [v0.1.0, v0.2.0]
 
+// Version numbering restarted at v0.0.1. v1.3.2 only carries this retraction.
+retract [v1.0.0, v1.3.2]
+
 // The charmbracelet v2 modules (bubbles, bubbletea, lipgloss, glamour, huh) have
 // moved their module paths from github.com/charmbracelet/... to charm.land/...
 // but their Go import paths still use the old github.com/charmbracelet/... paths.
@@ -16,7 +19,7 @@ require (
 	charm.land/bubbles/v2 v2.1.1
 	charm.land/bubbletea/v2 v2.0.8
 	charm.land/lipgloss/v2 v2.0.5
-	github.com/GrayCodeAI/relay v1.3.0
+	github.com/GrayCodeAI/relay-go v0.0.1
 	github.com/alecthomas/chroma/v2 v2.26.1
 	github.com/bwmarrin/discordgo v0.29.0
 	github.com/charmbracelet/x/ansi v0.12.0

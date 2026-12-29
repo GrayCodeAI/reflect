@@ -9,7 +9,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine/compact"
 
 	"github.com/GrayCodeAI/reflect/internal/types"
-	"github.com/GrayCodeAI/relay/llm"
+	"github.com/GrayCodeAI/relay-go/llm"
 )
 
 // ProviderNativeCompactStrategy delegates provider-specific compaction to

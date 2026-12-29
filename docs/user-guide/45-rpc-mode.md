@@ -35,7 +35,7 @@ Send these commands at any time, including while the model is working.
 
 ```json
 {"id":2,"type":"response","command":"ping","success":true,"data":{"pong":true}}
-{"id":3,"type":"response","command":"get_state","success":true,"data":{"server":"reflect","version":"1.3.1","active":{"prompt_id":1,"run_id":"6b66879c-d670-496f-8f29-d598694ae116","cancelling":false},"queued":[]}}
+{"id":3,"type":"response","command":"get_state","success":true,"data":{"server":"reflect","version":"0.0.1","active":{"prompt_id":1,"run_id":"6b66879c-d670-496f-8f29-d598694ae116","cancelling":false},"queued":[]}}
 ```
 
 `active` is `null` when idle. `queued` lists waiting runs in dispatch order.

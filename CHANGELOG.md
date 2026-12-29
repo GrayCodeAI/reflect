@@ -18,6 +18,11 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ## [Unreleased]
 
+## [0.0.1] — 2026-12-29
+
+Version numbering restarts at 0.0.1. This release follows 1.3.1 and contains everything in it. Installs of 1.x are not offered this version by the update check, so reinstall to move.
+
+
 ### Added
 
 - Control a running `reflect rpc` prompt with `get_state` and targeted `cancel`. Each run has a unique ID and reports whether it completed, failed, was cancelled or stopped early. Control replies can now arrive between streaming events.
@@ -41,8 +46,9 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ### Changed
 
-- The unpublished Python and TypeScript clients start at version 0.0.1.
-- Updated Relay to v1.3.0. Models without a listed price now show an unknown price instead of appearing free, and interrupted or malformed streams end with an error.
+- `get_state` in `reflect rpc` reports the actual Reflect version.
+- Version numbering restarts at 0.0.1, including the Python and TypeScript clients. All 1.x versions are retracted for `go install`.
+- Updated Relay to v0.0.1 under its new module path, `github.com/GrayCodeAI/relay-go`. Models without a listed price now show an unknown price instead of appearing free, and interrupted or malformed streams end with an error.
 - Opening a folder leaves `AGENTS.md` alone unless `REFLECT_AUTO_INIT=1` is set. Named session restores create a new session, preserving the original.
 - Esc interrupts active turns, local checks, snapshots and council requests. The session records tool calls and results for recovery after interruption.
 
@@ -81,7 +87,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - Asking the council no longer limits the rest of the session to one turn.
 - Missions no longer count a worker, a validation or a plan that was cut off as finished.
 
-## [1.3.1] — 2026-12-15
+## [1.3.1] — 2026-12-15 (previous numbering)
 
 ### Security
 
@@ -93,7 +99,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 - **Nix `flake.nix` packaging:** replaced the broken `vendorHash = null` build definition and wrong `ldflags` symbol with a reproducible prebuilt binary flake fetching verified GitHub release archives (`x86_64-linux`, `aarch64-linux`, `x86_64-darwin`, `aarch64-darwin`) via real SRI SHA-256 hashes, plus `packaging/nix/update-flake-hashes.py` and unit tests.
 - **Release docs & compatibility matrix:** updated `README.md`, `docs/RELEASING.md`, `packaging/homebrew/README.md`, and `testdata/compatibility-matrix.json` for Reflect `v1.3.1`, Relay `v1.2.0`, Homebrew tap (`GrayCodeAI/homebrew-tap`), and Nix flake installation.
 
-## [1.3.0] — 2026-12-15
+## [1.3.0] — 2026-12-15 (previous numbering)
 
 ### Added
 
@@ -110,13 +116,13 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 - Bounded patch/entry batch sizes and removed unchecked capacity arithmetic in `TimelineStore.PatchTasks` and `SpecInterviewTool.Execute` (clearing CodeQL `go/allocation-size-overflow` alerts #228 and #229).
 
-## [1.2.1] — 2026-12-15
+## [1.2.1] — 2026-12-15 (previous numbering)
 
 ### Changed
 
 - Adopted `relay v1.1.0` DeepSeek engine facade helpers in production hosts: `gateway.NormalizeAPIKey` pre-validation in `PersistAPIKey`/`SaveCredential`, `gateway.CollectHostEnvironment` host summary in `reflect doctor`, `engine.ContextPressureTracker` + `engine.EstimateMessageTokens`/`EstimateToolsTokens` in context budgeting and compaction tracking, `engine.RequiredImageOffload` byte+count caps in image offloading, and `engine.NormalizeFailure`/`ErrorChain` image-overflow recovery in `stream.go` and `gateway`.
 
-## [1.2.0] — 2026-12-15
+## [1.2.0] — 2026-12-15 (previous numbering)
 
 ### Added
 
@@ -127,7 +133,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 - Pinned `github.com/GrayCodeAI/relay` to `v1.1.0` with updated compatibility matrix (`reflect 1.2.0` + `relay 1.1.0`).
 
-## [1.1.0] — 2026-12-08
+## [1.1.0] — 2026-12-08 (previous numbering)
 
 ### Added
 
@@ -148,7 +154,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 - `reflect skills search`/`trending` and `/skills` no longer fail with a bare "registry unavailable" when the default index is unpublished: the error names the index and status and suggests `reflect skills install <owner/repo>` or `REFLECT_SKILLS_INDEX` (#393).
 
-## [1.0.0] — 2026-12-01
+## [1.0.0] — 2026-12-01 (previous numbering)
 
 ### Added
 - Plan → Build → Review chat controls, `/plan` with a saved per-conversation plan, and an optional advanced `/spec` workflow.

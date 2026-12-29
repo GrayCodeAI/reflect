@@ -12,8 +12,8 @@ import (
 	"log/slog"
 
 	"github.com/GrayCodeAI/reflect/internal/types"
-	relayengine "github.com/GrayCodeAI/relay/engine"
-	"github.com/GrayCodeAI/relay/llm"
+	relayengine "github.com/GrayCodeAI/relay-go/engine"
+	"github.com/GrayCodeAI/relay-go/llm"
 )
 
 // Provider is Reflect's reflect-owned view of the Relay engine: a composition of the

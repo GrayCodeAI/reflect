@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	relaycfg "github.com/GrayCodeAI/relay/config"
+	relaycfg "github.com/GrayCodeAI/relay-go/config"
 )
 
 func TestSetGatewayRegion_XiaomiClearsStaleBaseHost(t *testing.T) {

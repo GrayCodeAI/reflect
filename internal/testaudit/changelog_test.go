@@ -11,9 +11,11 @@ import (
 // CHANGELOG.md follows Keep a Changelog: one [Unreleased] section on top,
 // released reflect versions newest first, each with unique subsection headings.
 // Entries from before the rename to reflect are kept verbatim under "[hawk …]"
-// headings so they cannot be mistaken for reflect versions.
+// headings so they cannot be mistaken for reflect versions. The 1.x releases
+// from before numbering restarted at 0.0.1 are marked "(previous numbering)".
 var (
 	changelogReleaseHeading    = regexp.MustCompile(`^## \[(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\] — \d{4}-\d{2}-\d{2}$`)
+	changelogPreviousHeading   = regexp.MustCompile(`^## \[1\.\d+\.\d+\] — \d{4}-\d{2}-\d{2} \(previous numbering\)$`)
 	changelogHistoricalHeading = regexp.MustCompile(`^## \[hawk [^\]]+\]`)
 )
 
@@ -42,7 +44,7 @@ func TestChangelogStructure(t *testing.T) {
 					t.Errorf("CHANGELOG.md:%d: %s is not older than the section above it (%s)", i+1, line, lastRelease)
 				}
 				lastRelease = v
-			case changelogHistoricalHeading.MatchString(line):
+			case changelogPreviousHeading.MatchString(line), changelogHistoricalHeading.MatchString(line):
 			default:
 				t.Errorf("CHANGELOG.md:%d: unexpected section heading %q (want [Unreleased], [X.Y.Z] — YYYY-MM-DD, or a [hawk …] historical entry)", i+1, line)
 			}
