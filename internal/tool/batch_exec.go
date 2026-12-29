@@ -34,9 +34,9 @@ func (BatchExecTool) Schema() ToolSchema {
 		Properties: map[string]SchemaProperty{
 			"action":                {Type: "string", Description: "submit: send prompts; poll: single status check; wait: poll until the batch reaches a terminal state (with backoff + Retry-After honoring).", Enum: []interface{}{"submit", "poll", "wait"}},
 			"prompts":               {Type: "array", Description: "Prompts to submit (action=submit).", Items: &SchemaProperty{Type: "string"}},
-			"model":                 {Type: "string", Description: "Model ID (default claude-sonnet-4-20250514)."},
+			"model":                 {Type: "string", Description: "Model ID (default " + batchDefaultModel + ")."},
 			"batch_id":              {Type: "string", Description: "Batch ID to poll/wait on."},
-			"max_tokens":            {Type: "integer", Description: "Max output tokens per request (default 4096)."},
+			"max_tokens":            {Type: "integer", Description: fmt.Sprintf("Max output tokens per request, including thinking (default %d).", batchDefaultMaxTokens)},
 			"timeout_seconds":       {Type: "integer", Description: "Max seconds to wait (default 600)."},
 			"poll_interval_seconds": {Type: "integer", Description: "Initial poll interval in seconds (default 2)."},
 		},
@@ -68,7 +68,12 @@ type BatchExecInput struct {
 // batchAPIKey reads the key from env.
 func batchAPIKey() string { return os.Getenv("ANTHROPIC_API_KEY") }
 
-func batchDefaultModel() string { return "claude-sonnet-4-20250514" }
+const (
+	batchDefaultModel = "claude-sonnet-5-6"
+	// Thinking counts toward max_tokens, so a small limit can end a response
+	// before any text.
+	batchDefaultMaxTokens = 16000
+)
 
 // batchBaseURL is the Anthropic API host. A var (not const) so tests can
 // redirect the client to an httptest server.
@@ -133,11 +138,11 @@ func batchSubmit(ctx context.Context, apiKey string, p BatchExecInput) (string, 
 	}
 	model := p.Model
 	if model == "" {
-		model = batchDefaultModel()
+		model = batchDefaultModel
 	}
 	maxTok := p.MaxTokens
 	if maxTok <= 0 {
-		maxTok = 4096
+		maxTok = batchDefaultMaxTokens
 	}
 
 	type item struct {

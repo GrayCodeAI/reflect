@@ -30,10 +30,12 @@ def parse_checksums(text: str) -> dict[str, str]:
         if not line:
             continue
         parts = line.split()
-        if len(parts) < 2:
+        if len(parts) != 2:
             continue
-        digest, filename = parts[0], parts[1].lstrip("*")
+        digest, filename = parts[0], parts[1].removeprefix("*")
         if re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+            if filename in out:
+                raise ValueError(f"duplicate checksum for {filename}")
             out[filename] = digest.lower()
     return out
 

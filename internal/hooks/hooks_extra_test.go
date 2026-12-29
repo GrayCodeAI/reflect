@@ -3,6 +3,7 @@ package hooks
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -69,6 +70,56 @@ func TestRegistry_ExecuteAsync_PreservesValuesAndCanDrain(t *testing.T) {
 	}
 	if got := <-seen; got != "trace-123" {
 		t.Fatalf("hook context value = %q, want trace-123", got)
+	}
+}
+
+func TestRegistry_ExecuteAsync_WaitAsyncConcurrent(t *testing.T) {
+	r := NewRegistry()
+	const total = 200
+	var executed atomic.Int64
+	r.Register(Hook{
+		Name:  "concurrent-async",
+		Event: "concurrent_async_event",
+		Fn: func(ctx context.Context, _ map[string]interface{}) error {
+			executed.Add(1)
+			return nil
+		},
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var schedulers sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		schedulers.Add(1)
+		go func() {
+			defer schedulers.Done()
+			for j := 0; j < total/8; j++ {
+				r.ExecuteAsync(ctx, "concurrent_async_event", nil)
+			}
+		}()
+	}
+	var waiters sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		waiters.Add(1)
+		go func() {
+			defer waiters.Done()
+			for j := 0; j < 20; j++ {
+				if err := r.WaitAsync(ctx); err != nil {
+					t.Errorf("WaitAsync: %v", err)
+					return
+				}
+			}
+		}()
+	}
+
+	schedulers.Wait()
+	waiters.Wait()
+	if err := r.WaitAsync(ctx); err != nil {
+		t.Fatalf("WaitAsync after scheduling: %v", err)
+	}
+	if got := executed.Load(); got != total {
+		t.Fatalf("executed %d hooks, want %d", got, total)
 	}
 }
 

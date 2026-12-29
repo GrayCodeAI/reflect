@@ -2,14 +2,11 @@ package cmd
 
 import (
 	"fmt"
-	"os"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	lipgloss "charm.land/lipgloss/v2"
 	"github.com/spf13/cobra"
-
-	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )
 
 var reviewTUICmd = &cobra.Command{
@@ -31,13 +28,16 @@ type reviewTUIModel struct {
 	height   int
 	store    *ReviewStore
 	quitting bool
+	notice   string
 }
 
-type reviewsLoadedMsg []*ReviewRecord
+type (
+	reviewsLoadedMsg []*ReviewRecord
+	reviewsLoadError struct{ err error }
+)
 
 func runReviewTUI(cmd *cobra.Command, _ []string) error {
-	projectDir, _ := os.Getwd()
-	store, err := OpenReviewStore(projectDir)
+	store, err := openCurrentReviewStore()
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
@@ -51,10 +51,7 @@ func runReviewTUI(cmd *cobra.Command, _ []string) error {
 }
 
 func (m reviewTUIModel) Init() tea.Cmd {
-	return func() tea.Msg {
-		reviews, _ := m.store.ListAll(50)
-		return reviewsLoadedMsg(reviews)
-	}
+	return m.reload()
 }
 
 func (m reviewTUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -65,8 +62,16 @@ func (m reviewTUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case reviewsLoadedMsg:
 		m.reviews = msg
+		m.cursor = min(m.cursor, max(len(msg)-1, 0))
+		m.notice = ""
+
+	case reviewsLoadError:
+		m.notice = "Cannot load reviews. " + msg.err.Error()
 
 	case tea.KeyMsg:
+		if len(m.reviews) > 0 {
+			m.notice = ""
+		}
 		switch msg.String() {
 		case "q", "esc":
 			if m.expanded {
@@ -89,14 +94,20 @@ func (m reviewTUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Close selected review.
 			if m.cursor < len(m.reviews) {
 				r := m.reviews[m.cursor]
-				_ = m.store.SetStatus(r.ID, ReviewStatusClosed)
+				if err := m.store.SetStatus(r.ID, ReviewStatusClosed); err != nil {
+					m.notice = "Cannot close review. " + err.Error()
+					break
+				}
 				return m, m.reload()
 			}
 		case "f":
-			// Fix selected review (exit TUI, run fix).
 			if m.cursor < len(m.reviews) {
-				m.quitting = true
-				return m, tea.Sequence(tea.Quit, func() tea.Msg { return nil })
+				r := m.reviews[m.cursor]
+				if r.canFix() {
+					m.notice = fmt.Sprintf("Run `reflect review fix %d --worktree` in a shell to fix on a separate branch.", r.ID)
+				} else {
+					m.notice = fmt.Sprintf("Review #%d has no open findings.", r.ID)
+				}
 			}
 		case "r":
 			return m, m.reload()
@@ -113,7 +124,10 @@ func (m reviewTUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m reviewTUIModel) reload() tea.Cmd {
 	return func() tea.Msg {
-		reviews, _ := m.store.ListAll(50)
+		reviews, err := m.store.ListAll(50)
+		if err != nil {
+			return reviewsLoadError{err}
+		}
 		return reviewsLoadedMsg(reviews)
 	}
 }
@@ -128,11 +142,16 @@ func (m reviewTUIModel) View() tea.View {
 	selected := lipgloss.NewStyle().Bold(true).Background(bgCode).Foreground(textPrimary)
 
 	var b strings.Builder
-	b.WriteString(header.Render("  reflect review") + dim.Render("  j/k:nav  enter:expand  c:close  f:fix  r:refresh  q:quit") + "\n")
+	b.WriteString(header.Render("  reflect review") + dim.Render("  j/k:nav  enter:expand  c:close  f:fix command  r:refresh  q:quit") + "\n")
 	b.WriteString(strings.Repeat("─", reviewMin(m.width, 80)) + "\n")
+	if m.notice != "" {
+		b.WriteString("  " + m.notice + "\n")
+	}
 
 	if len(m.reviews) == 0 {
-		b.WriteString("\n  No reviews yet. Run 'reflect review init' to get started.\n")
+		if m.notice == "" {
+			b.WriteString("\n  No reviews yet. Run 'reflect review init' to get started.\n")
+		}
 		v := tea.View{Content: b.String()}
 		v.AltScreen = true
 		return v
@@ -140,6 +159,10 @@ func (m reviewTUIModel) View() tea.View {
 
 	// Calculate visible area.
 	listHeight := m.height - 4
+	if m.notice != "" {
+		listHeight--
+	}
+	listHeight = max(1, listHeight)
 	if m.expanded {
 		listHeight = reviewMin(listHeight/2, 15)
 	}
@@ -153,7 +176,7 @@ func (m reviewTUIModel) View() tea.View {
 		r := m.reviews[i]
 		icon := statusIcon(r.Status)
 		line := fmt.Sprintf(" %s #%-3d %s  %-7s  %d findings  %s",
-			icon, r.ID, r.SHA[:8], r.Status, len(r.Findings), r.CreatedAt.Format("Jan 02 15:04"))
+			icon, r.ID, r.shortSHA(), r.Status, len(r.Findings), r.CreatedAt.Format("Jan 02 15:04"))
 
 		if i == m.cursor {
 			b.WriteString(selected.Render(line))
@@ -167,11 +190,12 @@ func (m reviewTUIModel) View() tea.View {
 	if m.expanded && m.cursor < len(m.reviews) {
 		r := m.reviews[m.cursor]
 		b.WriteString("\n" + strings.Repeat("─", reviewMin(m.width, 80)) + "\n")
-		b.WriteString(fmt.Sprintf("  Review #%d — %s [%s]\n\n", r.ID, r.SHA[:8], r.MaxSeverity))
+		b.WriteString(fmt.Sprintf("  Review #%d — %s [%s]\n\n", r.ID, r.shortSHA(), r.MaxSeverity))
 
-		if len(r.Findings) == 0 {
-			b.WriteString("  No findings — clean " + icons.CheckBold() + "\n")
-		} else {
+		if note := r.outcomeNote(); note != "" {
+			b.WriteString("  " + note + "\n")
+		}
+		if len(r.Findings) > 0 {
 			remaining := m.height - listHeight - 6
 			for i, f := range r.Findings {
 				if i >= remaining {

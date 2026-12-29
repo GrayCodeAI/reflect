@@ -77,6 +77,10 @@ func initSchema(ctx context.Context, conn *sql.DB) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	var hadTextIndex bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='messages_fts')").Scan(&hadTextIndex); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, schemaDDL); err != nil {
 		return err
 	}
@@ -88,6 +92,12 @@ func initSchema(ctx context.Context, conn *sql.DB) error {
 	}
 	if !hasSignature {
 		if _, err := tx.ExecContext(ctx, "ALTER TABLE sessions_meta ADD COLUMN file_signature TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	} else if !hadTextIndex {
+		// Existing signatures describe the previous FTS table. The new
+		// empty table must be populated even for unchanged transcripts.
+		if _, err := tx.ExecContext(ctx, "UPDATE sessions_meta SET file_signature = ''"); err != nil {
 			return err
 		}
 	}

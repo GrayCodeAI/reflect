@@ -14,7 +14,7 @@ import (
 // at build time without the consumer's own CI ever having tested it. Reflect's
 // only external GrayCodeAI dependency is relay. See docs/compatibility.md.
 var trackedPins = []string{
-	"github.com/GrayCodeAI/relay",
+	"github.com/GrayCodeAI/relay-go",
 }
 
 // checkDrift compares reflect's own go.mod requirements for trackedPins against

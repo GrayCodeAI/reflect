@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"image/color"
 	"os"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -55,8 +54,7 @@ func init() {
 }
 
 func runReviewStatus(_ *cobra.Command, _ []string) error {
-	projectDir, _ := os.Getwd()
-	store, err := OpenReviewStore(projectDir)
+	store, err := openCurrentReviewStore()
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
@@ -82,6 +80,9 @@ func runReviewStatus(_ *cobra.Command, _ []string) error {
 	failed := summary[ReviewStatusFailed]
 
 	fmt.Printf("%s %s", auditTint("Reviews:", textMuted), auditTint(fmt.Sprintf("%d total", total), textPrimary))
+	if active := summary[ReviewStatusPending] + summary[ReviewStatusRunning]; active > 0 {
+		fmt.Printf(" · %s", auditTint(fmt.Sprintf("%d in progress", active), infoSky))
+	}
 	if open > 0 {
 		fmt.Printf(" · %s", auditTint(fmt.Sprintf("%d open", open), infoSky))
 	}
@@ -98,16 +99,22 @@ func runReviewStatus(_ *cobra.Command, _ []string) error {
 
 	// Show open reviews briefly.
 	if open > 0 {
-		reviews, _ := store.ListOpen()
+		reviews, err := store.ListOpen()
+		if err != nil {
+			return fmt.Errorf("list open reviews: %w", err)
+		}
 		fmt.Println()
 		for _, r := range reviews {
+			if r.Status != ReviewStatusOpen {
+				continue
+			}
 			var sev color.Color = textPrimary
 			if parsed, err := contracts.ParseSeverityStrict(r.MaxSeverity); err == nil {
 				sev = reviewSeverityColor(parsed)
 			}
 			fmt.Printf("  %s %s %s %s\n",
 				auditTint(fmt.Sprintf("#%d", r.ID), textPrimary),
-				auditTint(r.SHA[:8], textMuted),
+				auditTint(r.shortSHA(), textMuted),
 				auditTint(fmt.Sprintf("[%s]", r.MaxSeverity), sev),
 				auditTint(fmt.Sprintf("%d findings", len(r.Findings)), textMuted))
 		}
@@ -116,8 +123,7 @@ func runReviewStatus(_ *cobra.Command, _ []string) error {
 }
 
 func runReviewShow(_ *cobra.Command, args []string) error {
-	projectDir, _ := os.Getwd()
-	store, err := OpenReviewStore(projectDir)
+	store, err := openCurrentReviewStore()
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
@@ -126,7 +132,10 @@ func runReviewShow(_ *cobra.Command, args []string) error {
 	var review *ReviewRecord
 	if len(args) == 0 {
 		// Show latest open review.
-		reviews, _ := store.ListOpen()
+		reviews, err := store.ListOpen()
+		if err != nil {
+			return fmt.Errorf("list open reviews: %w", err)
+		}
 		if len(reviews) == 0 {
 			fmt.Println(auditTint("No open reviews.", textMuted))
 			return nil
@@ -150,8 +159,7 @@ func runReviewShow(_ *cobra.Command, args []string) error {
 }
 
 func runReviewClose(_ *cobra.Command, args []string) error {
-	projectDir, _ := os.Getwd()
-	store, err := OpenReviewStore(projectDir)
+	store, err := openCurrentReviewStore()
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
@@ -165,13 +173,12 @@ func runReviewClose(_ *cobra.Command, args []string) error {
 	if err := store.SetStatus(review.ID, ReviewStatusClosed); err != nil {
 		return err
 	}
-	fmt.Printf("%s %s\n", auditTint(icons.CheckBold(), doneGreen), auditTint(fmt.Sprintf("Closed review #%d (%s)", review.ID, review.SHA[:8]), textPrimary))
+	fmt.Printf("%s %s\n", auditTint(icons.CheckBold(), doneGreen), auditTint(fmt.Sprintf("Closed review #%d (%s)", review.ID, review.shortSHA()), textPrimary))
 	return nil
 }
 
 func runReviewList(_ *cobra.Command, _ []string) error {
-	projectDir, _ := os.Getwd()
-	store, err := OpenReviewStore(projectDir)
+	store, err := openCurrentReviewStore()
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
@@ -193,7 +200,7 @@ func runReviewList(_ *cobra.Command, _ []string) error {
 			findings = auditTint(fmt.Sprintf(" %d findings", len(r.Findings)), textMuted) + " " + severityStyle(r.MaxSeverity)
 		}
 		fmt.Printf("%s #%-3d %s %s%s  %s\n",
-			icon, r.ID, r.SHA[:8],
+			icon, r.ID, r.shortSHA(),
 			auditTint(string(r.Status), reviewStatusColor(r.Status)),
 			findings,
 			r.CreatedAt.Format("Jan 02 15:04"))
@@ -201,29 +208,15 @@ func runReviewList(_ *cobra.Command, _ []string) error {
 	return nil
 }
 
-// resolveReview finds a review by numeric ID or SHA prefix.
-func resolveReview(store *ReviewStore, ref string) (*ReviewRecord, error) {
-	if id, err := strconv.ParseInt(ref, 10, 64); err == nil {
-		r, err := store.Get(id)
-		if err != nil {
-			return nil, fmt.Errorf("review #%d not found", id)
-		}
-		return r, nil
-	}
-	r, err := store.GetBySHA(ref)
-	if err != nil {
-		return nil, fmt.Errorf("no review found for %s", ref)
-	}
-	return r, nil
-}
-
 func printReviewDetail(r *ReviewRecord) {
-	fmt.Printf("%s %s\n", auditTint(statusIcon(r.Status), reviewStatusColor(r.Status)), auditTint(fmt.Sprintf("Review #%d — %s", r.ID, r.SHA[:8]), textPrimary))
+	fmt.Printf("%s %s\n", auditTint(statusIcon(r.Status), reviewStatusColor(r.Status)), auditTint(fmt.Sprintf("Review #%d — %s", r.ID, r.shortSHA()), textPrimary))
 	fmt.Printf("%s\n", auditTint(fmt.Sprintf("Status: %s · Created: %s · Tokens: %d", r.Status, r.CreatedAt.Format("2006-01-02 15:04"), r.TokensUsed), textMuted))
 	fmt.Println()
 
+	if note := r.outcomeNote(); note != "" {
+		fmt.Println(auditTint(note, reviewStatusColor(r.Status)))
+	}
 	if len(r.Findings) == 0 {
-		fmt.Println(auditTint("No findings — clean commit "+icons.CheckBold(), doneGreen))
 		return
 	}
 

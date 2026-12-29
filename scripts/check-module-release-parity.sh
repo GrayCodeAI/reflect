@@ -22,7 +22,7 @@ done < <("${ROOT_DIR}/scripts/ecosystem-manifest.sh" list workspace)
 failed=0
 
 # Directory and module path differ when a repo is renamed (e.g. relay
-# hosts module github.com/GrayCodeAI/relay), so resolve via the manifest.
+# hosts module github.com/GrayCodeAI/relay-go), so resolve via the manifest.
 module_for_repo() {
   awk -v dir="$1" '
     /^  - directory:/ { cur=$0; sub(/^  - directory:[[:space:]]*/, "", cur); next }

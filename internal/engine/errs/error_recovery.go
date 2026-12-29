@@ -1,6 +1,7 @@
 package errs
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -312,7 +313,7 @@ func (er *ErrorRecovery) RegisterStrategy(strategy *RecoveryStrategy) {
 func recoverFileNotFound(err error, ctx *RecoveryContext) (*RecoveryResult, error) {
 	errMsg := ctx.ErrorMsg
 
-	path := extractPath(errMsg)
+	path := errorPath(err, errMsg)
 	if path == "" {
 		return &RecoveryResult{
 			Recovered: true,
@@ -362,11 +363,11 @@ func recoverFileNotFound(err error, ctx *RecoveryContext) (*RecoveryResult, erro
 	}, nil
 }
 
-func recoverPermissionDenied(_ error, ctx *RecoveryContext) (*RecoveryResult, error) {
-	path := extractPath(ctx.ErrorMsg)
-	action := "Check file permissions. Consider running: chmod +rw <file> or use elevated permissions."
+func recoverPermissionDenied(err error, ctx *RecoveryContext) (*RecoveryResult, error) {
+	path := errorPath(err, ctx.ErrorMsg)
+	action := "Check file permissions and verify the intended path."
 	if path != "" {
-		action = fmt.Sprintf("Permission denied on %q. Try: chmod +rw %s or run with elevated permissions.", path, path)
+		action = fmt.Sprintf("Permission denied on %q. Check the file and parent directory permissions.", path)
 	}
 	return &RecoveryResult{
 		Recovered: true,
@@ -537,22 +538,31 @@ func min3(a, b, c int) int {
 	return c
 }
 
+func errorPath(err error, msg string) string {
+	if pe, ok := errors.AsType[*os.PathError](err); ok && pe.Path != "" {
+		return pe.Path
+	}
+	return extractPath(msg)
+}
+
+var (
+	pathOperation = regexp.MustCompile(`(?:^|: )(?:open|l?stat) (.+?): `)
+	quotedPath    = regexp.MustCompile(`["']([^"']*[./\\][^"']*)["']`)
+	sourcePath    = regexp.MustCompile(`(?:^|\s)([\pL\pN_./\\-]+\.[\pL\pN_-]+)(?:[:\s,)]|$)`)
+)
+
 func extractPath(msg string) string {
-	pathRe := regexp.MustCompile(`(?:["'\s]|^)([./]?(?:[a-zA-Z0-9_\-]+/)*[a-zA-Z0-9_\-]+\.[a-zA-Z0-9]+)`)
-	matches := pathRe.FindStringSubmatch(msg)
-	if len(matches) > 1 {
-		return strings.TrimSpace(matches[1])
+	// Tool output may only contain a formatted PathError. Prefer complete
+	// paths, including spaces and dotted directories, to individual tokens.
+	if m := pathOperation.FindStringSubmatch(msg); m != nil {
+		return strings.Trim(m[1], `"'`)
 	}
-
-	quotedRe := regexp.MustCompile(`["']([^"']+)["']`)
-	matches = quotedRe.FindStringSubmatch(msg)
-	if len(matches) > 1 {
-		candidate := matches[1]
-		if strings.Contains(candidate, "/") || strings.Contains(candidate, ".") {
-			return candidate
-		}
+	if m := quotedPath.FindStringSubmatch(msg); m != nil {
+		return m[1]
 	}
-
+	if m := sourcePath.FindStringSubmatch(msg); m != nil {
+		return m[1]
+	}
 	return ""
 }
 

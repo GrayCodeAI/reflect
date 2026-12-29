@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	reviewcontracts "github.com/GrayCodeAI/reflect/internal/contracts/review"
 	"github.com/GrayCodeAI/reflect/internal/storage"
+	_ "modernc.org/sqlite"
 )
 
 // ReviewStatus represents the state of a review.
@@ -41,6 +43,29 @@ type ReviewRecord struct {
 	UpdatedAt   time.Time
 }
 
+func (r *ReviewRecord) shortSHA() string {
+	return r.SHA[:min(8, len(r.SHA))]
+}
+
+// A lack of findings by itself says nothing about whether the checks ran.
+func (r *ReviewRecord) outcomeNote() string {
+	switch r.Status {
+	case ReviewStatusRunning, ReviewStatusPending:
+		return "Review still in progress."
+	case ReviewStatusFailed:
+		if line, _, _ := strings.Cut(r.Report, "\n"); strings.HasPrefix(line, "Review incomplete.") {
+			return line
+		}
+		return "Review failed. Run the review again to retry."
+	case ReviewStatusPassed:
+		return "No issues found."
+	}
+	if len(r.Findings) == 0 {
+		return "No findings recorded."
+	}
+	return ""
+}
+
 const reviewSchema = `
 CREATE TABLE IF NOT EXISTS reviews (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -65,6 +90,14 @@ type ReviewStore struct {
 	mu sync.RWMutex
 }
 
+func openCurrentReviewStore() (*ReviewStore, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return nil, fmt.Errorf("get project directory: %w", err)
+	}
+	return OpenReviewStore(dir)
+}
+
 // OpenReviewStore opens or creates the review database.
 func OpenReviewStore(projectDir string) (*ReviewStore, error) {
 	dbDir := storage.ProjectStateDir(projectDir)
@@ -76,6 +109,13 @@ func OpenReviewStore(projectDir string) (*ReviewStore, error) {
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("open review db: %w", err)
+	}
+	// The pragmas below are connection-local. Concurrent CLI processes may
+	// briefly contend for the write lock when claiming the same commit.
+	db.SetMaxOpenConns(1)
+	if _, err := db.ExecContext(context.Background(), "PRAGMA busy_timeout=5000"); err != nil {
+		_ = db.Close()
+		return nil, err
 	}
 	if _, err := db.ExecContext(context.Background(), "PRAGMA journal_mode=WAL"); err != nil {
 		_ = db.Close()
@@ -120,7 +160,7 @@ func (s *ReviewStore) migrate() error {
 				return fmt.Errorf("migration %d: %w", i+1, err)
 			}
 		}
-		if _, err := tx.ExecContext(context.Background(), "INSERT INTO review_schema_version (version) VALUES (?)", i+1); err != nil {
+		if _, err := tx.ExecContext(context.Background(), "INSERT OR IGNORE INTO review_schema_version (version) VALUES (?)", i+1); err != nil {
 			_ = tx.Rollback()
 			return err
 		}
@@ -129,6 +169,25 @@ func (s *ReviewStore) migrate() error {
 		}
 	}
 	return nil
+}
+
+// Start claims a commit in one statement. A zero ID means another attempt is
+// already running or complete. Only a failed attempt can be retried.
+func (s *ReviewStore) Start(sha string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.ExecContext(context.Background(), `
+		INSERT INTO reviews (sha, status)
+		SELECT ?, 'running'
+		WHERE COALESCE((SELECT status FROM reviews WHERE sha=? ORDER BY id DESC LIMIT 1), 'failed') = 'failed'`,
+		sha, sha)
+	if err != nil {
+		return 0, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return 0, err
+	}
+	return res.LastInsertId()
 }
 
 // Create inserts a new review record and returns its ID.
@@ -151,23 +210,68 @@ func (s *ReviewStore) Update(id int64, status ReviewStatus, result *reviewcontra
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	findingsJSON, _ := json.Marshal(result.Findings)
+	// A report write can fail while the smaller status update still works.
+	// Leave this attempt retryable and preserve the original error.
+	failed := func(err error) error {
+		return errors.Join(err, s.setStatusLocked(id, ReviewStatusFailed))
+	}
+	if result == nil {
+		return failed(errors.New("missing review result"))
+	}
+	findingsJSON, err := json.Marshal(result.Findings)
+	if err != nil {
+		return failed(fmt.Errorf("encode review findings: %w", err))
+	}
 	maxSev := result.MaxSeverity().String()
 
-	_, err := s.db.ExecContext(
+	res, err := s.db.ExecContext(
 		context.Background(),
-		`UPDATE reviews SET status=?, findings_json=?, report=?, max_severity=?, tokens_used=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`,
+		`UPDATE reviews SET status=?, findings_json=?, report=?, max_severity=?, tokens_used=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('pending', 'running')`,
 		status, string(findingsJSON), result.Report, maxSev, result.Stats.TokensUsed, id,
 	)
-	return err
+	if err != nil {
+		return failed(err)
+	}
+	return checkReviewWrite(id, res, nil)
 }
 
 // SetStatus updates only the status field.
 func (s *ReviewStore) SetStatus(id int64, status ReviewStatus) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.ExecContext(context.Background(), "UPDATE reviews SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", status, id)
-	return err
+	return s.setStatusLocked(id, status)
+}
+
+func (s *ReviewStore) setStatusLocked(id int64, status ReviewStatus) error {
+	q := "UPDATE reviews SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?"
+	switch status {
+	case ReviewStatusRunning:
+		q += " AND status='pending'"
+	case ReviewStatusPassed, ReviewStatusFailed, ReviewStatusOpen:
+		q += " AND status IN ('pending','running')"
+	case ReviewStatusFixed:
+		q += " AND status='open'"
+	case ReviewStatusClosed:
+		// An explicit close can stop a review that is still running.
+	default:
+		return fmt.Errorf("invalid review transition to %q", status)
+	}
+	res, err := s.db.ExecContext(context.Background(), q, status, id)
+	return checkReviewWrite(id, res, err)
+}
+
+func checkReviewWrite(id int64, res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("review #%d is missing or has changed status", id)
+	}
+	return nil
 }
 
 // Get retrieves a single review by ID.
@@ -186,22 +290,44 @@ func (s *ReviewStore) GetBySHA(sha string) (*ReviewRecord, error) {
 	defer s.mu.RUnlock()
 	return s.scanOne(s.db.QueryRowContext(
 		context.Background(),
-		"SELECT id, sha, status, findings_json, report, max_severity, tokens_used, created_at, updated_at FROM reviews WHERE sha=? ORDER BY created_at DESC LIMIT 1", sha,
+		"SELECT id, sha, status, findings_json, report, max_severity, tokens_used, created_at, updated_at FROM reviews WHERE sha=? ORDER BY id DESC LIMIT 1", sha,
 	))
+}
+
+// Look up at most two distinct commits. A retry of the same SHA does
+// not make its prefix ambiguous. Callers supply a hex-only prefix.
+func (s *ReviewStore) byPrefix(prefix string) (*ReviewRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	records, err := s.query(`SELECT id, sha, status, findings_json, report, max_severity, tokens_used, created_at, updated_at
+		FROM reviews WHERE id IN (
+			SELECT MAX(id) FROM reviews WHERE sha GLOB ? GROUP BY sha LIMIT 2
+		)`, prefix+"*")
+	if err != nil {
+		return nil, err
+	}
+	switch len(records) {
+	case 0:
+		return nil, sql.ErrNoRows
+	case 1:
+		return records[0], nil
+	default:
+		return nil, fmt.Errorf("ambiguous commit prefix %q, use a longer SHA or review ID", prefix)
+	}
 }
 
 // ListOpen returns all reviews with open/pending/running status.
 func (s *ReviewStore) ListOpen() ([]*ReviewRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.query("SELECT id, sha, status, findings_json, report, max_severity, tokens_used, created_at, updated_at FROM reviews WHERE status IN ('pending','running','open') ORDER BY created_at DESC")
+	return s.query("SELECT id, sha, status, findings_json, report, max_severity, tokens_used, created_at, updated_at FROM reviews WHERE status IN ('pending','running','open') ORDER BY id DESC")
 }
 
 // ListAll returns all reviews ordered by creation time.
 func (s *ReviewStore) ListAll(limit int) ([]*ReviewRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.query(fmt.Sprintf("SELECT id, sha, status, findings_json, report, max_severity, tokens_used, created_at, updated_at FROM reviews ORDER BY created_at DESC LIMIT %d", limit))
+	return s.query(fmt.Sprintf("SELECT id, sha, status, findings_json, report, max_severity, tokens_used, created_at, updated_at FROM reviews ORDER BY id DESC LIMIT %d", limit))
 }
 
 // Summary returns counts by status.
@@ -253,8 +379,8 @@ func (s *ReviewStore) scanOne(row *sql.Row) (*ReviewRecord, error) {
 	return r, nil
 }
 
-func (s *ReviewStore) query(q string) ([]*ReviewRecord, error) {
-	rows, err := s.db.QueryContext(context.Background(), q)
+func (s *ReviewStore) query(q string, args ...any) ([]*ReviewRecord, error) {
+	rows, err := s.db.QueryContext(context.Background(), q, args...)
 	if err != nil {
 		return nil, err
 	}

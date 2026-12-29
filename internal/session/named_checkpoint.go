@@ -1,6 +1,7 @@
 package session
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/GrayCodeAI/reflect/internal/safewrite"
 )
@@ -32,10 +34,8 @@ func namedCheckpointsDir() string {
 	return filepath.Join(sessionsDir(), "checkpoints")
 }
 
-// sanitizeLabel converts a user label into a filesystem-safe file stem. It is
-// deterministic so the same label always maps to the same file (overwrite on
-// re-save), and reversible enough that List can recover the original name from
-// the stored record rather than the filename.
+// sanitizeLabel reproduces the legacy filename. Distinct labels can share this
+// stem, so it is only a lookup hint for existing records.
 func sanitizeLabel(name string) string {
 	name = strings.TrimSpace(name)
 	var b strings.Builder
@@ -55,7 +55,46 @@ func sanitizeLabel(name string) string {
 }
 
 func namedCheckpointPath(name string) string {
-	return filepath.Join(namedCheckpointsDir(), sanitizeLabel(name)+".json")
+	// The dot in the prefix separates new files from every legacy stem.
+	// A fixed-length digest preserves case, punctuation and Unicode even on
+	// filesystems that fold case or normalize filenames.
+	id := sha256.Sum256([]byte(strings.TrimSpace(name)))
+	return filepath.Join(namedCheckpointsDir(), fmt.Sprintf("v2.%x.json", id))
+}
+
+// locateNamedCheckpoint returns the exact matching record and its path, or
+// the path for a new record. Re-saving a legacy label updates it in place so
+// an older copy cannot reappear after deletion.
+func locateNamedCheckpoint(name string) (string, *NamedCheckpoint, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || !utf8.ValidString(name) {
+		return "", nil, fmt.Errorf("invalid checkpoint name")
+	}
+	target := namedCheckpointPath(name)
+	paths := []string{target}
+	if old := sanitizeLabel(name) + ".json"; len(old) <= 255 && filepath.IsLocal(old) {
+		paths = append(paths, filepath.Join(namedCheckpointsDir(), old))
+	}
+	for _, path := range paths {
+		data, err := os.ReadFile(path) // #nosec G304 -- both filenames use bounded, single-component stems
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", nil, fmt.Errorf("read checkpoint: %w", err)
+		}
+		var cp NamedCheckpoint
+		if err := json.Unmarshal(data, &cp); err != nil {
+			return "", nil, fmt.Errorf("parse checkpoint %q: %w", name, err)
+		}
+		if cp.Name == name {
+			return path, &cp, nil
+		}
+		if path == target {
+			return "", nil, fmt.Errorf("stored checkpoint label does not match %q", name)
+		}
+	}
+	return target, nil, nil
 }
 
 // SaveNamedCheckpoint snapshots a full session under a human-friendly label,
@@ -96,7 +135,10 @@ func SaveNamedCheckpoint(name string, s *Session) (*NamedCheckpoint, error) {
 		return nil, fmt.Errorf("marshal checkpoint: %w", err)
 	}
 
-	target := namedCheckpointPath(name)
+	target, _, err := locateNamedCheckpoint(name)
+	if err != nil {
+		return nil, err
+	}
 	// safewrite replaces the hand-rolled tmp+rename dance with the hardened
 	// atomic writer (same 0600 mode, plus symlink refusal and fsync).
 	if err := safewrite.WriteFile(target, data); err != nil {
@@ -107,29 +149,26 @@ func SaveNamedCheckpoint(name string, s *Session) (*NamedCheckpoint, error) {
 
 // LoadNamedCheckpoint restores a previously saved labeled session snapshot.
 func LoadNamedCheckpoint(name string) (*NamedCheckpoint, error) {
-	data, err := os.ReadFile(namedCheckpointPath(name))
+	_, cp, err := locateNamedCheckpoint(name)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("checkpoint %q not found", name)
-		}
-		return nil, fmt.Errorf("read checkpoint: %w", err)
+		return nil, err
 	}
-	var cp NamedCheckpoint
-	if err := json.Unmarshal(data, &cp); err != nil {
-		return nil, fmt.Errorf("parse checkpoint %q: %w", name, err)
+	if cp == nil {
+		return nil, fmt.Errorf("checkpoint %q not found", name)
 	}
-	return &cp, nil
+	return cp, nil
 }
 
 // DeleteNamedCheckpoint removes a labeled session snapshot.
 func DeleteNamedCheckpoint(name string) error {
-	if err := os.Remove(namedCheckpointPath(name)); err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("checkpoint %q not found", name)
-		}
+	path, cp, err := locateNamedCheckpoint(name)
+	if err != nil {
 		return err
 	}
-	return nil
+	if cp == nil {
+		return fmt.Errorf("checkpoint %q not found", name)
+	}
+	return os.Remove(path)
 }
 
 // ListNamedCheckpoints returns all labeled session snapshots, newest first.
@@ -153,6 +192,9 @@ func ListNamedCheckpoints() ([]*NamedCheckpoint, error) {
 		}
 		var cp NamedCheckpoint
 		if err := json.Unmarshal(data, &cp); err != nil {
+			continue
+		}
+		if e.Name() != filepath.Base(namedCheckpointPath(cp.Name)) && e.Name() != sanitizeLabel(cp.Name)+".json" {
 			continue
 		}
 		out = append(out, &cp)

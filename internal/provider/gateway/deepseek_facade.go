@@ -3,7 +3,7 @@ package gateway
 import (
 	"context"
 
-	relayengine "github.com/GrayCodeAI/relay/engine"
+	relayengine "github.com/GrayCodeAI/relay-go/engine"
 )
 
 // HostEnvironment holds non-secret host OS/architecture/CPU attributes gathered

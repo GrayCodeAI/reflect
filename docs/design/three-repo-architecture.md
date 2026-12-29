@@ -32,7 +32,7 @@ Wires, with evidence:
 
 | From → To | Mechanism | Evidence |
 |---|---|---|
-| CLI → Router | Go module dep, in-process construction | `go.mod` requires `github.com/GrayCodeAI/relay`; `internal/provider/gateway/gateway.go` is the sole importer |
+| CLI → Router | Go module dep, in-process construction | `go.mod` requires `github.com/GrayCodeAI/relay-go`; `internal/provider/gateway/gateway.go` is the sole importer |
 | CLI → Platform | Opt-in HTTPS (login, usage, graph sync) | `internal/platform/cloud/client.go`; `Enabled()` requires endpoint + token; no default URL |
 | Router → CLI | none | router `go.mod`/`go.sum` contain zero reflect refs |
 | Router ↔ Platform | none | no imports, package deps, or API calls either direction |

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/GrayCodeAI/reflect/internal/types"
-	"github.com/GrayCodeAI/relay/llm"
+	"github.com/GrayCodeAI/relay-go/llm"
 )
 
 type resilienceBoundaryClient struct {

@@ -57,17 +57,7 @@ func (idx *Indexer) indexSession(ctx context.Context, sessionID string, entry se
 		return false, fmt.Errorf("database connection closed")
 	}
 
-	if err := session.ValidateID(sessionID); err != nil {
-		return false, err
-	}
-	modTimeNano, signature := entry.UpdatedAt.UnixNano(), entry.Revision
-	var err error
-	switch {
-	case entry.Deleted:
-		err = session.ErrNotFound
-	case signature == "":
-		modTimeNano, signature, err = idx.fileSignature(sessionID)
-	}
+	modTimeNano, signature, err := idx.signature(sessionID, entry)
 	if err != nil {
 		if errors.Is(err, session.ErrNotFound) {
 			if removeErr := idx.removeSessionLocked(ctx, conn, sessionID); removeErr != nil {
@@ -85,31 +75,57 @@ func (idx *Indexer) indexSession(ctx context.Context, sessionID string, entry se
 		return false, err
 	}
 
-	// Load session
-	sess, err := session.LoadFromDirContext(ctx, idx.sessionsDir, sessionID)
-	if err != nil {
-		return false, fmt.Errorf("failed to load session %s for indexing: %w", sessionID, err)
-	}
-	if revision := sess.StoredRevision(); revision != "" {
-		signature = revision
-		modTimeNano = sess.UpdatedAt.UnixNano()
-	}
-
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("failed to begin transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if err := idx.writeSession(ctx, tx, sessionID, modTimeNano, signature); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("failed to commit indexing transaction: %w", err)
+	}
+
+	return true, nil
+}
+
+func (idx *Indexer) signature(id string, entry session.Entry) (int64, string, error) {
+	if err := session.ValidateID(id); err != nil {
+		return 0, "", err
+	}
+	if entry.Deleted {
+		return 0, "", session.ErrNotFound
+	}
+	if entry.Revision != "" {
+		return entry.UpdatedAt.UnixNano(), entry.Revision, nil
+	}
+	return idx.fileSignature(id)
+}
+
+// writeSession refreshes both tables in the caller's transaction. A full
+// rebuild shares one transaction across all sessions and the schema reset.
+func (idx *Indexer) writeSession(ctx context.Context, tx *sql.Tx, sessionID string, modTimeNano int64, signature string) error {
+	// Load session
+	sess, err := session.LoadFromDirContext(ctx, idx.sessionsDir, sessionID)
+	if err != nil {
+		return fmt.Errorf("failed to load session %s for indexing: %w", sessionID, err)
+	}
+	if revision := sess.StoredRevision(); revision != "" {
+		signature = revision
+		modTimeNano = sess.UpdatedAt.UnixNano()
+	}
+
 	// Delete old records
 	if _, err := tx.ExecContext(ctx, "DELETE FROM messages_fts WHERE session_id = ?", sessionID); err != nil {
-		return false, fmt.Errorf("failed to clear old FTS entries for %s: %w", sessionID, err)
+		return fmt.Errorf("failed to clear old FTS entries for %s: %w", sessionID, err)
 	}
 
 	// Insert message records
 	stmt, err := tx.PrepareContext(ctx, "INSERT INTO messages_fts(session_id, role, msg_index, content) VALUES (?, ?, ?, ?)")
 	if err != nil {
-		return false, fmt.Errorf("failed to prepare FTS insert: %w", err)
+		return fmt.Errorf("failed to prepare FTS insert: %w", err)
 	}
 	defer func() { _ = stmt.Close() }()
 
@@ -121,7 +137,7 @@ func (idx *Indexer) indexSession(ctx context.Context, sessionID string, entry se
 		}
 		msgCount++
 		if _, err := stmt.ExecContext(ctx, sessionID, msg.Role, i, content); err != nil {
-			return false, fmt.Errorf("failed to insert FTS entry: %w", err)
+			return fmt.Errorf("failed to insert FTS entry: %w", err)
 		}
 	}
 
@@ -149,14 +165,10 @@ ON CONFLICT(session_id) DO UPDATE SET
     file_signature = excluded.file_signature;
 `
 	if _, err := tx.ExecContext(ctx, upsertMeta, sessionID, workspace, sess.Model, sess.Provider, updatedAtUnix, msgCount, modTimeNano, signature); err != nil {
-		return false, fmt.Errorf("failed to upsert session meta: %w", err)
+		return fmt.Errorf("failed to upsert session meta: %w", err)
 	}
 
-	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("failed to commit indexing transaction: %w", err)
-	}
-
-	return true, nil
+	return nil
 }
 
 // fileSignature covers the primary session and any legacy JSON fallback used by
@@ -201,105 +213,129 @@ func (idx *Indexer) removeSessionLocked(ctx context.Context, conn *sql.DB, sessi
 	return tx.Commit()
 }
 
-// SyncAll incrementally indexes all session files in sessionsDir and removes deleted ones.
-func (idx *Indexer) SyncAll(ctx context.Context) (int, error) {
+// activeSessions merges the filesystem and the storage backend. A stored
+// deletion takes precedence over any files still awaiting cleanup.
+func (idx *Indexer) activeSessions(ctx context.Context) (map[string]session.Entry, error) {
 	entries, err := os.ReadDir(idx.sessionsDir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return 0, fmt.Errorf("failed to read sessions directory: %w", err)
+		return nil, fmt.Errorf("read sessions directory: %w", err)
 	}
-
-	activeIDs := make(map[string]bool)
-	indexedCount := 0
-
 	stored, err := session.StoredInventory(ctx, idx.sessionsDir)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
+	active := make(map[string]session.Entry, len(stored))
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
-			return indexedCount, err
+			return nil, err
 		}
 		if entry.IsDir() {
 			continue
 		}
-		sessionID, ok := session.IDFromFilename(entry.Name())
-		if !ok || stored[sessionID].Deleted {
-			continue
+		if id, ok := session.IDFromFilename(entry.Name()); ok && !stored[id].Deleted {
+			active[id] = stored[id]
 		}
-		activeIDs[sessionID] = true
 	}
 	for id, entry := range stored {
 		if !entry.Deleted {
-			activeIDs[id] = true
+			active[id] = entry
 		}
 	}
-	for sessionID := range activeIDs {
-		if err := ctx.Err(); err != nil {
-			return indexedCount, err
-		}
-		updated, err := idx.indexSession(ctx, sessionID, stored[sessionID])
-		if err != nil {
-			continue
-		}
-		if updated {
-			indexedCount++
-		}
-	}
-
-	// Clean up stale sessions in database no longer present on disk
-	conn := idx.db.Conn()
-	if conn != nil {
-		rows, err := conn.QueryContext(ctx, "SELECT session_id FROM sessions_meta")
-		if err == nil {
-			var staleIDs []string
-			for rows.Next() {
-				var id string
-				if err := rows.Scan(&id); err == nil {
-					if !activeIDs[id] {
-						staleIDs = append(staleIDs, id)
-					}
-				}
-			}
-			_ = rows.Close()
-
-			for _, id := range staleIDs {
-				// The writer may have published an artifact since ReadDir.
-				if _, err := idx.IndexSession(ctx, id); err != nil && !errors.Is(err, session.ErrNotFound) {
-					return indexedCount, err
-				}
-			}
-		}
-	}
-
-	return indexedCount, nil
+	return active, nil
 }
 
-// RebuildIndex drops all existing index tables and re-indexes all sessions from scratch.
+// SyncAll incrementally indexes all session files and removes deleted ones.
+func (idx *Indexer) SyncAll(ctx context.Context) (int, error) {
+	active, err := idx.activeSessions(ctx)
+	if err != nil {
+		return 0, err
+	}
+	indexed := 0
+	for id, entry := range active {
+		updated, err := idx.indexSession(ctx, id, entry)
+		if err != nil {
+			return indexed, fmt.Errorf("index session %s: %w", id, err)
+		}
+		if updated {
+			indexed++
+		}
+	}
+
+	conn := idx.db.Conn()
+	if conn == nil {
+		return indexed, fmt.Errorf("database connection closed")
+	}
+	stale, err := staleSessions(ctx, conn, active)
+	if err != nil {
+		return indexed, fmt.Errorf("find stale sessions: %w", err)
+	}
+	for _, id := range stale {
+		// A writer may have published a new revision since ReadDir.
+		if _, err := idx.IndexSession(ctx, id); err != nil && !errors.Is(err, session.ErrNotFound) {
+			return indexed, err
+		}
+	}
+	return indexed, nil
+}
+
+// Release the single database connection before rechecking any stale IDs.
+func staleSessions(ctx context.Context, conn *sql.DB, active map[string]session.Entry) ([]string, error) {
+	rows, err := conn.QueryContext(ctx, "SELECT session_id FROM sessions_meta")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var stale []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if _, ok := active[id]; !ok {
+			stale = append(stale, id)
+		}
+	}
+	return stale, rows.Err()
+}
+
+// RebuildIndex replaces the whole index atomically. If a session cannot be
+// read or a write fails, the last complete index remains usable.
 func (idx *Indexer) RebuildIndex(ctx context.Context) error {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
-
 	conn := idx.db.Conn()
 	if conn == nil {
 		return fmt.Errorf("database connection closed")
 	}
-
-	dropSQL := `
-DROP TABLE IF EXISTS messages_fts;
-DROP TABLE IF EXISTS sessions_meta;
-`
-	if _, err := conn.ExecContext(ctx, dropSQL); err != nil {
-		return fmt.Errorf("failed to drop tables: %w", err)
+	active, err := idx.activeSessions(ctx)
+	if err != nil {
+		return err
 	}
-
-	if _, err := conn.ExecContext(ctx, schemaDDL); err != nil {
-		return fmt.Errorf("failed to recreate schema: %w", err)
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-
-	idx.mu.Unlock()
-	_, err := idx.SyncAll(ctx)
-	idx.mu.Lock()
-	return err
+	defer func() { _ = tx.Rollback() }()
+	const dropSQL = "DROP TABLE IF EXISTS messages_fts; DROP TABLE IF EXISTS sessions_meta;"
+	if _, err := tx.ExecContext(ctx, dropSQL); err != nil {
+		return fmt.Errorf("drop index tables: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, schemaDDL); err != nil {
+		return fmt.Errorf("recreate index tables: %w", err)
+	}
+	for id, entry := range active {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		modTime, signature, err := idx.signature(id, entry)
+		if err != nil {
+			return fmt.Errorf("read session signature %s: %w", id, err)
+		}
+		if err := idx.writeSession(ctx, tx, id, modTime, signature); err != nil {
+			return fmt.Errorf("rebuild session %s: %w", id, err)
+		}
+	}
+	return tx.Commit()
 }
 
 func extractMessageContent(msg *session.Message) string {

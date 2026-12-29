@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/GrayCodeAI/reflect/internal/types"
-	"github.com/GrayCodeAI/relay/llm"
+	"github.com/GrayCodeAI/relay-go/llm"
 )
 
 // ChatClient abstracts the LLM client methods used by Session.

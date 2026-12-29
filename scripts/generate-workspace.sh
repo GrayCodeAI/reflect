@@ -9,8 +9,8 @@ if [[ $# -ne 1 || -z "$1" || ! -f "$1/go.mod" ]]; then
   exit 2
 fi
 RELAY_DIR="$(cd "$1" && pwd)"
-if [[ "$(awk '$1 == "module" {print $2; exit}' "${RELAY_DIR}/go.mod")" != github.com/GrayCodeAI/relay ]]; then
-  echo "the supplied checkout must declare module github.com/GrayCodeAI/relay" >&2
+if [[ "$(awk '$1 == "module" {print $2; exit}' "${RELAY_DIR}/go.mod")" != github.com/GrayCodeAI/relay-go ]]; then
+  echo "the supplied checkout must declare module github.com/GrayCodeAI/relay-go" >&2
   exit 2
 fi
 if [[ -e "${ROOT_DIR}/go.local.mod" || -e "${ROOT_DIR}/go.local.sum" ]]; then
@@ -22,7 +22,7 @@ stage="$(mktemp -d "${ROOT_DIR}/.relay-overlay.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 cp "${ROOT_DIR}/go.mod" "${stage}/go.local.mod"
 cp "${ROOT_DIR}/go.sum" "${stage}/go.local.sum"
-GOWORK=off go mod edit -modfile="${stage}/go.local.mod" -replace="github.com/GrayCodeAI/relay=${RELAY_DIR}"
+GOWORK=off go mod edit -modfile="${stage}/go.local.mod" -replace="github.com/GrayCodeAI/relay-go=${RELAY_DIR}"
 mv "${stage}/go.local.sum" "${ROOT_DIR}/go.local.sum"
 mv "${stage}/go.local.mod" "${ROOT_DIR}/go.local.mod"
 echo "Created go.local.mod; run GOWORK=off go test -modfile=go.local.mod ./..."

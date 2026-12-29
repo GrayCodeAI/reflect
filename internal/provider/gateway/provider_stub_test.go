@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/GrayCodeAI/reflect/internal/types"
-	relayengine "github.com/GrayCodeAI/relay/engine"
+	relayengine "github.com/GrayCodeAI/relay-go/engine"
 )
 
 // stubProvider proves the Provider interface is swappable: a test can inject a

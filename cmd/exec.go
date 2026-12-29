@@ -1023,16 +1023,17 @@ func requireVerificationTrust(path string) error {
 }
 
 func createExecWorktree(repoDir, baseBranch, branch string) (string, error) {
-	cmd := exec.CommandContext(context.Background(), "mktemp", "-d")
-	out, err := cmd.Output()
+	wtPath, err := os.MkdirTemp("", "reflect-worktree-*")
 	if err != nil {
 		return "", err
 	}
-	wtPath := strings.TrimSpace(string(out))
 
 	gitCmd := exec.CommandContext(context.Background(), "git", "worktree", "add", "-b", branch, wtPath, baseBranch) // #nosec G204 -- fixed command 'git' with args, not user-controlled binary
 	gitCmd.Dir = repoDir
 	if errOut, err := gitCmd.CombinedOutput(); err != nil {
+		// Remove only an empty temporary directory. A checkout hook
+		// may have left edits even when git returned an error.
+		_ = os.Remove(wtPath)
 		return "", fmt.Errorf("%s: %w", strings.TrimSpace(string(errOut)), err)
 	}
 	return wtPath, nil

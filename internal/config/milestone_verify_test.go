@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/GrayCodeAI/relay/catalog"
-	relaycfg "github.com/GrayCodeAI/relay/config"
-	"github.com/GrayCodeAI/relay/credentials"
+	"github.com/GrayCodeAI/relay-go/catalog"
+	relaycfg "github.com/GrayCodeAI/relay-go/config"
+	"github.com/GrayCodeAI/relay-go/credentials"
 )
 
 // isolateMilestoneTest uses a temp HOME and REFLECT_CONFIG_DIR so verification does not touch the user machine.

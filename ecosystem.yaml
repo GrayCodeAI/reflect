@@ -53,9 +53,9 @@ repositories:
     product_name: Relay
     kind: engine
     language: go
-    module: github.com/GrayCodeAI/relay
+    module: github.com/GrayCodeAI/relay-go
     workspace: true
-    facade: github.com/GrayCodeAI/relay/engine
+    facade: github.com/GrayCodeAI/relay-go/engine
 
   - directory: graycode-skills
     github_repo: graycode-skills

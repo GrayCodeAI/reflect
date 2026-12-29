@@ -33,10 +33,10 @@ targets, assembles on a copy, `npm pack --dry-run`).
 Workflow: `.github/workflows/publish-sdks.yml` (Relay repo), on `v*` tags.
 
 1. Create the PyPI project `graycode-relay` and register a **Trusted
-   Publisher**: repository `GrayCodeAI/relay`, workflow
+   Publisher**: repository `GrayCodeAI/relay-go`, workflow
    `publish-sdks.yml`. No API token.
 2. Add npm Trusted Publishing for `@graycodeai/relay`
-   (`GrayCodeAI/relay`, `publish-sdks.yml`), **or** add repository
+   (`GrayCodeAI/relay-go`, `publish-sdks.yml`), **or** add repository
    secret `NPM_TOKEN` with publish rights. The workflow uses the token
    if present and OIDC otherwise.
 3. Bump `VERSION` and both SDK package versions together

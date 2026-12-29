@@ -36,12 +36,14 @@ func TestVersionFileIsSemVer(t *testing.T) {
 // The hawk-era tags v0.1.0, v0.1.1 and v0.2.0 are on the Go module proxy under
 // this module path but declare module github.com/GrayCodeAI/hawk; go.mod must
 // keep retracting them so `go list -m -versions` and tooling skip them.
-func TestGoModRetractsHawkEraVersions(t *testing.T) {
+// The 1.x releases came before numbering restarted at v0.0.1. They must stay
+// retracted, or `go install …@latest` selects them again.
+func TestGoModRetractsUnusableVersions(t *testing.T) {
 	f, err := modfile.Parse("go.mod", readRepoFile(t, "go.mod"), nil)
 	if err != nil {
 		t.Fatalf("parse go.mod: %v", err)
 	}
-	for _, v := range []string{"v0.1.0", "v0.1.1", "v0.2.0"} {
+	for _, v := range []string{"v0.1.0", "v0.1.1", "v0.2.0", "v1.0.0", "v1.3.1", "v1.3.2"} {
 		retracted := false
 		for _, r := range f.Retract {
 			if semver.Compare(r.Low, v) <= 0 && semver.Compare(v, r.High) <= 0 {
@@ -49,7 +51,7 @@ func TestGoModRetractsHawkEraVersions(t *testing.T) {
 			}
 		}
 		if !retracted {
-			t.Errorf("go.mod does not retract hawk-era %s", v)
+			t.Errorf("go.mod does not retract %s", v)
 		}
 	}
 	current := "v" + repoVersion(t)

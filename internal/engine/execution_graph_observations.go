@@ -12,8 +12,8 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/engine/token"
 	"github.com/GrayCodeAI/reflect/internal/graphjournal"
 	"github.com/GrayCodeAI/reflect/internal/types"
-	relayengine "github.com/GrayCodeAI/relay/engine"
-	relaygraph "github.com/GrayCodeAI/relay/graph"
+	relayengine "github.com/GrayCodeAI/relay-go/engine"
+	relaygraph "github.com/GrayCodeAI/relay-go/graph"
 )
 
 func (s *Session) recordPolicyObservation(tc types.ToolCall, stage string, allowed bool, reason string) {

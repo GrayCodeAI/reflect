@@ -8,7 +8,7 @@ builds, signs and publishes the GitHub release. There is no release-please or
 other bot: nothing bumps `VERSION` or writes `CHANGELOG.md` automatically.
 
 The next release version comes from [`VERSION`](../VERSION). `@latest`
-currently resolves to `v1.3.1`; pin an explicit tag for reproducible Go
+currently resolves to `v0.0.1`; pin an explicit tag for reproducible Go
 installs.
 
 ## Tag protection
@@ -110,9 +110,9 @@ plainly when it is not, and refuses to install without cosign when
 
 | Channel | Status |
 |---|---|
-| GitHub release archives | Published for v1.3.1: six `reflect_<version>_<os>_<arch>` archives (linux/darwin/windows × amd64/arm64), `reflect_<version>_source.tar.gz`, one SPDX SBOM per archive, `checksums.txt` and `checksums.txt.sigstore.json`. |
+| GitHub release archives | Published for v0.0.1: six `reflect_<version>_<os>_<arch>` archives (linux/darwin/windows × amd64/arm64), `reflect_<version>_source.tar.gz`, one SPDX SBOM per archive, `checksums.txt` and `checksums.txt.sigstore.json`. |
 | `install.sh` | Available: downloads and verifies the published archives; refuses known hawk-era tags. |
-| `go install github.com/GrayCodeAI/reflect/cmd/reflect@latest` | Available; `@latest` resolves to v1.3.1. Pin an explicit version for reproducible installs. |
+| `go install github.com/GrayCodeAI/reflect/cmd/reflect@latest` | Available; `@latest` resolves to v0.0.1. Pin an explicit version for reproducible installs. |
 | GitHub Action (`.github/actions/reflect`) | Requires Reflect release archives; installs through `install.sh` with cosign required. |
 | systemd unit (`packaging/systemd/reflect-daemon.service`) | Template for running `reflect daemon`; see the troubleshooting guide. |
 | Homebrew | Available via `brew install GrayCodeAI/tap/reflect` (`GrayCodeAI/homebrew-tap`, updated from Cosign-verified `checksums.txt` via `packaging/homebrew/generate-formula.py`). |
@@ -129,9 +129,13 @@ release.
   containing a `hawk` binary. None of them is an ancestor of `main`, and
   `v0.1.1` has no GitHub release. The Go proxy keeps serving them, so the current
   `go.mod` retracts `[v0.1.0, v0.2.0]`.
+- Version numbering restarted at `v0.0.1` after `v1.3.1`. `go.mod` retracts
+  `[v1.0.0, v1.3.2]`. `v1.3.2` exists only so that Go reads that retraction; it
+  has no GitHub release. Never reuse a retracted number: after the `0.0.x`
+  releases, the next minor version is `0.3.0`.
 - Because no earlier tag is reachable from `main`, the release notes come only
   from the `CHANGELOG.md` section and the "Full changelog" compare link is
   omitted.
 - The historical hawk releases must not be confused with the reset Reflect
-  series. `@latest` now resolves to `v1.3.1`; pin an explicit tag for
+  series. `@latest` now resolves to `v0.0.1`; pin an explicit tag for
   reproducible installs, and never rewrite existing tags.

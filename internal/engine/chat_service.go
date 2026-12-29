@@ -11,7 +11,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/resilience/ratelimit"
 	"github.com/GrayCodeAI/reflect/internal/resilience/retry"
 	"github.com/GrayCodeAI/reflect/internal/types"
-	"github.com/GrayCodeAI/relay/engine"
+	"github.com/GrayCodeAI/relay-go/engine"
 )
 
 // ChatService is the Session's view of the LLM transport. It owns the

@@ -43,6 +43,22 @@ class FlakeTest(unittest.TestCase):
         hashes = re.findall(r'hash = "sha256-[A-Za-z0-9+/=]{43,44}";', flake)
         self.assertEqual(len(hashes), 4)
 
+    def test_rejects_ambiguous_checksums(self) -> None:
+        files = [f"reflect_1.3.0_{os}_{arch}.tar.gz" for os in ("darwin", "linux") for arch in ("arm64", "amd64")]
+        lines = [f"{'a' * 64}  {name}" for name in files]
+        text = "\n".join([*lines, f"{'b' * 64}  {files[0]}"])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            mod.parse_checksums(text)
+
+    def test_accepts_binary_checksum_marker(self) -> None:
+        text = "\n".join(
+            f"{'A' * 64} *reflect_1.3.0_{os}_{arch}.tar.gz"
+            for os in ("darwin", "linux") for arch in ("arm64", "amd64")
+        )
+        checksums = mod.parse_checksums(text)
+        self.assertEqual(len(checksums), 4)
+        self.assertEqual(set(checksums.values()), {"a" * 64})
+
 
 if __name__ == "__main__":
     unittest.main()
