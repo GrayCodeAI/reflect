@@ -41,7 +41,7 @@ jobs:
 
       - name: Run Reflect
         id: reflect
-        uses: GrayCodeAI/reflect/.github/actions/reflect@v1.0.0
+        uses: GrayCodeAI/reflect/.github/actions/reflect@v0.0.2
         with:
           # The action requires a prompt. On an issue label event Reflect
           # replaces this with the issue title and body; on a comment event it
