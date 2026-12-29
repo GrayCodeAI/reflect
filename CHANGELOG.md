@@ -41,6 +41,7 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ### Changed
 
+- Updated Relay to v1.3.0. Models without a listed price now show an unknown price instead of appearing free, and interrupted or malformed streams end with an error.
 - Opening a folder leaves `AGENTS.md` alone unless `REFLECT_AUTO_INIT=1` is set. Named session restores create a new session, preserving the original.
 - Esc interrupts active turns, local checks, snapshots and council requests. The session records tool calls and results for recovery after interruption.
 
