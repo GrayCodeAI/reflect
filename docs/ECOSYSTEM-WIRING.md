@@ -152,7 +152,7 @@ not type-compatible with Reflect's Eagle boundary.
 
 1. Merge and publish the Relay ecosystem-wiring branch first.
 2. Resolve that final remote commit to its canonical Go pseudo-version with
-   `go list -m github.com/GrayCodeAI/relay-go@<commit>`.
+   `go list -m github.com/GrayCodeAI/relay@<commit>`.
 3. Update Reflect's Relay requirement, run `GOWORK=off go mod tidy`, and remove any
    transition excludes no longer required by the published engine graphs.
 4. Require Reflect's `public-modules` and `release-parity` CI jobs to pass before

@@ -29,7 +29,7 @@ func TestLocalRelayOverlayPreservesParentWorkspace(t *testing.T) {
 		filepath.Join(scriptDir, "generate-workspace.sh"): string(script),
 		filepath.Join(repo, "go.mod"):                     "module example.com/fixture\n\ngo 1.27.2\n",
 		filepath.Join(repo, "go.sum"):                     "",
-		filepath.Join(relay, "go.mod"):                    "module github.com/GrayCodeAI/relay-go\n\ngo 1.27.2\n",
+		filepath.Join(relay, "go.mod"):                    "module github.com/GrayCodeAI/relay\n\ngo 1.27.2\n",
 		filepath.Join(root, "go.work"):                    "parent workspace sentinel\n",
 		filepath.Join(root, "go.work.sum"):                "parent checksums sentinel\n",
 	}

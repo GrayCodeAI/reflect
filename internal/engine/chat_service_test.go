@@ -9,7 +9,7 @@ import (
 
 	"github.com/GrayCodeAI/reflect/internal/resilience/retry"
 	"github.com/GrayCodeAI/reflect/internal/types"
-	"github.com/GrayCodeAI/relay-go/llm"
+	"github.com/GrayCodeAI/relay/llm"
 )
 
 // TestChatService_BuildOptions checks that BuildOptions correctly

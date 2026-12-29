@@ -4,8 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/GrayCodeAI/relay-go/catalog"
-	relayconfig "github.com/GrayCodeAI/relay-go/config"
+	"github.com/GrayCodeAI/relay/catalog"
+	relayconfig "github.com/GrayCodeAI/relay/config"
 )
 
 // CompiledCatalogV1 is retained only for lower-level migration/security tests.

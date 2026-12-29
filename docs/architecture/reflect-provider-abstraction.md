@@ -61,7 +61,7 @@ Example concerns:
 - no model-specific assumptions inside session persistence
 - keep task-semantic policy inside Reflect orchestration
 - keep provider/deployment routing, health, retry, and fallback inside Relay
-- Reflect production integrations use `github.com/GrayCodeAI/relay-go/engine`
+- Reflect production integrations use `github.com/GrayCodeAI/relay/engine`
 - direct imports of lower Relay packages are forbidden and CI-enforced
 - custom gateway settings enter as `engine.Options.CustomGateways` and are
   isolated per Engine instance

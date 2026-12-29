@@ -2,7 +2,7 @@
   "name": "reflect-vscode",
   "displayName": "Reflect Coding Agent",
   "description": "Spec-driven development, interactive HTML mockups, and isolated worktree child sessions powered by Reflect ACP.",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "publisher": "graycodeai",
   "license": "MIT",
   "engines": {

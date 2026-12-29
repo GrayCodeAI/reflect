@@ -31,7 +31,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/prompt"
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/verifyloop"
-	relayengine "github.com/GrayCodeAI/relay-go/engine"
+	relayengine "github.com/GrayCodeAI/relay/engine"
 
 	"github.com/GrayCodeAI/reflect/internal/ui/icons"
 )

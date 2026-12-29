@@ -16,7 +16,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/tool"
 	"github.com/GrayCodeAI/reflect/internal/types"
 	"github.com/GrayCodeAI/reflect/internal/verifyloop"
-	contracts "github.com/GrayCodeAI/relay-go/tools"
+	contracts "github.com/GrayCodeAI/relay/tools"
 )
 
 func newCounter() *atomic.Int32 { return new(atomic.Int32) }

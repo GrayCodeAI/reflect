@@ -12,8 +12,8 @@ import (
 	"log/slog"
 	"sync"
 
-	relayengine "github.com/GrayCodeAI/relay-go/engine"
-	"github.com/GrayCodeAI/relay-go/llm"
+	relayengine "github.com/GrayCodeAI/relay/engine"
+	"github.com/GrayCodeAI/relay/llm"
 )
 
 // Gateway is Reflect's single boundary to the Relay provider runtime. It embeds

@@ -1,7 +1,7 @@
 # Reflect Documentation
 
 Index for `reflect/docs/`. Reflect is an end-user product with one runtime
-sibling, [Relay](https://github.com/GrayCodeAI/relay-go); the historical
+sibling, [Relay](https://github.com/GrayCodeAI/relay); the historical
 `ecosystem.yaml` in this repo and `ECOSYSTEM-WIRING.md` are archival only.
 
 - **Architecture** `architecture/README.md` + `architecture.md`

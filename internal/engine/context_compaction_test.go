@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/GrayCodeAI/reflect/internal/provider/gateway"
-	"github.com/GrayCodeAI/relay-go/credentials"
-	relayengine "github.com/GrayCodeAI/relay-go/engine"
+	"github.com/GrayCodeAI/relay/credentials"
+	relayengine "github.com/GrayCodeAI/relay/engine"
 )
 
 func TestContextUsedTokens_PrefersAPI(t *testing.T) {

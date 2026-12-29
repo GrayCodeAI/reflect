@@ -221,7 +221,7 @@ func verifyReflectWithLocalRelay(cmd *cobra.Command, reflectPath, relayPath stri
 		goBin = "go"
 	}
 	modfile := filepath.Join(overlay, "reflect.mod")
-	edit := exec.CommandContext(cmd.Context(), goBin, "mod", "edit", "-modfile="+modfile, "-replace=github.com/GrayCodeAI/relay-go="+relayPath) // #nosec G204 -- goBin from GO_BIN env or "go"; modfile/relayPath from trusted local paths
+	edit := exec.CommandContext(cmd.Context(), goBin, "mod", "edit", "-modfile="+modfile, "-replace=github.com/GrayCodeAI/relay="+relayPath) // #nosec G204 -- goBin from GO_BIN env or "go"; modfile/relayPath from trusted local paths
 	edit.Dir, edit.Env, edit.Stdout, edit.Stderr = reflectPath, append(os.Environ(), "GOWORK=off"), cmd.OutOrStdout(), cmd.ErrOrStderr()
 	if err := edit.Run(); err != nil {
 		return fmt.Errorf("prepare local Relay overlay: %w", err)

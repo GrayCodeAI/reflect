@@ -5,7 +5,7 @@ import (
 	"sort"
 
 	gw "github.com/GrayCodeAI/reflect/internal/provider/gateway"
-	llm "github.com/GrayCodeAI/relay-go/llm"
+	llm "github.com/GrayCodeAI/relay/llm"
 )
 
 type GatewayStatus struct {

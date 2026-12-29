@@ -4,7 +4,7 @@ import (
 	"os"
 	"strings"
 
-	relayengine "github.com/GrayCodeAI/relay-go/engine"
+	relayengine "github.com/GrayCodeAI/relay/engine"
 )
 
 func adaptiveRoutingFromEnv() relayengine.AdaptiveRoutingConfig {

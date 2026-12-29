@@ -18,6 +18,12 @@ Releases are cut by hand from a release PR; see [docs/RELEASING.md](docs/RELEASI
 
 ## [Unreleased]
 
+## [0.0.2] — 2026-12-29
+
+### Changed
+
+- Relay comes from its original module, `github.com/GrayCodeAI/relay` v0.0.3, instead of `github.com/GrayCodeAI/relay-go`. The code is the same.
+
 ## [0.0.1] — 2026-12-29
 
 Version numbering restarts at 0.0.1. This release follows 1.3.1 and contains everything in it. Installs of 1.x are not offered this version by the update check, so reinstall to move.

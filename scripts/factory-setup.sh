@@ -28,7 +28,7 @@ trap 'rm -r "$overlay_dir"' EXIT
 cp "$reflect_dir/go.mod" "$overlay_dir/reflect.mod"
 cp "$reflect_dir/go.sum" "$overlay_dir/reflect.sum"
 echo "Building reflect with local relay from $workspace_dir/relay"
-(cd "$reflect_dir" && GOWORK=off "$go_bin" mod edit -modfile="$overlay_dir/reflect.mod" -replace="github.com/GrayCodeAI/relay-go=$workspace_dir/relay")
+(cd "$reflect_dir" && GOWORK=off "$go_bin" mod edit -modfile="$overlay_dir/reflect.mod" -replace="github.com/GrayCodeAI/relay=$workspace_dir/relay")
 (cd "$reflect_dir" && GOWORK=off "$go_bin" build -modfile="$overlay_dir/reflect.mod" -o "$factory_bin/reflect" ./cmd/reflect)
 for product in resolve record recall rally rivet rein; do
   build_go "$product" "$product"

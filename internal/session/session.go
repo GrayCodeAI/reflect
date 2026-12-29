@@ -21,7 +21,7 @@ import (
 	"github.com/GrayCodeAI/reflect/internal/eventlog/zstdz"
 	"github.com/GrayCodeAI/reflect/internal/storage"
 	"github.com/GrayCodeAI/reflect/internal/types"
-	contracts "github.com/GrayCodeAI/relay-go/tools"
+	contracts "github.com/GrayCodeAI/relay/tools"
 	"github.com/klauspost/compress/zstd"
 )
 

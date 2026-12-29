@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "com.graycodeai.reflect.acp",
   "name": "Reflect Coding Agent",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "protocol": "acp",
   "protocol_version": 1,
   "transport": "stdio",

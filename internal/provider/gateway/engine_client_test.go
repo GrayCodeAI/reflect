@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/GrayCodeAI/reflect/internal/types"
-	relayengine "github.com/GrayCodeAI/relay-go/engine"
+	relayengine "github.com/GrayCodeAI/relay/engine"
 )
 
 func TestEngineAdapterPreservesReflectRequestOptions(t *testing.T) {
